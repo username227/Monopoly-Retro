@@ -24,44 +24,44 @@ std::vector<CardDefinition> make_us_cards(DeckKind kind, CardEdition edition) {
     // Targets are US template positions, mapped to actual stable IDs by make_deck.
     // Text is independently authored.
     if (kind == DeckKind::chance) {
-        forward("Head to the starting square.", 0);
-        forward("Travel onward to Illinois Avenue.", 24);
-        forward("Continue around the board to St. Charles Place.", 11);
-        add("Visit the next railway; rent is doubled.", A::next_railroad, 2);
-        add("Catch a train at the next railway; rent is doubled.", A::next_railroad, 2);
-        add("Visit the next utility; if rent is due, roll again and multiply by ten.", A::next_utility, 10);
-        add("Dividend income: receive 50.", A::collect_bank, 50);
-        add("Keep this pass for release from jail.", A::release_card);
-        add("Reverse your journey by three squares.", A::backward, 3);
-        add("Report directly to jail.", A::jail);
-        add("Building maintenance: 25 for each house and 100 for each hotel.", A::repairs, 25, 100);
-        add(historical ? "Poor tax: owe 15." : "Traffic violation: owe 15.", A::pay_bank, 15);
-        forward("Travel to Reading Railroad.", 5);
-        forward("Your destination is Boardwalk.", 39);
-        add(latest ? "Board chairperson's expenses: pay every opponent 50." :
-                     "Board chairman's expenses: pay every opponent 50.", A::pay_each, 50);
-        add("Savings and loan proceeds: receive 150.", A::collect_bank, 150);
+        forward("Advance to go. Collect $200.", 0);
+        forward("Advance to Illinois Avenue.", 24);
+        forward("Advance to St. Charles Place. If you pass go, Collect $200", 11);
+        add("Advance token to the nearest Railroad and pay owner Twice the rent to which he is otherwise entitled. If Railroad is unowned, you may buy it from the Bank", A::next_railroad, 2);
+        add("Advance token to the nearest Railroad and pay owner Twice the rent to which he is otherwise entitled. If Railroad is unowned, you may buy it from the Bank", A::next_railroad, 2);
+        add("Advance token to nearest utility. If unowned you may buy it from the bank. If owned, throw dice and pay owner ten times the amount thrown", A::next_utility, 10);
+        add("Bank pays you dividend of $50.", A::collect_bank, 50);
+        add("Get out of jail free. This card may be kept until needed or sold", A::release_card);
+        add("Go back three spaces.", A::backward, 3);
+        add("Go to jail. Go directly to jail. Do not pass go. Do not collect $200.", A::jail);
+		add("Make general repairs on all your property. For each house pay $25. For each hotel $100.", A::repairs, 25, 100);
+		add(historical ? "Pay poor tax of $15." : "Speeding Fine $15.", A::pay_bank, 15);
+        forward("Take a ride on the Reading. Collect $200 as you pass Go.", 5);
+        forward("Take a walk on the boardwalk. Advance token to Boardwalk.", 39);
+        add(latest ? "You have been elected chairperson of the board. Pay each player $50." :
+                     "You have been elected chairman of the board. Pay each player $50.", A::pay_each, 50);
+        add("Your building and loan matures. collect $150.", A::collect_bank, 150);
     } else if (kind == DeckKind::community_chest) {
-        forward("Return forward to the starting square.", 0);
-        add("A banking correction credits you 200.", A::collect_bank, 200);
-        add(latest ? "Puppy adoption expenses: owe 50." : "Medical appointment: owe 50.", A::pay_bank, 50);
-        add(historical ? "Share sale proceeds: receive 45." : "Share sale proceeds: receive 50.",
+        forward("Advance to go. Collect $200", 0);
+        add("Bank error in your favor. Collect $200.", A::collect_bank, 200);
+        add(latest ? "You adopt a puppy. Pay $50." : "Doctor's fee. Pay $50.", A::pay_bank, 50);
+        add(historical ? "From sale of stock you get $45." : "From sale of stock you get $50.",
             A::collect_bank, historical ? 45 : 50);
-        add("Save this pass to leave jail without a fine.", A::release_card);
-        add("Proceed straight to jail.", A::jail);
-        add(historical ? "Opera tickets: collect 50 from each opponent." :
-                         "Birthday gifts: collect 10 from each opponent.", A::collect_each, historical ? 50 : 10);
-        add("Tax reimbursement: receive 20.", A::collect_bank, 20);
-        add("Insurance payout: receive 100.", A::collect_bank, 100);
-        add("Hospital bill: owe 100.", A::pay_bank, 100);
-        add(historical ? "School tax: owe 150." : "Education fees: owe 50.", A::pay_bank, historical ? 150 : 50);
-        add(historical ? "Payment for work completed: receive 25." : "Consulting income: receive 25.",
+        add("Get out of jail free.  This card may be kept until needed or sold.", A::release_card);
+        add("Go to jail. Go directly to jail. Do not pass go. do not collect $200.", A::jail);
+        add(historical ? "Grand Opera Opening. Collect $50 from every player for opening night seats" :
+                         "It is your birthday. Collect $10 from every player", A::collect_each, historical ? 50 : 10);
+        add("Income Tax Refund. Collect $20.", A::collect_bank, 20);
+        add("Life Insurance Matures. Collect $100.", A::collect_bank, 100);
+        add("Pay Hospital $100.", A::pay_bank, 100);
+        add(historical ? "Pay School Tax of $150" : "Pay School Fees of $50.", A::pay_bank, historical ? 150 : 50);
+        add(historical ? "Receive for Services $25." : "Receive $25 consultancy fee",
             A::collect_bank, 25);
-        add(historical ? "Christmas savings payout: receive 100." : "Holiday savings payout: receive 100.",
+        add(historical ? "Xmas Fund Matures. Collect $100." : "Holiday fund matures. Receive $100.",
             A::collect_bank, 100);
-        add("Road maintenance assessment: 40 per house and 115 per hotel.", A::repairs, 40, 115);
-        add("Runner-up competition prize: receive 10.", A::collect_bank, 10);
-        add(latest ? "An unexpected inheritance brings you 100." : "Estate proceeds: receive 100.",
+        add("You are assessed for Street Repairs. $40 per house, $115 per hotel.", A::repairs, 40, 115);
+        add("You have won second prize in a beauty contest. Collect $10.", A::collect_bank, 10);
+        add(latest ? "You received a mysterious inheritance. Collect $100." : "You inherit $100.",
             A::collect_bank, 100);
     } else throw std::invalid_argument("Unknown deck kind");
     return cards;
