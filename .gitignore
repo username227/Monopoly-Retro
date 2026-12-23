@@ -1,0 +1,23 @@
+# Original copyrighted game archives and binaries
+*.zip
+*.rar
+*.7z
+*.exe
+*.com
+*.ovl
+*.dat
+*.sav
+*.bak
+*.dsk
+*.img
+*.iso
+
+# Local research and generated output
+__pycache__/
+*.pyc
+.venv/
+build/
+dist/
+research-local/
+original/
+patched/
