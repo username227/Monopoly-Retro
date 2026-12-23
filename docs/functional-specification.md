@@ -149,3 +149,8 @@ All links below refer to the immutable archive commit, not main.
 - Legacy DOS save import remains an investigation objective, not a release guarantee. Original runtime tests have not been performed in this checkpoint.
 
 Phase 1 remains in progress. This is the consolidated specification checkpoint, not a claim of exhaustive original-game recovery or completed acceptance tests. No implementation begun.
+
+
+## Phase 1 checkpoint 2 — new static findings
+
+See [functional-research-02.md](functional-research-02.md). This supersedes earlier uncertainty about the second stalemate trigger: every 10000 active moves, all surviving players must have cash at least 50 times GO salary (legacy word arithmetic); the counter resets regardless of outcome. Ten-second cancellation, cash reset and improvement inventory restoration are statically corroborated. No minimum survivor count in trigger. Native implementation should avoid legacy overflow. Ownership/mortgage helper effects and actual solo execution remain unverified. New AI initialization branches and regional card/tax semantics are documented with offsets and proposed acceptance tests. Phase 1 remains in progress.
