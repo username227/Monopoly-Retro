@@ -1,24 +1,23 @@
 # Development roadmap and design decisions
 
-Agreed 2026-12-22, following the initial research commit.
+Revised 2026-12-23. Supersedes the standalone DOS patcher roadmap. Reconstruct the original game in C++ before optional fixes. Python remains useful for analysis and temporary experiments, not a separate deliverable.
 
-## Phase 1: DOS binary patches
+## Analysis stages
+1. Pascal runtime: identify routines, calling conventions, strings, arithmetic, RNG, I/O.
+2. Data structures: players, properties, settings, global state.
+3. Initialization: board/configuration loading, AI generation.
+4. Game engine: turns, dice, movement, rent, jail, taxes, bankruptcy, auctions.
+5. AI: purchasing, trading, building, luck and cheating.
+6. Interface: faithful board, menus, dialogs and controls.
+7. Remaining features: saves, statistics, developer tools and special modes.
 
-Develop an independently written Python patcher for the original v1.4 executable, with small 16-bit x86 assembly changes where needed. Require exact executable identification before modifying bytes, preserve the original, and test in DOSBox with the project owner. Correct spelling and the premature compulsory jail payment while preserving correct third-roll behavior.
+Reconstruct and test subsystems in C++; compare against the original DOS executable, including deterministic state and dice tests. Target native Linux and Windows. Preserve Pascal arithmetic, rounding, overflow, RNG and configuration semantics where relevant.
 
-Preserve both original anti-stalemate mechanisms and provide independent on/off options for the 150-move intervention and the 10,000-move wealth reset. Both default to enabled, retaining original behavior. Verify their precise conditions and effects before implementation.
+## Compatibility and interface
+Original Adam Stevens Mode restores original gameplay, AI distributions, luck, cheating, both anti-stalemate mechanisms, default financial settings, original jail bug, wording and typos. Both anti-stalemate mechanisms independently configurable, originally enabled. Corrected behavior is optional; verify precise original behavior before changing it. Preserve original visual identity, board layout, proportions, colors, typography, tokens, menus and dialogs. Native resize/fullscreen and file picker are acceptable; no mandatory animations or artificial delays. Board selection: USA (Atlantic City), UK (London), custom user-provided data file; remember last selection. Preserve original external configuration formats where feasible.
 
-Once the patches are stable and tested, the owner may make the repository public, subject to copyright considerations. Do not distribute original binaries or assets. Personal use only; no open-source license.
-
-## Phase 2: Native reconstruction
-
-Inspired by the Space Cadet Pinball reverse-engineering project, reconstruct the original game in C++ on a separate development branch, while maintaining the Python patcher. No original Pascal source is available; the reported 20,000+ lines describe the historical implementation, not available source code.
-
-Reconstruct one subsystem at a time. Preserve gameplay, AI personalities, external configuration formats, customization, and intentional quirks. Separate gameplay logic from presentation where practical. Use the original executable as the behavioral reference, with deterministic game-state and dice comparisons where possible and automated regression tests for rules, trading, rent, mortgages, taxes, jail and bankruptcy.
-
-## Phase 3: Native release
-
-Once sufficiently complete and validated, make the native C++ implementation primary, targeting Linux and Windows without DOSBox. Retain the original DOS patcher for users who prefer it. Avoid unnecessary changes to gameplay and assess copyright implications before publication of reconstructed code.
+## Research preservation
+Commit meaningful checkpoints to main, including cumulative Markdown status, function registries, analysis scripts, evidence and uncertainties. Keep original binaries, assets, raw decompiler/disassembly exports and Ghidra database outside GitHub. Private personal-use repository; no open-source license. No original source is available. No functional reconstruction yet.
 
 ## Hidden Cheat Menu — preliminary research
 
@@ -28,6 +27,3 @@ Reported controls include Money, Out, Location, AutoPlay, Next Throw, Never Sell
 
 Next Throw, player-state editing, and Write Log File may be particularly useful for deterministic regression tests and comparing the native reconstruction against the original. Preserve the original menu behavior; no decision has been made to change its access mechanism.
 
-## Status
-
-These are design decisions and preliminary research notes, not implemented features. No functional patches or native reconstruction have yet been committed. No original game files are included.
