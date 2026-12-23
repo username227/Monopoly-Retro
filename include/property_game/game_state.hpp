@@ -14,7 +14,7 @@ namespace property_game {
 enum class PlayerId : std::uint8_t {};
 enum class ControllerKind { human, random_ai, predefined_ai };
 enum class TurnPhase {
-    awaiting_start_order, awaiting_roll, awaiting_landing, awaiting_jail_fine, awaiting_auction, awaiting_debt, finished
+    awaiting_start_order, awaiting_roll, awaiting_landing, awaiting_jail_fine, awaiting_auction, awaiting_building_auction, awaiting_debt, finished
 };
 
 struct OrderRoll {
@@ -93,6 +93,12 @@ struct SetupRules {
     std::optional<std::uint32_t> income_percent;
     bool modern_luxury_tax{false};
     std::optional<Money> luxury_tax;
+    bool require_complete_group{true};
+    bool require_even_building{true};
+    std::uint32_t houses_before_hotel{4}; // three in the short-game variant
+    bool jailed_can_build_sell{true};
+    bool jailed_can_mortgage_redeem{true};
+    std::uint32_t mortgage_interest_percent{10};
 };
 
 struct PlayerState {
@@ -106,11 +112,59 @@ struct PlayerState {
     std::uint64_t completed_circuits{};
 };
 
+struct DevelopmentUnit {
+    Money cost{};
+    std::uint64_t serial{};
+    bool operator==(const DevelopmentUnit&) const = default;
+};
+
 struct PropertyState {
     std::optional<PlayerId> owner; // null = bank-owned
     std::optional<Money> mortgage_principal; // null = unmortgaged
     // Cost basis per development unit (hotel includes prerequisite houses).
-    std::vector<Money> development_costs;
+    std::vector<DevelopmentUnit> development_costs;
+    Money mortgage_interest_due{}; // locked when the mortgage is created
+};
+
+struct DevelopmentChange {
+    SpaceId space{};
+    std::vector<DevelopmentUnit> before;
+    std::vector<DevelopmentUnit> after;
+    bool operator==(const DevelopmentChange&) const = default;
+};
+
+struct DevelopmentPlan {
+    PlayerId player{};
+    std::vector<DevelopmentChange> changes;
+    Money charge{};
+    Money refund_due{};
+    Money refund_paid{};
+    std::optional<std::uint32_t> houses_after;
+    std::optional<std::uint32_t> hotels_after;
+    bool operator==(const DevelopmentPlan&) const = default;
+};
+
+struct BuildingDemand {
+    PlayerId player{};
+    SpaceId space{};
+    bool operator==(const BuildingDemand&) const = default;
+};
+
+struct BuildingAuction {
+    std::vector<BuildingDemand> remaining;
+    PlayerId next_bidder{};
+    std::optional<BuildingDemand> leader;
+    Money high_bid{};
+};
+
+struct AcquisitionPreview {
+    PlayerId player{};
+    SpaceId space{};
+    Money price{};
+    DevelopmentPlan development;
+    Money cash_after{};
+    std::optional<Money> bank_after;
+    bool operator==(const AcquisitionPreview&) const = default;
 };
 
 struct BankState {
@@ -158,9 +212,12 @@ public:
     [[nodiscard]] const std::optional<CashObligation>& pending_debt() const noexcept { return pending_debt_; }
     [[nodiscard]] std::optional<Money> minimum_bid() const;
     [[nodiscard]] bool can_purchase_landing(PlayerId id) const;
-    void purchase_landing(PlayerId id);
+    [[nodiscard]] AcquisitionPreview preview_purchase(PlayerId id) const;
+    [[nodiscard]] AcquisitionPreview preview_bid(PlayerId id, Money amount) const;
+    // Redistribution requires explicit confirmation of the current preview.
+    void purchase_landing(PlayerId id, std::optional<AcquisitionPreview> confirmed = std::nullopt);
     void decline_landing(PlayerId id);
-    void bid(PlayerId id, Money amount);
+    void bid(PlayerId id, Money amount, std::optional<AcquisitionPreview> confirmed = std::nullopt);
     void pass_auction(PlayerId id);
     // Resolves owned deeds only. A supplementary roll is permitted only if
     // fresh utility dice are actually required; it never affects movement.
@@ -169,6 +226,21 @@ public:
     [[nodiscard]] CashObligation resolve_tax_landing(
         PlayerId id, std::optional<TaxChoice> choice = std::nullopt);
     void pay_pending_debt(PlayerId id);
+    [[nodiscard]] DevelopmentPlan preview_build(PlayerId id, SpaceId space) const;
+    [[nodiscard]] DevelopmentPlan preview_sell(PlayerId id, SpaceId space) const;
+    void build(PlayerId id, SpaceId space, const DevelopmentPlan& confirmed);
+    void sell(PlayerId id, SpaceId space, const DevelopmentPlan& confirmed);
+    // Explicit simultaneous demand for a scarce physical piece; the caller
+    // supplies one requested street per interested player. Awards one piece.
+    void start_building_auction(PlayerId id, std::vector<BuildingDemand> demand);
+    [[nodiscard]] const std::optional<BuildingAuction>& building_auction() const noexcept { return building_auction_; }
+    [[nodiscard]] std::optional<Money> minimum_building_bid() const;
+    [[nodiscard]] DevelopmentPlan preview_building_bid(PlayerId id, Money amount) const;
+    void bid_building(PlayerId id, Money amount, const DevelopmentPlan& confirmed);
+    void pass_building(PlayerId id);
+    [[nodiscard]] Money redemption_cost(SpaceId space) const;
+    void mortgage(PlayerId id, SpaceId space);
+    void redeem(PlayerId id, SpaceId space);
 
 private:
     BoardDefinition board_;
@@ -188,6 +260,29 @@ private:
     std::optional<AuctionState> auction_;
     std::optional<CashObligation> pending_debt_;
     std::uint64_t last_obligation_id_{};
+    std::uint64_t last_development_serial_{};
+    std::optional<BuildingAuction> building_auction_;
+    void advance_building_auction(PlayerId after);
+
+    [[nodiscard]] bool liquidation_context(PlayerId id) const noexcept;
+    void require_asset_action(PlayerId id, bool allowed_in_jail, bool liquidation) const;
+    [[nodiscard]] std::vector<SpaceId> owned_group(PlayerId id, SpaceId space) const;
+    [[nodiscard]] bool complete_group(PlayerId id, SpaceId space) const;
+    [[nodiscard]] bool even_levels(const std::vector<std::size_t>& levels) const;
+    [[nodiscard]] std::size_t rent_level(std::size_t units) const noexcept;
+    [[nodiscard]] PropertyState& mutable_property(SpaceId id);
+    [[nodiscard]] DevelopmentPlan make_development_plan(
+        PlayerId id, std::vector<DevelopmentChange> changes, Money charge,
+        Money refund_due, bool forced) const;
+    void apply_development(const DevelopmentPlan& plan);
+    [[nodiscard]] std::vector<std::size_t> best_balanced_levels(
+        const std::vector<SpaceId>& group, const std::vector<std::size_t>& caps,
+        std::size_t maximum_total) const;
+    [[nodiscard]] DevelopmentPlan plan_redistribution(PlayerId id, SpaceId acquired,
+                                                       bool forced) const;
+    [[nodiscard]] AcquisitionPreview plan_acquisition(PlayerId id, SpaceId space, Money price) const;
+    [[nodiscard]] DevelopmentPlan plan_build(PlayerId id, SpaceId space, Money price) const;
+    [[nodiscard]] Money building_price(SpaceId space) const;
 
     [[nodiscard]] bool acquisition_eligible(PlayerId id) const;
     [[nodiscard]] const SpaceDefinition& landed_deed(PlayerId id) const;

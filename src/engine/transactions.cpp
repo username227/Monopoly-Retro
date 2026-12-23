@@ -42,8 +42,18 @@ bool GameState::can_purchase_landing(PlayerId id) const {
         return false;
     }
     const auto& space = board_.by_id(pending_landing_->space);
-    return space.deed && !property(space.id).owner && acquisition_eligible(id) &&
-           player(id).cash >= space.deed->price;
+    if (!space.deed || property(space.id).owner || !acquisition_eligible(id) ||
+        player(id).cash < space.deed->price) {
+        return false;
+    }
+    try {
+        (void)plan_acquisition(id, space.id, space.deed->price);
+        return true;
+    } catch (const std::logic_error&) {
+        return false;
+    } catch (const std::overflow_error&) {
+        return false;
+    }
 }
 
 void GameState::transfer_cash(PlayerId payer, std::optional<PlayerId> recipient, Money amount) {
@@ -67,12 +77,37 @@ void GameState::acquire_deed(PlayerId id, SpaceId space, Money price) {
     }
     transfer_cash(id, std::nullopt, price);
     deed.owner = id;
+    const auto plan = plan_redistribution(id, space, false);
+    apply_development(plan);
 }
 
-void GameState::purchase_landing(PlayerId id) {
+AcquisitionPreview GameState::plan_acquisition(PlayerId id, SpaceId space, Money price) const {
+    // Plan on a copy after debiting purchase price, because it increases finite bank reserve.
+    auto next = *this;
+    next.transfer_cash(id, std::nullopt, price);
+    next.mutable_property(space).owner = id;
+    const auto development = next.plan_redistribution(id, space, false);
+    next.apply_development(development);
+    return {id, space, price, development, next.player(id).cash, next.bank_.cash_reserve};
+}
+
+AcquisitionPreview GameState::preview_purchase(PlayerId id) const {
+    const auto& space = landed_deed(id);
+    if (!space.deed || property(space.id).owner || !acquisition_eligible(id) ||
+        player(id).cash < space.deed->price) {
+        throw std::logic_error("Purchase not available or not funded");
+    }
+    return plan_acquisition(id, space.id, space.deed->price);
+}
+
+void GameState::purchase_landing(PlayerId id, std::optional<AcquisitionPreview> confirmed) {
     const auto& space = landed_deed(id);
     if (!can_purchase_landing(id)) {
         throw std::logic_error("Purchase not available or not funded");
+    }
+    const auto preview = preview_purchase(id);
+    if ((!preview.development.changes.empty() && !confirmed) || (confirmed && *confirmed != preview)) {
+        throw std::logic_error("Current acquisition preview must be confirmed");
     }
     auto next = *this;
     next.acquire_deed(id, space.id, space.deed->price);
@@ -144,11 +179,19 @@ void GameState::advance_auction(PlayerId after) {
     finish_move(pending_landing_->extra_roll);
 }
 
-void GameState::bid(PlayerId id, Money amount) {
+AcquisitionPreview GameState::preview_bid(PlayerId id, Money amount) const {
     const auto minimum = minimum_bid();
     if (phase_ != TurnPhase::awaiting_auction || !auction_ || auction_->next_bidder != id ||
         !minimum || amount < *minimum || amount > player(id).cash) {
         throw std::logic_error("Invalid, out-of-turn or unfunded auction bid");
+    }
+    return plan_acquisition(id, auction_->space, amount);
+}
+
+void GameState::bid(PlayerId id, Money amount, std::optional<AcquisitionPreview> confirmed) {
+    const auto preview = preview_bid(id, amount);
+    if ((!preview.development.changes.empty() && !confirmed) || (confirmed && *confirmed != preview)) {
+        throw std::logic_error("Current acquisition preview must be confirmed");
     }
     auto next = *this;
     next.auction_->leader = id;
@@ -188,7 +231,7 @@ Money GameState::calculate_rent(SpaceId space, std::uint32_t dice_total) const {
     }
     if (const auto* street = std::get_if<StreetRents>(&definition.rents)) {
         const auto level = state.development_costs.size();
-        const auto base = street->by_level.at(level);
+        const auto base = street->by_level.at(rent_level(level));
         return level == 0 && group_size == owned_count ? multiply_nonnegative(base, 2) : base;
     }
     if (const auto* rail = std::get_if<RailroadRents>(&definition.rents)) {
@@ -243,8 +286,8 @@ Money GameState::gross_tax(PlayerId id, std::uint32_t percent) const {
     for (const auto& space : board_.spaces()) {
         if (space.deed && property(space.id).owner == id) {
             add(space.deed->price);
-            for (const auto cost : property(space.id).development_costs) {
-                add(cost);
+            for (const auto& unit : property(space.id).development_costs) {
+                add(unit.cost);
             }
         }
     }
