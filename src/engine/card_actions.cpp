@@ -80,6 +80,7 @@ void GameState::card_move(PlayerId id, std::size_t destination, bool forward, bo
     const auto& target = board_.at_position(destination);
     const auto landing = pending_landing_.value();
     release_pending_card();
+    record_arrival(id, target.id);
     if (target.kind == SpaceKind::go_to_jail) {
         send_to_jail(p);
         return;
@@ -94,6 +95,9 @@ void GameState::card_move(PlayerId id, std::size_t destination, bool forward, bo
             if (bank_.cash_reserve) *bank_.cash_reserve -= paid;
             last_card_draw_->bank_paid = paid;
             last_card_draw_->bank_shortfall = rules_.go_salary - paid;
+            auto& stats = mutable_player_statistics(id);
+            stats.salary_received = checked_add(stats.salary_received, paid);
+            stats.bank_shortfall = checked_add(stats.bank_shortfall, rules_.go_salary - paid);
         }
     }
     p.location = target.id;
@@ -115,6 +119,9 @@ void GameState::execute_card(PlayerId id, const CardDefinition& card) {
         if (bank_.cash_reserve) *bank_.cash_reserve -= paid;
         last_card_draw_->bank_paid = paid;
         last_card_draw_->bank_shortfall = amount - paid;
+        auto& stats = mutable_player_statistics(id);
+        stats.card_receipts = checked_add(stats.card_receipts, paid);
+        stats.bank_shortfall = checked_add(stats.bank_shortfall, amount - paid);
         finish();
     };
     const auto enqueue = [&](PlayerId payer, std::optional<PlayerId> recipient, Money amount) {

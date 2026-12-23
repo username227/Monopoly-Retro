@@ -3,6 +3,7 @@
 #include "property_game/board.hpp"
 #include "property_game/dice.hpp"
 #include "property_game/cards.hpp"
+#include "property_game/statistics.hpp"
 
 #include <array>
 #include <cstdint>
@@ -13,7 +14,6 @@
 
 namespace property_game {
 
-enum class PlayerId : std::uint8_t {};
 enum class ControllerKind { human, random_ai, predefined_ai };
 enum class TurnPhase {
     awaiting_start_order, awaiting_roll, awaiting_landing, awaiting_jail_fine, awaiting_auction, awaiting_building_auction, awaiting_trade, awaiting_bankruptcy_mortgages, awaiting_debt, awaiting_card_choice, finished
@@ -59,6 +59,7 @@ struct CashObligation {
     std::optional<PlayerId> recipient; // null = bank
     Money amount{};
     PaymentCause cause{};
+    std::optional<RentOrigin> rent_origin;
     bool operator==(const CashObligation&) const = default;
 };
 
@@ -307,6 +308,11 @@ public:
     [[nodiscard]] const std::vector<PlayerState>& players() const noexcept { return players_; }
     [[nodiscard]] const PlayerState& player(PlayerId id) const;
     [[nodiscard]] const PropertyState& property(SpaceId id) const;
+    [[nodiscard]] const SquareStatistics& square_statistics(SpaceId id) const;
+    [[nodiscard]] const PlayerFinanceStatistics& player_statistics(PlayerId id) const;
+    [[nodiscard]] WealthSnapshot wealth(PlayerId id) const;
+    [[nodiscard]] std::vector<RankedWealth> wealth_ranking() const;
+    [[nodiscard]] std::vector<RankedLanding> top_properties(std::size_t limit = 10) const;
     [[nodiscard]] const BankState& bank() const noexcept { return bank_; }
     [[nodiscard]] TurnPhase phase() const noexcept { return phase_; }
     [[nodiscard]] std::optional<PlayerId> current_player() const noexcept { return current_player_; }
@@ -396,6 +402,19 @@ private:
     std::vector<PlayerState> players_;
     std::array<std::optional<PropertyState>, BoardDefinition::space_count> properties_{};
     BankState bank_;
+    std::vector<SquareStatistics> square_stats_;
+    std::vector<PlayerFinanceStatistics> player_stats_;
+    [[nodiscard]] PlayerFinanceStatistics& mutable_player_statistics(PlayerId id);
+    void record_arrival(PlayerId id, SpaceId space);
+    void record_ownership(SpaceId space, std::optional<PlayerId> owner,
+                          Money acquisition_cash = 0, bool noncash = false);
+    void record_property_amount(SpaceId space, Money PropertyLedger::*field, Money amount,
+                                std::optional<std::size_t> period = std::nullopt);
+    void record_development(PlayerId id, const std::vector<DevelopmentChange>& changes,
+                            Money refund_paid, bool forced);
+    void record_trade_statistics(const TradeTerms& terms, const TradePreview& preview);
+    void record_mortgage_transfer_payment(const CashObligation& debt, Money paid);
+    [[nodiscard]] LiquidationEstimate liquidation_estimate(PlayerId id) const;
     TurnPhase phase_{TurnPhase::awaiting_start_order};
     std::optional<PlayerId> current_player_;
     std::uint64_t completed_moves_{};
@@ -460,7 +479,7 @@ private:
     [[nodiscard]] DevelopmentPlan make_development_plan(
         PlayerId id, std::vector<DevelopmentChange> changes, Money charge,
         Money refund_due, bool forced) const;
-    void apply_development(const DevelopmentPlan& plan);
+    void apply_development(const DevelopmentPlan& plan, bool forced = false);
     [[nodiscard]] std::vector<std::size_t> best_balanced_levels(
         const std::vector<SpaceId>& group, const std::vector<std::size_t>& caps,
         std::size_t maximum_total) const;

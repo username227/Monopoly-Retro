@@ -77,8 +77,9 @@ void GameState::acquire_deed(PlayerId id, SpaceId space, Money price) {
     }
     transfer_cash(id, std::nullopt, price);
     deed.owner = id;
+    record_ownership(space, id, price);
     const auto plan = plan_redistribution(id, space, false);
-    apply_development(plan);
+    apply_development(plan, true);
 }
 
 AcquisitionPreview GameState::plan_acquisition(PlayerId id, SpaceId space, Money price) const {
@@ -86,8 +87,9 @@ AcquisitionPreview GameState::plan_acquisition(PlayerId id, SpaceId space, Money
     auto next = *this;
     next.transfer_cash(id, std::nullopt, price);
     next.mutable_property(space).owner = id;
+    next.record_ownership(space, id, price);
     const auto development = next.plan_redistribution(id, space, false);
-    next.apply_development(development);
+    next.apply_development(development, true);
     return {id, space, price, development, next.player(id).cash, next.bank_.cash_reserve};
 }
 

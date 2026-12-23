@@ -82,7 +82,15 @@ CashObligation GameState::new_obligation(PlayerId payer, std::optional<PlayerId>
     if (last_obligation_id_ == std::numeric_limits<std::uint64_t>::max()) {
         throw std::overflow_error("Obligation ID overflow");
     }
-    return {++last_obligation_id_, payer, recipient, amount, cause};
+    std::optional<RentOrigin> origin;
+    if (cause == PaymentCause::rent) {
+        const auto space = pending_landing_.value().space;
+        const auto& periods = square_statistics(space).ownership_periods;
+        if (periods.empty() || periods.back().owner != recipient || periods.back().ended_at_move)
+            throw std::logic_error("Rent has no originating ownership period");
+        origin = RentOrigin{space, periods.size() - 1};
+    }
+    return {++last_obligation_id_, payer, recipient, amount, cause, origin};
 }
 
 void GameState::record_settlement(const CashObligation& debt, Money paid) {
@@ -90,6 +98,34 @@ void GameState::record_settlement(const CashObligation& debt, Money paid) {
         throw std::logic_error("Invalid obligation settlement");
     }
     last_debt_settlement_ = DebtSettlement{debt, paid, debt.amount - paid};
+    auto& payer = mutable_player_statistics(debt.payer);
+    switch (debt.cause) {
+    case PaymentCause::rent: {
+        const auto origin = debt.rent_origin.value();
+        record_property_amount(origin.space, &PropertyLedger::rent_received, paid, origin.period);
+        record_property_amount(origin.space, &PropertyLedger::rent_written_off, debt.amount - paid, origin.period);
+        payer.rent_paid = checked_add(payer.rent_paid, paid);
+        auto& receiver = mutable_player_statistics(debt.recipient.value());
+        receiver.rent_received = checked_add(receiver.rent_received, paid);
+        break;
+    }
+    case PaymentCause::income_tax: case PaymentCause::luxury_tax:
+        payer.taxes_paid = checked_add(payer.taxes_paid, paid);
+        break;
+    case PaymentCause::jail_fine:
+        payer.jail_fines_paid = checked_add(payer.jail_fines_paid, paid);
+        break;
+    case PaymentCause::card:
+        payer.card_payments = checked_add(payer.card_payments, paid);
+        if (debt.recipient) {
+            auto& receiver = mutable_player_statistics(*debt.recipient);
+            receiver.card_receipts = checked_add(receiver.card_receipts, paid);
+        }
+        break;
+    case PaymentCause::mortgage_transfer:
+        record_mortgage_transfer_payment(debt, paid);
+        break;
+    }
 }
 
 std::optional<PlayerId> GameState::financing_player_for(TurnPhase phase) const {
@@ -160,7 +196,7 @@ void GameState::liquidate_all(PlayerId id, const DevelopmentPlan& confirmed) {
         throw std::logic_error("Invalid or stale full liquidation preview");
     }
     auto next = *this;
-    next.apply_development(plan);
+    next.apply_development(plan, true);
     *this = std::move(next);
 }
 
@@ -248,7 +284,7 @@ BankruptcyPreview GameState::stage_bankruptcy(PlayerId id) {
         }
         mixed_financing_possible = remaining == 0;
     }
-    apply_development(result.liquidation);
+    apply_development(result.liquidation, true);
     if (player(id).cash >= debt.amount || can_mortgage()) {
         throw std::logic_error("Liquidation and available mortgages can cover the debt");
     }
@@ -283,7 +319,10 @@ BankruptcyPreview GameState::stage_bankruptcy(PlayerId id) {
         }
         result.deeds.push_back(space.id);
         auto& record = mutable_property(space.id);
+        if (!debt.recipient && record.mortgage_principal)
+            record_property_amount(space.id, &PropertyLedger::mortgage_principal_written_off, *record.mortgage_principal);
         record.owner = debt.recipient;
+        record_ownership(space.id, debt.recipient, 0, debt.recipient.has_value());
         if (debt.recipient) {
             received.emplace_back(*debt.recipient, space.id);
             if (record.mortgage_principal) {
@@ -313,6 +352,7 @@ BankruptcyPreview GameState::stage_bankruptcy(PlayerId id) {
         result.redistribution_refund_paid = bank_.cash_reserve
             ? std::min(*bank_.cash_reserve, result.redistribution_refund_due)
             : result.redistribution_refund_due;
+        record_development(creditor, result.redistribution, result.redistribution_refund_paid, true);
         recipient.cash = checked_add(recipient.cash, result.redistribution_refund_paid);
         if (bank_.cash_reserve) {
             bank_.cash_reserve = checked_subtract(*bank_.cash_reserve, result.redistribution_refund_paid);

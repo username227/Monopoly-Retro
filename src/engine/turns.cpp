@@ -92,6 +92,7 @@ SpaceId GameState::jail_space() const {
 
 void GameState::finish_move(bool extra_roll) {
     increment(completed_moves_);
+    if (current_player_) increment_stat_counter(mutable_player_statistics(*current_player_).completed_moves);
     card_chain_count_ = 0;
     pending_landing_.reset();
     pending_jail_fine_.reset();
@@ -141,6 +142,7 @@ void GameState::finish_move(bool extra_roll) {
 
 void GameState::send_to_jail(PlayerState& player_state) {
     player_state.location = jail_space();
+    record_arrival(player_state.id, player_state.location);
     player_state.jailed = true;
     player_state.failed_jail_rolls = 0;
     finish_move(false);
@@ -185,6 +187,10 @@ MovementResult GameState::move_forward(PlayerState& p, DiceRoll roll, bool extra
             }
         }
     }
+    record_arrival(p.id, destination.id);
+    auto& stats = mutable_player_statistics(p.id);
+    stats.salary_received = checked_add(stats.salary_received, salary_paid);
+    stats.bank_shortfall = checked_add(stats.bank_shortfall, shortfall);
     if (destination.kind == SpaceKind::go_to_jail) {
         send_to_jail(p);
         return {p.id, roll, from, p.location, MoveOutcome::sent_to_jail, salary_paid, shortfall};

@@ -144,7 +144,7 @@ DevelopmentPlan GameState::make_development_plan(PlayerId id, std::vector<Develo
             inventory_after(bank_.hotels_available, before.hotels, after.hotels)};
 }
 
-void GameState::apply_development(const DevelopmentPlan& plan) {
+void GameState::apply_development(const DevelopmentPlan& plan, bool forced) {
     // Only called on a staged state using a freshly computed plan.
     transfer_cash(plan.player, std::nullopt, plan.charge);
     auto& p = mutable_player(plan.player);
@@ -162,6 +162,7 @@ void GameState::apply_development(const DevelopmentPlan& plan) {
             last_development_serial_ = std::max(last_development_serial_, unit.serial);
         }
     }
+    record_development(plan.player, plan.changes, plan.refund_paid, forced);
     bank_.houses_available = plan.houses_after;
     bank_.hotels_available = plan.hotels_after;
 }
@@ -385,7 +386,7 @@ void GameState::sell(PlayerId id, SpaceId space, const DevelopmentPlan& confirme
         throw std::logic_error("Stale sale preview");
     }
     auto next = *this;
-    next.apply_development(plan);
+    next.apply_development(plan, liquidation_context(id));
     next.verify_auction_reservation(*this);
     *this = std::move(next);
 }
@@ -528,6 +529,7 @@ void GameState::mortgage(PlayerId id, SpaceId space) {
     auto next = *this;
     auto& deed = next.mutable_property(space);
     deed.mortgage_principal = principal;
+    next.record_property_amount(space, &PropertyLedger::mortgage_advances, principal);
     deed.mortgage_interest_due = interest;
     auto& p = next.mutable_player(id);
     p.cash = checked_add(p.cash, principal);
@@ -547,6 +549,8 @@ void GameState::redeem(PlayerId id, SpaceId space) {
     auto next = *this;
     next.transfer_cash(id, std::nullopt, cost);
     auto& deed = next.mutable_property(space);
+    next.record_property_amount(space, &PropertyLedger::mortgage_principal_repaid, *deed.mortgage_principal);
+    next.record_property_amount(space, &PropertyLedger::mortgage_interest_paid, deed.mortgage_interest_due);
     deed.mortgage_principal.reset();
     deed.mortgage_interest_due = 0;
     *this = std::move(next);

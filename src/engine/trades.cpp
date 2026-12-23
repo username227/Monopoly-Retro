@@ -317,6 +317,7 @@ TradePreview GameState::stage_trade(const TradeTerms& terms) {
                 preview.mortgages.push_back({space, receiver, principal, locked, fee, redeem_now});
             }
             record.owner = receiver;
+            record_ownership(space, receiver);
             groups.emplace_back(receiver, space);
         }
         for (const auto& card : bundle.jail_cards) {
@@ -347,6 +348,7 @@ TradePreview GameState::stage_trade(const TradeTerms& terms) {
     }
     mutable_player(first.player).cash = first.cash_after;
     mutable_player(second.player).cash = second.cash_after;
+    record_trade_statistics(terms, preview);
     preview.bank_after = bank_.cash_reserve;
     preview.houses_after = bank_.houses_available;
     preview.hotels_after = bank_.hotels_available;

@@ -86,6 +86,9 @@ GameState::GameState(BoardDefinition board, SetupRules rules, std::vector<Player
     bank_.houses_available = inventory_limit(rules_.house_limit);
     bank_.hotels_available = inventory_limit(rules_.hotel_limit);
 
+    square_stats_.resize(board_.spaces().size());
+    for (auto& stats : square_stats_) stats.player_arrivals.resize(players.size());
+    player_stats_.resize(players.size());
     players_.reserve(players.size());
     for (auto& setup : players) {
         const auto id = static_cast<PlayerId>(players_.size() + 1);
