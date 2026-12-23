@@ -219,3 +219,28 @@ Cheating consequences: monopoly.txt 564–571 explicitly says human owner Space 
 ## Phase 1 checkpoint 10 — destination scoring
 
 Original monopoly.exe verified SHA-256 e4c569b08985949327b0740565d8e62977e58d5da765a99c32dfbfd9d297a316; local objdump i8086 150be–1538b inspected. Manual lines 530–543, 618–619 confirms signed luck and favorable property/card outcomes for humans and AI. 150cc–1512e enumerates totals 2..2*min(sides,10), wraps destination at 40. 15139–1514f board type byte 27a3==1 scores -3 (tax candidate; type mapping not independently confirmed here). Types 2/3 call helper 14e83. 151b0–151f5 indices 0 and 10 score 0, index 30 scores -1. 151f8–1529a index 20 scores 0 when DS:5d1e disabled, otherwise DS:5d18 signed value 0..100 scores 1, 101..300 scores 2, 301..500 scores 3, 501..1000 scores 4, otherwise 5 (consistent with Free Parking jackpot). 1529d–152bd own property scores 0; 152c0–15360 opponent-owned property scores -1,-3,-5,-7,-9,-10 for improvement count 0..5; no mortgage or actual rent check in this branch. 15362–1537a unowned property calls far 13a5:998e and adds one to result. Card and unowned helper details pending. Native proposal: lightweight score based on actual rent, mortgage status, tax, jackpot, acquisition desirability, jail and card outcomes; positive/negative luck choose max/min legal destination, ties seeded random; no exact legacy weights required. Tests for owned/mortgaged property, rent differences, jackpot boundaries, signed luck, configurable dice and legal doubles. No runtime tests or native implementation. Developer handlers remain pending.
+
+
+## Phase 1 checkpoint 11 — developer controls functional contract
+
+Consolidation of checkpoint 3 menu evidence, checkpoint 4 personality fields and checkpoint 8 pending-roll candidates; no new disassembly claimed. Original menu labels A Player, B Money, C Out, D Location, E AutoPlay, F Next Throw, G Never Sell, H Sell, I Chance, J Luck Quota, K Observant, L Cheat, M Cheats Left, N Colour, O Stupid, P Unmortgage, X Show User Stat, Y Keep Going, Z Write Log File. Original exact handlers and ranges not fully recovered. Proposed native contract:
+
+| Control | Native behavior |
+|---|---|
+| Player | Select target player for inspection/editing |
+| Money | Set cash using checked wide integer; reject invalid input |
+| Out | Explicit elimination through consistent game-state transition; restoration not assumed |
+| Location | Set board position without implicitly collecting GO or resolving landing; separate explicit landing action if needed |
+| AutoPlay | Switch human/AI control at safe decision boundary |
+| Next Throw | Queue one legal ordered dice pair for selected player, consumed on next eligible roll |
+| Never Sell / Sell | Edit strategic sale refusal and willingness; define precedence explicitly |
+| Chance / Luck Quota | Edit luck direction and magnitude; normal means zero effective luck |
+| Observant / Cheat | Edit probability 0..100 |
+| Cheats Left | Edit nonnegative remaining human attempt count |
+| Colour | Edit display color without changing ownership |
+| Stupid / Unmortgage | Edit personality booleans |
+| Show User Stat | Inspect selected player's state and statistics |
+| Keep Going | Allow continued play after ordinary victory; avoid repeated victory transitions |
+| Write Log File | Toggle diagnostic logging |
+
+Native proposed safeguards: explicit developer-mode activation, normal game controls isolated, edits transactional and validated, record developer edits in diagnostic log when enabled, save/load pending dice and relevant game state, no hidden changes to normal rules. Original password gate documented historically; native activation mechanism and whether to preserve password not yet approved. Manual anti-stalemate invocation retained as separate existing requirement; do not conflate with automatic toggles. Acceptance: selected player isolation, money boundaries, elimination ownership/debt consistency, position bounds, no implicit salary, human/AI switch, legal dice and one-shot consumption, percentage endpoints, quota exhaustion, display-only color, luck sign, personality edits, solo continuation, logging toggle and save/load. Exact legacy handler side effects remain unknown; these are proposed functional equivalents, not recovered behavior. No runtime tests or native code.
