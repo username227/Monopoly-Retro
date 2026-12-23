@@ -15,7 +15,7 @@ namespace property_game {
 enum class PlayerId : std::uint8_t {};
 enum class ControllerKind { human, random_ai, predefined_ai };
 enum class TurnPhase {
-    awaiting_start_order, awaiting_roll, awaiting_landing, awaiting_jail_fine, awaiting_auction, awaiting_building_auction, awaiting_trade, awaiting_debt, finished
+    awaiting_start_order, awaiting_roll, awaiting_landing, awaiting_jail_fine, awaiting_auction, awaiting_building_auction, awaiting_trade, awaiting_bankruptcy_mortgages, awaiting_debt, finished
 };
 
 struct OrderRoll {
@@ -56,7 +56,7 @@ struct JailReleaseCard {
 enum class IncomeTaxMode { choice, flat, percentage, lower };
 enum class TaxChoice { flat, percentage };
 enum class UtilityRollMode { movement, fresh };
-enum class PaymentCause { rent, income_tax, luxury_tax };
+enum class PaymentCause { rent, income_tax, luxury_tax, jail_fine, mortgage_transfer };
 
 struct CashObligation {
     std::uint64_t id{};
@@ -111,6 +111,8 @@ struct SetupRules {
     std::uint32_t mortgage_interest_percent{10};
     MortgageTransferMode mortgage_transfer_mode{MortgageTransferMode::historical_choice};
     bool jailed_can_trade{true};
+    bool bankruptcy_auctions_enabled{true};
+    bool continue_with_sole_survivor{false};
 };
 
 struct PlayerState {
@@ -239,6 +241,39 @@ struct TradeOffer {
     TradePreview preview;
 };
 
+struct DebtSettlement {
+    CashObligation obligation;
+    Money paid{};
+    Money written_off{};
+    bool operator==(const DebtSettlement&) const = default;
+};
+
+struct BankruptcyPreview {
+    CashObligation debt;
+    DevelopmentPlan liquidation;
+    Money cash_to_creditor{};
+    Money written_off{};
+    std::vector<SpaceId> deeds;
+    std::vector<JailReleaseCard> jail_cards;
+    std::vector<DevelopmentChange> redistribution;
+    Money redistribution_refund_due{};
+    Money redistribution_refund_paid{};
+    bool operator==(const BankruptcyPreview&) const = default;
+};
+
+struct BankruptcyContext {
+    std::vector<SpaceId> auction_queue;
+    std::optional<PlayerId> mortgage_recipient;
+    std::vector<SpaceId> inherited_mortgages;
+    std::vector<SpaceId> redeem_after_payment;
+};
+
+enum class VictoryKind { none, winner, draw };
+struct VictoryState {
+    VictoryKind kind{VictoryKind::none};
+    std::optional<PlayerId> winner;
+};
+
 struct BankState {
     std::optional<Money> cash_reserve; // null = unlimited, distinct from zero
     Money parking_escrow{};
@@ -298,6 +333,18 @@ public:
     [[nodiscard]] CashObligation resolve_tax_landing(
         PlayerId id, std::optional<TaxChoice> choice = std::nullopt);
     void pay_pending_debt(PlayerId id);
+    [[nodiscard]] std::optional<PlayerId> financing_player() const;
+    [[nodiscard]] const std::optional<DebtSettlement>& last_debt_settlement() const noexcept { return last_debt_settlement_; }
+    [[nodiscard]] const std::optional<BankruptcyContext>& bankruptcy_context() const noexcept { return bankruptcy_; }
+    [[nodiscard]] const std::optional<BankruptcyPreview>& last_bankruptcy() const noexcept { return last_bankruptcy_; }
+    [[nodiscard]] const VictoryState& victory() const noexcept { return victory_; }
+    [[nodiscard]] const std::vector<JailReleaseCard>& returned_jail_cards() const noexcept { return returned_jail_cards_; }
+    [[nodiscard]] DevelopmentPlan preview_liquidate_all(PlayerId id) const;
+    void liquidate_all(PlayerId id, const DevelopmentPlan& confirmed);
+    [[nodiscard]] BankruptcyPreview preview_bankruptcy(PlayerId id) const;
+    void declare_bankruptcy(PlayerId id, const BankruptcyPreview& confirmed);
+    // Historical choices must cover all inherited mortgages. Other modes are automatic.
+    void choose_bankruptcy_mortgages(PlayerId id, const std::vector<MortgageDecision>& choices);
     [[nodiscard]] DevelopmentPlan preview_build(PlayerId id, SpaceId space) const;
     [[nodiscard]] DevelopmentPlan preview_sell(PlayerId id, SpaceId space) const;
     void build(PlayerId id, SpaceId space, const DevelopmentPlan& confirmed);
@@ -342,6 +389,22 @@ private:
     std::optional<AuctionState> auction_;
     std::optional<CashObligation> pending_debt_;
     std::uint64_t last_obligation_id_{};
+    std::optional<DebtSettlement> last_debt_settlement_;
+    std::optional<BankruptcyContext> bankruptcy_;
+    std::optional<BankruptcyPreview> last_bankruptcy_;
+    std::vector<JailReleaseCard> returned_jail_cards_;
+    VictoryState victory_;
+    [[nodiscard]] CashObligation new_obligation(PlayerId payer, std::optional<PlayerId> recipient,
+                                                 Money amount, PaymentCause cause);
+    void record_settlement(const CashObligation& debt, Money paid);
+    [[nodiscard]] DevelopmentPlan plan_full_liquidation(PlayerId id) const;
+    [[nodiscard]] BankruptcyPreview stage_bankruptcy(PlayerId id);
+    void continue_bankruptcy();
+    void settle_bankruptcy_mortgages(PlayerId id, const std::vector<MortgageDecision>& choices);
+    void finish_bankruptcy_mortgages();
+    [[nodiscard]] bool locked_inherited_mortgage(SpaceId space) const;
+    [[nodiscard]] std::optional<PlayerId> financing_player_for(TurnPhase phase) const;
+    void verify_auction_reservation(const GameState& before) const;
     std::uint64_t last_development_serial_{};
     std::optional<BuildingAuction> building_auction_;
     std::optional<TradeOffer> pending_trade_;

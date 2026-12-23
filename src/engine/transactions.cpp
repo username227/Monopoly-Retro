@@ -176,7 +176,11 @@ void GameState::advance_auction(PlayerId after) {
         acquire_deed(*a.leader, a.space, a.high_bid);
     }
     auction_.reset();
-    finish_move(pending_landing_->extra_roll);
+    if (bankruptcy_) {
+        continue_bankruptcy();
+    } else {
+        finish_move(pending_landing_->extra_roll);
+    }
 }
 
 AcquisitionPreview GameState::preview_bid(PlayerId id, Money amount) const {
@@ -296,15 +300,13 @@ Money GameState::gross_tax(PlayerId id, std::uint32_t percent) const {
 
 CashObligation GameState::charge_landing(PlayerId id, std::optional<PlayerId> recipient,
                                         Money amount, PaymentCause cause) {
-    if (last_obligation_id_ == std::numeric_limits<std::uint64_t>::max()) {
-        throw std::overflow_error("Obligation ID overflow");
-    }
-    const CashObligation obligation{++last_obligation_id_, id, recipient, amount, cause};
+    const auto obligation = new_obligation(id, recipient, amount, cause);
     if (player(id).cash < amount) {
         pending_debt_ = obligation;
         phase_ = TurnPhase::awaiting_debt;
     } else {
         transfer_cash(id, recipient, amount);
+        record_settlement(obligation, amount);
         finish_move(pending_landing_->extra_roll);
     }
     return obligation;
@@ -354,19 +356,6 @@ CashObligation GameState::resolve_tax_landing(PlayerId id, std::optional<TaxChoi
     const auto result = next.charge_landing(id, std::nullopt, amount, cause);
     *this = std::move(next);
     return result;
-}
-
-void GameState::pay_pending_debt(PlayerId id) {
-    require_current(id, TurnPhase::awaiting_debt);
-    if (!pending_debt_ || pending_debt_->payer != id) {
-        throw std::logic_error("No pending debt for this player");
-    }
-    auto next = *this;
-    const auto debt = *next.pending_debt_;
-    next.transfer_cash(id, debt.recipient, debt.amount);
-    next.pending_debt_.reset();
-    next.finish_move(next.pending_landing_->extra_roll);
-    *this = std::move(next);
 }
 
 } // namespace property_game

@@ -94,6 +94,26 @@ void GameState::finish_move(bool extra_roll) {
     increment(completed_moves_);
     pending_landing_.reset();
     pending_jail_fine_.reset();
+    const auto active = std::count_if(players_.begin(), players_.end(), [](const auto& p) { return p.active; });
+    if (active == 0) {
+        victory_ = {VictoryKind::draw, std::nullopt};
+        current_player_.reset();
+        phase_ = TurnPhase::finished;
+        consecutive_doubles_ = 0;
+        return;
+    }
+    if (active == 1) {
+        const auto survivor = std::find_if(players_.begin(), players_.end(), [](const auto& p) { return p.active; });
+        if (victory_.kind == VictoryKind::none) {
+            victory_ = {VictoryKind::winner, survivor->id};
+        }
+        if (!rules_.continue_with_sole_survivor) {
+            current_player_.reset();
+            phase_ = TurnPhase::finished;
+            consecutive_doubles_ = 0;
+            return;
+        }
+    }
     if (extra_roll) {
         phase_ = TurnPhase::awaiting_roll;
         return;
@@ -129,11 +149,18 @@ void GameState::collect_fine(PlayerState& player_state) {
     if (player_state.cash < rules_.jail_fine) {
         throw std::logic_error("Jail fine requires funds before payment");
     }
-    const auto balance = checked_subtract(player_state.cash, rules_.jail_fine);
+    const auto obligation = pending_debt_ ? *pending_debt_ :
+        new_obligation(player_state.id, std::nullopt, rules_.jail_fine, PaymentCause::jail_fine);
+    if (obligation.payer != player_state.id || obligation.cause != PaymentCause::jail_fine) {
+        throw std::logic_error("Unexpected jail fine obligation");
+    }
+    const auto balance = checked_subtract(player_state.cash, obligation.amount);
     if (bank_.cash_reserve) {
-        bank_.cash_reserve = checked_add(*bank_.cash_reserve, rules_.jail_fine);
+        bank_.cash_reserve = checked_add(*bank_.cash_reserve, obligation.amount);
     }
     player_state.cash = balance;
+    record_settlement(obligation, obligation.amount);
+    pending_debt_.reset();
     player_state.jailed = false;
     player_state.failed_jail_rolls = 0;
 }
@@ -183,6 +210,8 @@ MovementResult GameState::roll_movement(PlayerId id, std::optional<DiceRoll> for
             if (p.failed_jail_rolls == next.rules_.jail_attempt_limit) {
                 if (p.cash < next.rules_.jail_fine) {
                     next.pending_jail_fine_ = PendingJailFine{id, next.rules_.jail_fine, roll};
+                    next.pending_debt_ = next.new_obligation(id, std::nullopt, next.rules_.jail_fine,
+                                                             PaymentCause::jail_fine);
                     next.phase_ = TurnPhase::awaiting_jail_fine;
                     result.outcome = MoveOutcome::jail_fine_due;
                 } else {

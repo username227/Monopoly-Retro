@@ -221,9 +221,11 @@ void GameState::redistribute_trade_groups(const std::vector<std::pair<PlayerId, 
 TradePreview GameState::stage_trade(const TradeTerms& terms) {
     const auto effective_phase = pending_trade_ ? pending_trade_->resume_phase : phase_;
     const bool debt = effective_phase == TurnPhase::awaiting_debt || effective_phase == TurnPhase::awaiting_jail_fine;
-    if ((effective_phase != TurnPhase::awaiting_roll && !debt) || !current_player_ ||
+    const auto actor = financing_player_for(effective_phase);
+    if (!actor ||
         terms.proposer == terms.recipient || !player(terms.proposer).active || !player(terms.recipient).active ||
-        (current_player_ != terms.proposer && current_player_ != terms.recipient)) {
+        (actor != terms.proposer && actor != terms.recipient) ||
+        (auction_ && auction_->leader && (auction_->leader == terms.proposer || auction_->leader == terms.recipient))) {
         throw std::logic_error("Trade unavailable in current turn");
     }
     if (pending_trade_) {
@@ -232,11 +234,11 @@ TradePreview GameState::stage_trade(const TradeTerms& terms) {
               (terms.recipient == previous.proposer && terms.proposer == previous.recipient))) {
             throw std::logic_error("Trade participants cannot change during negotiation");
         }
-    } else if (current_player_ != terms.proposer) {
+    } else if (actor != terms.proposer) {
         throw std::logic_error("Only current player may initiate trade");
     }
     for (const auto id : {terms.proposer, terms.recipient}) {
-        if (player(id).jailed && !rules_.jailed_can_trade && !(debt && current_player_ == id)) {
+        if (player(id).jailed && !rules_.jailed_can_trade && !(debt && actor == id)) {
             throw std::logic_error("Player cannot trade while jailed");
         }
     }
@@ -256,7 +258,7 @@ TradePreview GameState::stage_trade(const TradeTerms& terms) {
     const auto validate = [&](PlayerId giver, PlayerId receiver, const TradeBundle& bundle) {
         for (const auto space : bundle.deeds) {
             if (!deeds.insert(space).second || property(space).owner != giver ||
-                !acquisition_eligible(receiver)) {
+                !acquisition_eligible(receiver) || locked_inherited_mortgage(space)) {
                 throw std::logic_error("Duplicate, unowned or ineligible trade deed");
             }
             if (board_.by_id(space).kind == SpaceKind::street) {
@@ -333,7 +335,7 @@ TradePreview GameState::stage_trade(const TradeTerms& terms) {
     second.cash_after = settle_balance(second.cash_before,
         {a.cash, second.development_refund}, {b.cash, second.mortgage_fees});
     if (debt) {
-        const auto& debtor = current_player_ == terms.proposer ? first : second;
+        const auto& debtor = actor == terms.proposer ? first : second;
         if (debtor.cash_after <= debtor.cash_before) {
             throw std::logic_error("Debt trade must increase debtor's available cash");
         }
@@ -353,11 +355,13 @@ TradePreview GameState::stage_trade(const TradeTerms& terms) {
 
 TradePreview GameState::preview_trade(const TradeTerms& terms) const {
     auto next = *this;
-    return next.stage_trade(terms);
+    auto preview = next.stage_trade(terms);
+    next.verify_auction_reservation(*this);
+    return preview;
 }
 
 void GameState::propose_trade(const TradeTerms& terms, const TradePreview& confirmed) {
-    if (pending_trade_ || phase_ == TurnPhase::awaiting_trade || terms.proposer != current_player_) {
+    if (pending_trade_ || phase_ == TurnPhase::awaiting_trade || terms.proposer != financing_player()) {
         throw std::logic_error("Trade already pending or wrong proposer");
     }
     const auto preview = preview_trade(terms);
@@ -403,6 +407,7 @@ void GameState::accept_trade(PlayerId id, std::uint64_t offer_id, const TradePre
     if (result != confirmed) {
         throw std::logic_error("Trade changed since preview");
     }
+    next.verify_auction_reservation(*this);
     next.end_trade();
     *this = std::move(next);
 }

@@ -71,15 +71,16 @@ PropertyState& GameState::mutable_property(SpaceId id) {
 }
 
 bool GameState::liquidation_context(PlayerId id) const noexcept {
-    return current_player_ == id && (phase_ == TurnPhase::awaiting_debt ||
-                                     phase_ == TurnPhase::awaiting_jail_fine);
+    return pending_debt_ && pending_debt_->payer == id &&
+           (phase_ == TurnPhase::awaiting_debt || phase_ == TurnPhase::awaiting_jail_fine);
 }
 
 void GameState::require_asset_action(PlayerId id, bool allowed_in_jail, bool liquidation) const {
     const auto& p = player(id);
     const bool emergency = liquidation && liquidation_context(id);
-    if (!p.active || current_player_ != id ||
-        (phase_ != TurnPhase::awaiting_roll && !emergency) ||
+    const bool ordinary = phase_ == TurnPhase::awaiting_roll && current_player_ == id;
+    const bool finance = liquidation && financing_player() == id;
+    if (!p.active || (!ordinary && !finance) ||
         (p.jailed && !allowed_in_jail && !emergency)) {
         throw std::logic_error("Asset action unavailable in current phase");
     }
@@ -385,6 +386,7 @@ void GameState::sell(PlayerId id, SpaceId space, const DevelopmentPlan& confirme
     }
     auto next = *this;
     next.apply_development(plan);
+    next.verify_auction_reservation(*this);
     *this = std::move(next);
 }
 
@@ -509,7 +511,7 @@ Money GameState::redemption_cost(SpaceId space) const {
 void GameState::mortgage(PlayerId id, SpaceId space) {
     require_asset_action(id, rules_.jailed_can_mortgage_redeem, true);
     const auto& record = property(space);
-    if (record.owner != id || record.mortgage_principal) {
+    if (record.owner != id || record.mortgage_principal || locked_inherited_mortgage(space)) {
         throw std::logic_error("Property is not an unmortgaged holding");
     }
     for (const auto member : owned_group(id, space)) {
@@ -532,6 +534,7 @@ void GameState::mortgage(PlayerId id, SpaceId space) {
     if (next.bank_.cash_reserve) {
         next.bank_.cash_reserve = checked_subtract(*next.bank_.cash_reserve, principal);
     }
+    next.verify_auction_reservation(*this);
     *this = std::move(next);
 }
 
