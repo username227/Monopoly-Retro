@@ -274,3 +274,8 @@ When even construction is enabled, acquisition of another street in a partially 
 ## Approved mortgage exception for automatic redistribution
 
 Already mortgaged streets participate in mandatory acquisition redistribution and may receive and retain houses or hotels. No rent is collected while mortgaged; redemption immediately restores rent at the existing development level. Voluntary purchase of improvements on mortgaged streets is prohibited; ordinary voluntary mortgage restrictions remain unchanged. This exception is limited to automatic redistribution and does not change standard presets. Test mortgaged acquisition, inventory and balancing, zero rent, redemption, rejection of voluntary construction, and save/load. Allocation tie-breaking remains pending.
+
+
+## Approved default redistribution priority
+
+When balanced redistribution leaves indivisible surplus improvement units, default to allocating them to higher-rent streets in the group (e.g. Baltic, Connecticut, Virginia, New York), using the board's configured rent schedule rather than hardcoded street names. Exact equal-rent tie-breaking and whether manual override is offered remain unspecified. Test default allocation on unequal-rent streets and custom boards.
