@@ -279,3 +279,8 @@ Already mortgaged streets participate in mandatory acquisition redistribution an
 ## Approved default redistribution priority
 
 When balanced redistribution leaves indivisible surplus improvement units, default to allocating them to higher-rent streets in the group (e.g. Baltic, Connecticut, Virginia, New York), using the board's configured rent schedule rather than hardcoded street names. Exact equal-rent tie-breaking and whether manual override is offered remain unspecified. Test default allocation on unequal-rent streets and custom boards.
+
+
+## Provisionally approved Phase 1 defaults
+
+Owner accepts proposed defaults on a trial basis, explicitly reserving the right to revise later. Optional developer mode without password; configurable dice 2–20 sides, default 6; mathematically exact probabilities; bundled trade values allocated proportionally to deed face values; mid-game rule changes with validation, preserving existing investments wherever possible and applying newly selected rules to subsequent actions; accelerated modes Speed Die, starting property distribution, timed games and first-bankruptcy victory; presets Historical, Modern, Adam R1.4, Popular House Rules, Short Game and Custom. Proposed redistribution tie-breaker board order for identical rents is provisional. Specific mid-game transitions (automatic redistribution when evenness is reenabled, grandfathering incomplete groups) require precise acceptance criteria consistent with investment preservation; not yet independently settled. All defaults subject to playtesting and owner revision. Previously approved future milestone scope remains intact.
