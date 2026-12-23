@@ -17,3 +17,9 @@ Board indexed 0..39 (lines 30860–30868), stride 0x86 (134); name field displac
 Inspected adam.ai, property.usa and monopoly.usa in original archive. AI fields Name, Property Order, Cheat, Observant, Sell, Luck, Stupid, Unmortgage. Property rows have group, ordinal, three quoted names/abbreviations, seven numeric fields (purchase price and six rent-like values; tax rows use different semantics). Default config uses section header and key/value currency. Preserve original bytes locally; do not commit original assets.
 ## Pending
 Verify field offsets against assembly, identify all player fields, exact array boundaries, property/card layouts, settings, save format and function cross references. No C++ struct ABI or parser claimed complete. This is a partial Phase 2 checkpoint.
+
+## 2026-12-23 — structural evidence continuation
+
+See [02-data-structure-evidence.md](02-data-structure-evidence.md) for the verified static geometry, typed save-file record framing and reproducible function inventory. The save/load-style whole-record copies establish the record starts, sizes, bounds and stored slot counts. The 18,615-byte saved record has a 53-byte header followed by contiguous player, board, two card and auxiliary regions. The nominal ten-record file size of 186,150 bytes remains a prediction until tested on an actual generated save. The paired exports and inventory agree on all 345 function entries, and the new index flags 126 distinct non-runtime-segment functions with at least one literal stride hint. Five synthetic indexer tests passed.
+
+**Status: advanced static storage analysis, not complete Phase 2.** This checkpoint does not resolve all field semantics, exact file grammar, settings, or DOS execution behavior. It contains no game implementation or original game assets.
