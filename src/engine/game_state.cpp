@@ -56,6 +56,9 @@ GameState::GameState(BoardDefinition board, SetupRules rules, std::vector<Player
         rules_.auction_opening <= 0 || rules_.auction_increment <= 0 ||
         (rules_.houses_before_hotel != 3 && rules_.houses_before_hotel != 4) ||
         rules_.mortgage_interest_percent > 100 ||
+        (rules_.mortgage_transfer_mode != MortgageTransferMode::historical_choice &&
+         rules_.mortgage_transfer_mode != MortgageTransferMode::immediate_redemption &&
+         rules_.mortgage_transfer_mode != MortgageTransferMode::defer) ||
         (rules_.income_flat && *rules_.income_flat < 0) ||
         (rules_.income_percent && *rules_.income_percent > 100) ||
         (rules_.luxury_tax && *rules_.luxury_tax < 0) ||

@@ -170,56 +170,67 @@ void GameState::apply_development(const DevelopmentPlan& plan) {
 // which streets receive those extras, including at the hotel boundary.
 // Selecting by marginal configured rent is therefore exhaustive with a
 // polynomial cost, even for custom groups larger than three streets.
-std::vector<std::size_t> GameState::best_balanced_levels(
+std::optional<std::vector<std::size_t>> GameState::balanced_levels_for_total(
     const std::vector<SpaceId>& group, const std::vector<std::size_t>& caps,
-    std::size_t maximum_total) const {
+    std::size_t total) const {
     if (group.empty() || caps.size() != group.size()) {
         throw std::logic_error("Invalid balanced development group");
     }
+    const auto n = group.size();
+    const auto base = total / n;
+    const auto extras = total % n;
+    const auto threshold = static_cast<std::size_t>(rules_.houses_before_hotel);
+    if (base > threshold + 1 ||
+        !std::all_of(caps.begin(), caps.end(), [base](auto cap) { return cap >= base; })) {
+        return std::nullopt;
+    }
+    std::vector<std::size_t> eligible;
+    if (extras != 0 && base < threshold + 1) {
+        for (std::size_t i = 0; i < n; ++i) {
+            if (caps[i] > base) {
+                eligible.push_back(i);
+            }
+        }
+        const auto potential = [&](std::size_t i, std::size_t level) {
+            return std::get<StreetRents>(board_.by_id(group[i]).deed->rents)
+                .by_level.at(rent_level(level));
+        };
+        std::stable_sort(eligible.begin(), eligible.end(), [&](auto a, auto b) {
+            const auto delta_a = potential(a, base + 1) - potential(a, base);
+            const auto delta_b = potential(b, base + 1) - potential(b, base);
+            if (delta_a != delta_b) {
+                return delta_a > delta_b;
+            }
+            return potential(a, base + 1) > potential(b, base + 1);
+        });
+    }
+    if (eligible.size() < extras) {
+        return std::nullopt;
+    }
+    std::vector<std::size_t> levels(n, base);
+    for (std::size_t i = 0; i < extras; ++i) {
+        ++levels[eligible[i]];
+    }
+    return levels;
+}
+
+std::vector<std::size_t> GameState::best_balanced_levels(
+    const std::vector<SpaceId>& group, const std::vector<std::size_t>& caps,
+    std::size_t maximum_total) const {
     const auto threshold = static_cast<std::size_t>(rules_.houses_before_hotel);
     Pieces released;
     for (const auto space : group) {
         count_pieces(released, property(space).development_costs.size(), threshold);
     }
-    const auto n = group.size();
     for (auto total = maximum_total;; --total) {
-        const auto base = total / n;
-        const auto extras = total % n;
-        if (base <= threshold + 1 &&
-            std::all_of(caps.begin(), caps.end(), [base](auto cap) { return cap >= base; })) {
-            std::vector<std::size_t> eligible;
-            if (extras != 0 && base < threshold + 1) {
-                for (std::size_t i = 0; i < n; ++i) {
-                    if (caps[i] > base) {
-                        eligible.push_back(i);
-                    }
-                }
-                const auto potential = [&](std::size_t i, std::size_t level) {
-                    return std::get<StreetRents>(board_.by_id(group[i]).deed->rents)
-                        .by_level.at(rent_level(level));
-                };
-                std::stable_sort(eligible.begin(), eligible.end(), [&](auto a, auto b) {
-                    const auto delta_a = potential(a, base + 1) - potential(a, base);
-                    const auto delta_b = potential(b, base + 1) - potential(b, base);
-                    if (delta_a != delta_b) {
-                        return delta_a > delta_b;
-                    }
-                    return potential(a, base + 1) > potential(b, base + 1);
-                });
+        if (const auto levels = balanced_levels_for_total(group, caps, total)) {
+            Pieces needed;
+            for (const auto level : *levels) {
+                count_pieces(needed, level, threshold);
             }
-            if (eligible.size() >= extras) {
-                std::vector<std::size_t> levels(n, base);
-                for (std::size_t i = 0; i < extras; ++i) {
-                    ++levels[eligible[i]];
-                }
-                Pieces needed;
-                for (const auto level : levels) {
-                    count_pieces(needed, level, threshold);
-                }
-                if (fits(bank_.houses_available, released.houses, needed.houses) &&
-                    fits(bank_.hotels_available, released.hotels, needed.hotels)) {
-                    return levels;
-                }
+            if (fits(bank_.houses_available, released.houses, needed.houses) &&
+                fits(bank_.hotels_available, released.hotels, needed.hotels)) {
+                return *levels;
             }
         }
         if (total == 0) {

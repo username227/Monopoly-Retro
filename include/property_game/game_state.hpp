@@ -8,13 +8,14 @@
 #include <optional>
 #include <string>
 #include <vector>
+#include <utility>
 
 namespace property_game {
 
 enum class PlayerId : std::uint8_t {};
 enum class ControllerKind { human, random_ai, predefined_ai };
 enum class TurnPhase {
-    awaiting_start_order, awaiting_roll, awaiting_landing, awaiting_jail_fine, awaiting_auction, awaiting_building_auction, awaiting_debt, finished
+    awaiting_start_order, awaiting_roll, awaiting_landing, awaiting_jail_fine, awaiting_auction, awaiting_building_auction, awaiting_trade, awaiting_debt, finished
 };
 
 struct OrderRoll {
@@ -41,6 +42,15 @@ struct MovementResult {
     MoveOutcome outcome{};
     Money salary_paid{};
     Money salary_shortfall{};
+};
+
+enum class MortgageTransferMode { historical_choice, immediate_redemption, defer };
+enum class MortgageTransferChoice { redeem, retain };
+enum class DeckKind { chance, community_chest };
+struct JailReleaseCard {
+    DeckKind deck{};
+    std::uint64_t card_id{};
+    bool operator==(const JailReleaseCard&) const = default;
 };
 
 enum class IncomeTaxMode { choice, flat, percentage, lower };
@@ -99,6 +109,8 @@ struct SetupRules {
     bool jailed_can_build_sell{true};
     bool jailed_can_mortgage_redeem{true};
     std::uint32_t mortgage_interest_percent{10};
+    MortgageTransferMode mortgage_transfer_mode{MortgageTransferMode::historical_choice};
+    bool jailed_can_trade{true};
 };
 
 struct PlayerState {
@@ -110,6 +122,7 @@ struct PlayerState {
     bool jailed{false};
     std::uint32_t failed_jail_rolls{};
     std::uint64_t completed_circuits{};
+    std::vector<JailReleaseCard> jail_cards{};
 };
 
 struct DevelopmentUnit {
@@ -165,6 +178,65 @@ struct AcquisitionPreview {
     Money cash_after{};
     std::optional<Money> bank_after;
     bool operator==(const AcquisitionPreview&) const = default;
+};
+
+struct TradeBundle {
+    Money cash{};
+    std::vector<SpaceId> deeds;
+    std::vector<JailReleaseCard> jail_cards;
+    bool operator==(const TradeBundle&) const = default;
+};
+
+struct MortgageDecision {
+    SpaceId space{};
+    MortgageTransferChoice choice{};
+    bool operator==(const MortgageDecision&) const = default;
+};
+
+struct TradeTerms {
+    PlayerId proposer{};
+    PlayerId recipient{};
+    TradeBundle offered;
+    TradeBundle requested;
+    std::vector<MortgageDecision> mortgage_choices;
+    bool operator==(const TradeTerms&) const = default;
+};
+
+struct TradeAccount {
+    PlayerId player{};
+    Money cash_before{};
+    Money cash_after{};
+    Money mortgage_fees{};
+    Money development_refund{};
+    bool operator==(const TradeAccount&) const = default;
+};
+
+struct MortgageTransfer {
+    SpaceId space{};
+    PlayerId recipient{};
+    Money principal{};
+    Money locked_interest{};
+    Money payable_now{};
+    bool redeemed{};
+    bool operator==(const MortgageTransfer&) const = default;
+};
+
+struct TradePreview {
+    TradeTerms terms;
+    std::array<TradeAccount, 2> accounts;
+    std::vector<DevelopmentChange> development;
+    std::vector<MortgageTransfer> mortgages;
+    std::optional<Money> bank_after;
+    std::optional<std::uint32_t> houses_after;
+    std::optional<std::uint32_t> hotels_after;
+    bool operator==(const TradePreview&) const = default;
+};
+
+struct TradeOffer {
+    std::uint64_t id{};
+    std::uint32_t round{};
+    TurnPhase resume_phase{};
+    TradePreview preview;
 };
 
 struct BankState {
@@ -241,6 +313,16 @@ public:
     [[nodiscard]] Money redemption_cost(SpaceId space) const;
     void mortgage(PlayerId id, SpaceId space);
     void redeem(PlayerId id, SpaceId space);
+    // Offers and counteroffers contain complete bundles; no cash or asset
+    // movement occurs until the recipient confirms the current offer ID.
+    [[nodiscard]] TradePreview preview_trade(const TradeTerms& terms) const;
+    [[nodiscard]] const std::optional<TradeOffer>& pending_trade() const noexcept { return pending_trade_; }
+    void propose_trade(const TradeTerms& terms, const TradePreview& confirmed);
+    void counter_trade(PlayerId id, std::uint64_t offer_id, const TradeTerms& terms,
+                       const TradePreview& confirmed);
+    void accept_trade(PlayerId id, std::uint64_t offer_id, const TradePreview& confirmed);
+    void reject_trade(PlayerId id, std::uint64_t offer_id);
+    void withdraw_trade(PlayerId id, std::uint64_t offer_id);
 
 private:
     BoardDefinition board_;
@@ -262,6 +344,15 @@ private:
     std::uint64_t last_obligation_id_{};
     std::uint64_t last_development_serial_{};
     std::optional<BuildingAuction> building_auction_;
+    std::optional<TradeOffer> pending_trade_;
+    std::uint64_t last_trade_id_{};
+    [[nodiscard]] TradePreview stage_trade(const TradeTerms& terms);
+    void redistribute_trade_groups(const std::vector<std::pair<PlayerId, SpaceId>>& groups,
+                                   TradePreview& preview);
+    void end_trade();
+    [[nodiscard]] std::optional<std::vector<std::size_t>> balanced_levels_for_total(
+        const std::vector<SpaceId>& group, const std::vector<std::size_t>& caps,
+        std::size_t total) const;
     void advance_building_auction(PlayerId after);
 
     [[nodiscard]] bool liquidation_context(PlayerId id) const noexcept;
