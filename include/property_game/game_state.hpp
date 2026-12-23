@@ -14,7 +14,7 @@ namespace property_game {
 enum class PlayerId : std::uint8_t {};
 enum class ControllerKind { human, random_ai, predefined_ai };
 enum class TurnPhase {
-    awaiting_start_order, awaiting_roll, awaiting_landing, awaiting_jail_fine, finished
+    awaiting_start_order, awaiting_roll, awaiting_landing, awaiting_jail_fine, awaiting_auction, awaiting_debt, finished
 };
 
 struct OrderRoll {
@@ -43,6 +43,28 @@ struct MovementResult {
     Money salary_shortfall{};
 };
 
+enum class IncomeTaxMode { choice, flat, percentage, lower };
+enum class TaxChoice { flat, percentage };
+enum class UtilityRollMode { movement, fresh };
+enum class PaymentCause { rent, income_tax, luxury_tax };
+
+struct CashObligation {
+    std::uint64_t id{};
+    PlayerId payer{};
+    std::optional<PlayerId> recipient; // null = bank
+    Money amount{};
+    PaymentCause cause{};
+    bool operator==(const CashObligation&) const = default;
+};
+
+struct AuctionState {
+    SpaceId space{};
+    std::vector<PlayerId> remaining; // passed bidders removed
+    PlayerId next_bidder{};
+    std::optional<PlayerId> leader;
+    Money high_bid{};
+};
+
 struct PlayerSetup {
     std::string name;
     ControllerKind controller{ControllerKind::human};
@@ -58,6 +80,19 @@ struct SetupRules {
     std::uint32_t house_limit{32}; // zero = unlimited
     std::uint32_t hotel_limit{12}; // zero = unlimited
     std::optional<Money> bank_budget; // null = unlimited; otherwise total money supply
+    bool auctions_enabled{true};
+    Money auction_opening{1};
+    Money auction_increment{1};
+    bool first_circuit_required{false};
+    bool jailed_can_auction{true};
+    bool jailed_receive_rent{true};
+    bool group_bonus_includes_mortgages{true};
+    UtilityRollMode utility_roll_mode{UtilityRollMode::movement};
+    IncomeTaxMode income_tax_mode{IncomeTaxMode::choice};
+    std::optional<Money> income_flat;
+    std::optional<std::uint32_t> income_percent;
+    bool modern_luxury_tax{false};
+    std::optional<Money> luxury_tax;
 };
 
 struct PlayerState {
@@ -117,9 +152,23 @@ public:
     // Pre-roll voluntary payment releases a jailed player; forced pending payment
     // resumes its stored movement roll. Insufficient funds leave state unchanged.
     std::optional<MovementResult> pay_jail_fine(PlayerId id);
-    // This checkpoint can settle only no-action spaces. Property, tax and card
-    // landings remain pending for the subsequent transaction/card checkpoints.
+    // No-action spaces only; cards remain pending until their resolver exists.
     void resolve_no_action_landing(PlayerId id);
+    [[nodiscard]] const std::optional<AuctionState>& auction() const noexcept { return auction_; }
+    [[nodiscard]] const std::optional<CashObligation>& pending_debt() const noexcept { return pending_debt_; }
+    [[nodiscard]] std::optional<Money> minimum_bid() const;
+    [[nodiscard]] bool can_purchase_landing(PlayerId id) const;
+    void purchase_landing(PlayerId id);
+    void decline_landing(PlayerId id);
+    void bid(PlayerId id, Money amount);
+    void pass_auction(PlayerId id);
+    // Resolves owned deeds only. A supplementary roll is permitted only if
+    // fresh utility dice are actually required; it never affects movement.
+    [[nodiscard]] std::optional<CashObligation> resolve_owned_landing(
+        PlayerId id, std::optional<DiceRoll> forced_utility = std::nullopt);
+    [[nodiscard]] CashObligation resolve_tax_landing(
+        PlayerId id, std::optional<TaxChoice> choice = std::nullopt);
+    void pay_pending_debt(PlayerId id);
 
 private:
     BoardDefinition board_;
@@ -136,6 +185,19 @@ private:
     std::uint32_t consecutive_doubles_{};
     std::optional<PendingLanding> pending_landing_;
     std::optional<PendingJailFine> pending_jail_fine_;
+    std::optional<AuctionState> auction_;
+    std::optional<CashObligation> pending_debt_;
+    std::uint64_t last_obligation_id_{};
+
+    [[nodiscard]] bool acquisition_eligible(PlayerId id) const;
+    [[nodiscard]] const SpaceDefinition& landed_deed(PlayerId id) const;
+    void transfer_cash(PlayerId payer, std::optional<PlayerId> recipient, Money amount);
+    void acquire_deed(PlayerId id, SpaceId space, Money price);
+    void advance_auction(PlayerId after);
+    [[nodiscard]] Money calculate_rent(SpaceId space, std::uint32_t dice_total) const;
+    [[nodiscard]] Money gross_tax(PlayerId id, std::uint32_t percent) const;
+    CashObligation charge_landing(PlayerId id, std::optional<PlayerId> recipient,
+                                  Money amount, PaymentCause cause);
 
     [[nodiscard]] PlayerState& mutable_player(PlayerId id);
     [[nodiscard]] DiceRoll take_roll(std::optional<DiceRoll> forced);

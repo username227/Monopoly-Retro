@@ -1,0 +1,329 @@
+#include "property_game/game_state.hpp"
+
+#include <algorithm>
+#include <limits>
+#include <stdexcept>
+#include <utility>
+
+namespace property_game {
+namespace {
+
+Money multiply_nonnegative(Money amount, std::uint32_t factor) {
+    if (amount < 0) {
+        throw std::logic_error("Negative amount in nonnegative calculation");
+    }
+    if (factor != 0 && amount > std::numeric_limits<Money>::max() / factor) {
+        throw std::overflow_error("Currency multiplication overflow");
+    }
+    return amount * factor;
+}
+
+} // namespace
+
+bool GameState::acquisition_eligible(PlayerId id) const {
+    const auto& p = player(id);
+    return p.active && (!rules_.first_circuit_required || p.completed_circuits > 0);
+}
+
+const SpaceDefinition& GameState::landed_deed(PlayerId id) const {
+    require_current(id, TurnPhase::awaiting_landing);
+    if (!pending_landing_ || pending_landing_->player != id) {
+        throw std::logic_error("Missing pending landing");
+    }
+    const auto& space = board_.by_id(pending_landing_->space);
+    if (!space.deed) {
+        throw std::logic_error("Landing is not a deed");
+    }
+    return space;
+}
+
+bool GameState::can_purchase_landing(PlayerId id) const {
+    if (phase_ != TurnPhase::awaiting_landing || current_player_ != id || !pending_landing_) {
+        return false;
+    }
+    const auto& space = board_.by_id(pending_landing_->space);
+    return space.deed && !property(space.id).owner && acquisition_eligible(id) &&
+           player(id).cash >= space.deed->price;
+}
+
+void GameState::transfer_cash(PlayerId payer, std::optional<PlayerId> recipient, Money amount) {
+    auto& from = mutable_player(payer);
+    if (amount < 0 || from.cash < amount || recipient == payer) {
+        throw std::logic_error("Invalid or unfunded cash transfer");
+    }
+    if (recipient) {
+        auto& to = mutable_player(*recipient);
+        to.cash = checked_add(to.cash, amount);
+    } else if (bank_.cash_reserve) {
+        bank_.cash_reserve = checked_add(*bank_.cash_reserve, amount);
+    }
+    from.cash = checked_subtract(from.cash, amount);
+}
+
+void GameState::acquire_deed(PlayerId id, SpaceId space, Money price) {
+    auto& deed = properties_[board_.position_of(space)].value();
+    if (deed.owner || !acquisition_eligible(id)) {
+        throw std::logic_error("Deed cannot be acquired");
+    }
+    transfer_cash(id, std::nullopt, price);
+    deed.owner = id;
+}
+
+void GameState::purchase_landing(PlayerId id) {
+    const auto& space = landed_deed(id);
+    if (!can_purchase_landing(id)) {
+        throw std::logic_error("Purchase not available or not funded");
+    }
+    auto next = *this;
+    next.acquire_deed(id, space.id, space.deed->price);
+    next.finish_move(next.pending_landing_->extra_roll);
+    *this = std::move(next);
+}
+
+void GameState::decline_landing(PlayerId id) {
+    const auto& space = landed_deed(id);
+    if (property(space.id).owner) {
+        throw std::logic_error("Owned property cannot be declined");
+    }
+    auto next = *this;
+    if (rules_.auctions_enabled) {
+        AuctionState state;
+        state.space = space.id;
+        // Setup order starting with the lander; all eligible players may bid.
+        const auto it = std::find_if(players_.begin(), players_.end(),
+                                     [id](const auto& p) { return p.id == id; });
+        const auto start = static_cast<std::size_t>(it - players_.begin());
+        for (std::size_t i = 0; i < players_.size(); ++i) {
+            const auto& p = players_[(start + i) % players_.size()];
+            if (acquisition_eligible(p.id) && (!p.jailed || rules_.jailed_can_auction)) {
+                state.remaining.push_back(p.id);
+            }
+        }
+        if (!state.remaining.empty()) {
+            state.next_bidder = state.remaining.front();
+            next.auction_ = std::move(state);
+            next.phase_ = TurnPhase::awaiting_auction;
+        }
+    }
+    if (!next.auction_) {
+        next.finish_move(next.pending_landing_->extra_roll);
+    }
+    *this = std::move(next);
+}
+
+std::optional<Money> GameState::minimum_bid() const {
+    if (!auction_) {
+        return std::nullopt;
+    }
+    if (!auction_->leader) {
+        return rules_.auction_opening;
+    }
+    if (auction_->high_bid > std::numeric_limits<Money>::max() - rules_.auction_increment) {
+        return std::nullopt; // no representable higher bid; remaining bidders can pass
+    }
+    return auction_->high_bid + rules_.auction_increment;
+}
+
+void GameState::advance_auction(PlayerId after) {
+    auto& a = auction_.value();
+    const auto start = std::find_if(players_.begin(), players_.end(),
+                                    [after](const auto& p) { return p.id == after; });
+    const auto position = static_cast<std::size_t>(start - players_.begin());
+    for (std::size_t offset = 1; offset <= players_.size(); ++offset) {
+        const auto id = players_[(position + offset) % players_.size()].id;
+        if (a.leader != id &&
+            std::find(a.remaining.begin(), a.remaining.end(), id) != a.remaining.end()) {
+            a.next_bidder = id;
+            return;
+        }
+    }
+    if (a.leader) {
+        acquire_deed(*a.leader, a.space, a.high_bid);
+    }
+    auction_.reset();
+    finish_move(pending_landing_->extra_roll);
+}
+
+void GameState::bid(PlayerId id, Money amount) {
+    const auto minimum = minimum_bid();
+    if (phase_ != TurnPhase::awaiting_auction || !auction_ || auction_->next_bidder != id ||
+        !minimum || amount < *minimum || amount > player(id).cash) {
+        throw std::logic_error("Invalid, out-of-turn or unfunded auction bid");
+    }
+    auto next = *this;
+    next.auction_->leader = id;
+    next.auction_->high_bid = amount;
+    next.advance_auction(id);
+    *this = std::move(next);
+}
+
+void GameState::pass_auction(PlayerId id) {
+    if (phase_ != TurnPhase::awaiting_auction || !auction_ || auction_->next_bidder != id) {
+        throw std::logic_error("Not this player's auction decision");
+    }
+    auto next = *this;
+    std::erase(next.auction_->remaining, id);
+    next.advance_auction(id);
+    *this = std::move(next);
+}
+
+Money GameState::calculate_rent(SpaceId space, std::uint32_t dice_total) const {
+    const auto& definition = board_.by_id(space).deed.value();
+    const auto& state = property(space);
+    if (!state.owner || state.mortgage_principal ||
+        (!rules_.jailed_receive_rent && player(*state.owner).jailed)) {
+        return 0;
+    }
+    std::size_t group_size = 0;
+    std::size_t owned_count = 0;
+    for (const auto& entry : board_.spaces()) {
+        if (entry.deed && entry.deed->group == definition.group) {
+            ++group_size;
+            const auto& member = property(entry.id);
+            if (member.owner == state.owner &&
+                (rules_.group_bonus_includes_mortgages || !member.mortgage_principal)) {
+                ++owned_count;
+            }
+        }
+    }
+    if (const auto* street = std::get_if<StreetRents>(&definition.rents)) {
+        const auto level = state.development_costs.size();
+        const auto base = street->by_level.at(level);
+        return level == 0 && group_size == owned_count ? multiply_nonnegative(base, 2) : base;
+    }
+    if (const auto* rail = std::get_if<RailroadRents>(&definition.rents)) {
+        return rail->by_count.at(owned_count - 1);
+    }
+    const auto& utility = std::get<UtilityRents>(definition.rents);
+    return multiply_nonnegative(static_cast<Money>(dice_total), utility.dice_multiplier.at(owned_count - 1));
+}
+
+std::optional<CashObligation> GameState::resolve_owned_landing(PlayerId id,
+                                                                std::optional<DiceRoll> forced_utility) {
+    const auto& space = landed_deed(id);
+    const auto& deed = property(space.id);
+    if (!deed.owner) {
+        throw std::logic_error("Unowned deed requires purchase or decline");
+    }
+    auto next = *this;
+    const bool rent_eligible = deed.owner != id && !deed.mortgage_principal &&
+                               (rules_.jailed_receive_rent || !player(*deed.owner).jailed);
+    const bool fresh = rent_eligible && space.kind == SpaceKind::utility &&
+                       rules_.utility_roll_mode == UtilityRollMode::fresh;
+    if (forced_utility && !fresh) {
+        throw std::logic_error("No supplementary utility roll required");
+    }
+    std::optional<CashObligation> result;
+    if (rent_eligible) {
+        const auto total = fresh ? next.take_roll(forced_utility).total() : pending_landing_->dice.total();
+        const auto amount = next.calculate_rent(space.id, total);
+        if (amount > 0) {
+            result = next.charge_landing(id, deed.owner, amount, PaymentCause::rent);
+        }
+    }
+    if (!result) {
+        next.finish_move(next.pending_landing_->extra_roll);
+    }
+    *this = std::move(next);
+    return result;
+}
+
+// Compute floor(sum(components) * percent / 100) without needing to
+// represent the gross sum or an overflowing intermediate product.
+Money GameState::gross_tax(PlayerId id, std::uint32_t percent) const {
+    Money whole = 0;
+    Money remainder = 0;
+    const auto add = [&](Money value) {
+        whole = checked_add(whole, multiply_nonnegative(value / 100, percent));
+        remainder += (value % 100) * percent;
+        whole = checked_add(whole, remainder / 100);
+        remainder %= 100;
+    };
+    add(player(id).cash);
+    for (const auto& space : board_.spaces()) {
+        if (space.deed && property(space.id).owner == id) {
+            add(space.deed->price);
+            for (const auto cost : property(space.id).development_costs) {
+                add(cost);
+            }
+        }
+    }
+    return whole;
+}
+
+CashObligation GameState::charge_landing(PlayerId id, std::optional<PlayerId> recipient,
+                                        Money amount, PaymentCause cause) {
+    if (last_obligation_id_ == std::numeric_limits<std::uint64_t>::max()) {
+        throw std::overflow_error("Obligation ID overflow");
+    }
+    const CashObligation obligation{++last_obligation_id_, id, recipient, amount, cause};
+    if (player(id).cash < amount) {
+        pending_debt_ = obligation;
+        phase_ = TurnPhase::awaiting_debt;
+    } else {
+        transfer_cash(id, recipient, amount);
+        finish_move(pending_landing_->extra_roll);
+    }
+    return obligation;
+}
+
+CashObligation GameState::resolve_tax_landing(PlayerId id, std::optional<TaxChoice> choice) {
+    require_current(id, TurnPhase::awaiting_landing);
+    const auto kind = board_.by_id(pending_landing_.value().space).kind;
+    const auto& defaults = board_.taxes();
+    Money amount = 0;
+    PaymentCause cause;
+    if (kind == SpaceKind::luxury_tax) {
+        if (choice) {
+            throw std::logic_error("Luxury tax has no choice");
+        }
+        amount = rules_.luxury_tax.value_or(rules_.modern_luxury_tax ?
+                                              defaults.modern_luxury : defaults.historical_luxury);
+        cause = PaymentCause::luxury_tax;
+    } else if (kind == SpaceKind::income_tax) {
+        const auto flat = rules_.income_flat.value_or(defaults.income_flat);
+        const auto percent = rules_.income_percent.value_or(defaults.historical_income_percent);
+        auto mode = rules_.income_tax_mode;
+        if (mode == IncomeTaxMode::choice) {
+            if (!choice || (*choice != TaxChoice::flat && *choice != TaxChoice::percentage)) {
+                throw std::logic_error("Choose the tax basis before calculating the tax");
+            }
+            mode = *choice == TaxChoice::flat ? IncomeTaxMode::flat : IncomeTaxMode::percentage;
+        } else if (choice) {
+            throw std::logic_error("Selected tax rule does not offer a choice");
+        }
+        if (mode == IncomeTaxMode::flat) {
+            amount = flat;
+        } else if (mode == IncomeTaxMode::lower) {
+            try {
+                amount = std::min(flat, gross_tax(id, percent));
+            } catch (const std::overflow_error&) {
+                amount = flat; // a positive unrepresentable tax exceeds any valid flat amount
+            }
+        } else {
+            amount = gross_tax(id, percent);
+        }
+        cause = PaymentCause::income_tax;
+    } else {
+        throw std::logic_error("Landing is not a tax");
+    }
+    auto next = *this;
+    const auto result = next.charge_landing(id, std::nullopt, amount, cause);
+    *this = std::move(next);
+    return result;
+}
+
+void GameState::pay_pending_debt(PlayerId id) {
+    require_current(id, TurnPhase::awaiting_debt);
+    if (!pending_debt_ || pending_debt_->payer != id) {
+        throw std::logic_error("No pending debt for this player");
+    }
+    auto next = *this;
+    const auto debt = *next.pending_debt_;
+    next.transfer_cash(id, debt.recipient, debt.amount);
+    next.pending_debt_.reset();
+    next.finish_move(next.pending_landing_->extra_roll);
+    *this = std::move(next);
+}
+
+} // namespace property_game

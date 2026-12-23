@@ -52,7 +52,17 @@ GameState::GameState(BoardDefinition board, SetupRules rules, std::vector<Player
     }
     if (rules_.starting_cash < 0 || rules_.go_salary < 0 || rules_.jail_fine < 0 ||
         rules_.jail_attempt_limit == 0 || rules_.dice_sides < 2 || rules_.dice_sides > 20 ||
-        (rules_.bank_budget && *rules_.bank_budget < 0)) {
+        (rules_.bank_budget && *rules_.bank_budget < 0) ||
+        rules_.auction_opening <= 0 || rules_.auction_increment <= 0 ||
+        (rules_.income_flat && *rules_.income_flat < 0) ||
+        (rules_.income_percent && *rules_.income_percent > 100) ||
+        (rules_.luxury_tax && *rules_.luxury_tax < 0) ||
+        (rules_.utility_roll_mode != UtilityRollMode::movement &&
+         rules_.utility_roll_mode != UtilityRollMode::fresh) ||
+        (rules_.income_tax_mode != IncomeTaxMode::choice &&
+         rules_.income_tax_mode != IncomeTaxMode::flat &&
+         rules_.income_tax_mode != IncomeTaxMode::percentage &&
+         rules_.income_tax_mode != IncomeTaxMode::lower)) {
         throw std::invalid_argument("Invalid starting rule values");
     }
     Money distributed_cash = 0;
