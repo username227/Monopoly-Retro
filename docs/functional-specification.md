@@ -191,3 +191,8 @@ Previously identified static evidence at file offsets 1563c–159df: two determi
 - B: (1,1),(2,1),(3,1),(2,3),(4,2),(4,3),(3,5),(5,4),(6,4),(6,5),(5,7),(7,6),(8,6),(7,8),(7,9),(8,9),(8,10),(9,10),(10,10).
 
 Table B avoids doubles except totals 2 and 20. Caller 15c37–15c4e passes local byte bp-4ff; 15c51–15c7c accesses pending-roll candidate fields 3d1a/3d1b/3d1d. Checkpoint 7 restricted candidate range 3..2*sides-1 may prevent illegal endpoint faces; linkage not yet established. User reports never seeing total above 12 with ordinary dice. No confirmed dice bug. Native requirement: legal faces and selected total, honor doubles restrictions where feasible, pending roll consumed once. No runtime tests.
+
+
+## Native dice design direction
+
+Owner confirms functional fidelity does not require identical legacy algorithms; retain configurable dice with fewer and more than six sides. Six remains standard. Proposed native approach: enumerate legal ordered pairs for configured sides and selected total, filter according to doubles restrictions where feasible, select among remaining pairs using seeded RNG. Preserve luck destination selection and developer next throw. Do not reproduce hardcoded decomposition tables or assume a confirmed legacy bug. Exact supported side range, probability rounding and fallback when no legal pair meets restrictions remain design decisions. Legacy table caller linkage remains unverified; no runtime tests or native implementation.
