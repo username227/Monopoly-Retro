@@ -1,0 +1,249 @@
+#include "property_game/game_state.hpp"
+
+#include <algorithm>
+#include <limits>
+#include <stdexcept>
+#include <type_traits>
+#include <utility>
+
+namespace property_game {
+namespace {
+
+void increment(std::uint64_t& counter) {
+    if (counter == std::numeric_limits<std::uint64_t>::max()) {
+        throw std::overflow_error("Game counter overflow");
+    }
+    ++counter;
+}
+
+} // namespace
+
+// Commands stage their changes so a failed validation, allocation or checked
+// calculation cannot consume a die roll, change cash or partially advance play.
+static_assert(std::is_nothrow_move_assignable_v<GameState>);
+
+PlayerState& GameState::mutable_player(PlayerId id) {
+    for (auto& p : players_) {
+        if (p.id == id) {
+            return p;
+        }
+    }
+    throw std::out_of_range("Unknown player ID");
+}
+
+DiceRoll GameState::take_roll(std::optional<DiceRoll> forced) {
+    if (forced) {
+        validate_roll(*forced, rules_.dice_sides);
+        return *forced;
+    }
+    return dice_.roll(rules_.dice_sides);
+}
+
+std::optional<PlayerId> GameState::next_order_player() const noexcept {
+    if (phase_ != TurnPhase::awaiting_start_order ||
+        order_rolls_.size() >= order_candidates_.size()) {
+        return std::nullopt;
+    }
+    return order_candidates_[order_rolls_.size()];
+}
+
+OrderRoll GameState::roll_for_order(PlayerId id, std::optional<DiceRoll> forced) {
+    if (next_order_player() != id) {
+        throw std::logic_error("Not this player's starting-order roll");
+    }
+    auto next = *this;
+    const OrderRoll result{id, next.take_roll(forced)};
+    next.order_rolls_.push_back(result);
+    if (next.order_rolls_.size() == next.order_candidates_.size()) {
+        std::uint32_t highest = 0;
+        for (const auto& entry : next.order_rolls_) {
+            highest = std::max(highest, entry.dice.total());
+        }
+        next.order_candidates_.clear();
+        for (const auto& entry : next.order_rolls_) {
+            if (entry.dice.total() == highest) {
+                next.order_candidates_.push_back(entry.player);
+            }
+        }
+        next.order_rolls_.clear();
+        if (next.order_candidates_.size() == 1) {
+            next.current_player_ = next.order_candidates_.front();
+            next.phase_ = TurnPhase::awaiting_roll;
+        }
+    }
+    *this = std::move(next);
+    return result;
+}
+
+void GameState::require_current(PlayerId id, TurnPhase expected) const {
+    if (phase_ != expected || current_player_ != id || !player(id).active) {
+        throw std::logic_error("Action not legal in the current turn phase");
+    }
+}
+
+SpaceId GameState::jail_space() const {
+    for (const auto& space : board_.spaces()) {
+        if (space.kind == SpaceKind::jail) {
+            return space.id;
+        }
+    }
+    throw std::logic_error("Validated board has no jail");
+}
+
+void GameState::finish_move(bool extra_roll) {
+    increment(completed_moves_);
+    pending_landing_.reset();
+    pending_jail_fine_.reset();
+    if (extra_roll) {
+        phase_ = TurnPhase::awaiting_roll;
+        return;
+    }
+    consecutive_doubles_ = 0;
+    const auto it = std::find_if(players_.begin(), players_.end(), [this](const auto& p) {
+        return current_player_ == p.id;
+    });
+    if (it == players_.end()) {
+        throw std::logic_error("Turn has no current player");
+    }
+    const auto position = static_cast<std::size_t>(it - players_.begin());
+    for (std::size_t offset = 1; offset <= players_.size(); ++offset) {
+        const auto& candidate = players_[(position + offset) % players_.size()];
+        if (candidate.active) {
+            current_player_ = candidate.id;
+            phase_ = TurnPhase::awaiting_roll;
+            return;
+        }
+    }
+    current_player_.reset();
+    phase_ = TurnPhase::finished;
+}
+
+void GameState::send_to_jail(PlayerState& player_state) {
+    player_state.location = jail_space();
+    player_state.jailed = true;
+    player_state.failed_jail_rolls = 0;
+    finish_move(false);
+}
+
+void GameState::collect_fine(PlayerState& player_state) {
+    if (player_state.cash < rules_.jail_fine) {
+        throw std::logic_error("Jail fine requires funds before payment");
+    }
+    const auto balance = checked_subtract(player_state.cash, rules_.jail_fine);
+    if (bank_.cash_reserve) {
+        bank_.cash_reserve = checked_add(*bank_.cash_reserve, rules_.jail_fine);
+    }
+    player_state.cash = balance;
+    player_state.jailed = false;
+    player_state.failed_jail_rolls = 0;
+}
+
+MovementResult GameState::move_forward(PlayerState& p, DiceRoll roll, bool extra_roll) {
+    const auto from = p.location;
+    const auto total_position = board_.position_of(from) + roll.total();
+    const auto& destination = board_.at_position(total_position % board_.spaces().size());
+    Money salary_paid = 0;
+    Money shortfall = 0;
+    if (total_position >= board_.spaces().size()) {
+        increment(p.completed_circuits);
+        // Moving directly to the go-to-jail square does not award GO salary.
+        if (destination.kind != SpaceKind::go_to_jail) {
+            salary_paid = bank_.cash_reserve ? std::min(*bank_.cash_reserve, rules_.go_salary)
+                                            : rules_.go_salary;
+            shortfall = checked_subtract(rules_.go_salary, salary_paid);
+            p.cash = checked_add(p.cash, salary_paid);
+            if (bank_.cash_reserve) {
+                bank_.cash_reserve = checked_subtract(*bank_.cash_reserve, salary_paid);
+            }
+        }
+    }
+    if (destination.kind == SpaceKind::go_to_jail) {
+        send_to_jail(p);
+        return {p.id, roll, from, p.location, MoveOutcome::sent_to_jail, salary_paid, shortfall};
+    }
+    p.location = destination.id;
+    pending_landing_ = PendingLanding{p.id, p.location, roll, extra_roll};
+    phase_ = TurnPhase::awaiting_landing;
+    return {p.id, roll, from, p.location, MoveOutcome::landed, salary_paid, shortfall};
+}
+
+MovementResult GameState::roll_movement(PlayerId id, std::optional<DiceRoll> forced) {
+    require_current(id, TurnPhase::awaiting_roll);
+    auto next = *this;
+    auto& p = next.mutable_player(id);
+    const auto roll = next.take_roll(forced);
+    MovementResult result{id, roll, p.location, p.location, MoveOutcome::stayed_in_jail, 0, 0};
+    if (p.jailed) {
+        if (roll.doubles()) {
+            p.jailed = false;
+            p.failed_jail_rolls = 0;
+            result = next.move_forward(p, roll, false); // no extra roll when released by doubles
+        } else {
+            ++p.failed_jail_rolls; // bounded by the validated attempt limit
+            if (p.failed_jail_rolls == next.rules_.jail_attempt_limit) {
+                if (p.cash < next.rules_.jail_fine) {
+                    next.pending_jail_fine_ = PendingJailFine{id, next.rules_.jail_fine, roll};
+                    next.phase_ = TurnPhase::awaiting_jail_fine;
+                    result.outcome = MoveOutcome::jail_fine_due;
+                } else {
+                    next.collect_fine(p);
+                    result = next.move_forward(p, roll, false);
+                }
+            } else {
+                next.finish_move(false);
+            }
+        }
+    } else {
+        if (roll.doubles()) {
+            ++next.consecutive_doubles_;
+        } else {
+            next.consecutive_doubles_ = 0;
+        }
+        if (next.consecutive_doubles_ == 3) {
+            next.send_to_jail(p);
+            result.position = p.location;
+            result.outcome = MoveOutcome::sent_to_jail;
+        } else {
+            result = next.move_forward(p, roll, roll.doubles());
+        }
+    }
+    *this = std::move(next);
+    return result;
+}
+
+std::optional<MovementResult> GameState::pay_jail_fine(PlayerId id) {
+    if (phase_ != TurnPhase::awaiting_roll && phase_ != TurnPhase::awaiting_jail_fine) {
+        throw std::logic_error("Jail fine cannot be paid in this phase");
+    }
+    require_current(id, phase_);
+    auto next = *this;
+    auto& p = next.mutable_player(id);
+    if (!p.jailed) {
+        throw std::logic_error("Player is not jailed");
+    }
+    next.collect_fine(p);
+    std::optional<MovementResult> result;
+    if (next.pending_jail_fine_) {
+        const auto roll = next.pending_jail_fine_->movement_roll;
+        next.pending_jail_fine_.reset();
+        result = next.move_forward(p, roll, false);
+    }
+    *this = std::move(next);
+    return result;
+}
+
+void GameState::resolve_no_action_landing(PlayerId id) {
+    require_current(id, TurnPhase::awaiting_landing);
+    if (!pending_landing_ || pending_landing_->player != id) {
+        throw std::logic_error("Missing pending landing");
+    }
+    const auto kind = board_.by_id(pending_landing_->space).kind;
+    if (kind != SpaceKind::go && kind != SpaceKind::jail && kind != SpaceKind::free_parking) {
+        throw std::logic_error("Landing requires a transaction or card resolver (later checkpoint)");
+    }
+    auto next = *this;
+    next.finish_move(next.pending_landing_->extra_roll);
+    *this = std::move(next);
+}
+
+} // namespace property_game

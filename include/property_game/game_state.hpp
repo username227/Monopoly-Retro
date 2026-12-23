@@ -1,6 +1,7 @@
 #pragma once
 
 #include "property_game/board.hpp"
+#include "property_game/dice.hpp"
 
 #include <array>
 #include <cstdint>
@@ -12,7 +13,35 @@ namespace property_game {
 
 enum class PlayerId : std::uint8_t {};
 enum class ControllerKind { human, random_ai, predefined_ai };
-enum class TurnPhase { awaiting_start_order };
+enum class TurnPhase {
+    awaiting_start_order, awaiting_roll, awaiting_landing, awaiting_jail_fine, finished
+};
+
+struct OrderRoll {
+    PlayerId player{};
+    DiceRoll dice{};
+};
+struct PendingLanding {
+    PlayerId player{};
+    SpaceId space{};
+    DiceRoll dice{};
+    bool extra_roll{};
+};
+struct PendingJailFine {
+    PlayerId player{};
+    Money amount{};
+    DiceRoll movement_roll{}; // compulsory payment after a failed final attempt
+};
+enum class MoveOutcome { landed, sent_to_jail, stayed_in_jail, jail_fine_due };
+struct MovementResult {
+    PlayerId player{};
+    DiceRoll dice{};
+    SpaceId from{};
+    SpaceId position{};
+    MoveOutcome outcome{};
+    Money salary_paid{};
+    Money salary_shortfall{};
+};
 
 struct PlayerSetup {
     std::string name;
@@ -62,8 +91,9 @@ public:
     static constexpr std::size_t max_players = 6;
 
     // Validates the complete setup before returning any playable state.
-    // Starting-order rolls, decks and transactions are later checkpoints.
-    GameState(BoardDefinition board, SetupRules rules, std::vector<PlayerSetup> players);
+    // Seed is explicit; injected rolls do not advance the random generator.
+    GameState(BoardDefinition board, SetupRules rules, std::vector<PlayerSetup> players,
+              std::uint64_t seed = 0);
 
     [[nodiscard]] const BoardDefinition& board() const noexcept { return board_; }
     [[nodiscard]] const SetupRules& rules() const noexcept { return rules_; }
@@ -74,6 +104,22 @@ public:
     [[nodiscard]] TurnPhase phase() const noexcept { return phase_; }
     [[nodiscard]] std::optional<PlayerId> current_player() const noexcept { return current_player_; }
     [[nodiscard]] std::uint64_t completed_moves() const noexcept { return completed_moves_; }
+    [[nodiscard]] std::uint64_t rng_state() const noexcept { return dice_.state(); }
+    [[nodiscard]] std::uint32_t consecutive_doubles() const noexcept { return consecutive_doubles_; }
+    [[nodiscard]] const std::optional<PendingLanding>& pending_landing() const noexcept { return pending_landing_; }
+    [[nodiscard]] const std::optional<PendingJailFine>& pending_jail_fine() const noexcept { return pending_jail_fine_; }
+    [[nodiscard]] std::optional<PlayerId> next_order_player() const noexcept;
+
+    // Every accepted command is atomic; forced rolls are a deterministic testing
+    // hook. Player IDs and immutable state views are shared by all controllers.
+    OrderRoll roll_for_order(PlayerId id, std::optional<DiceRoll> forced = std::nullopt);
+    MovementResult roll_movement(PlayerId id, std::optional<DiceRoll> forced = std::nullopt);
+    // Pre-roll voluntary payment releases a jailed player; forced pending payment
+    // resumes its stored movement roll. Insufficient funds leave state unchanged.
+    std::optional<MovementResult> pay_jail_fine(PlayerId id);
+    // This checkpoint can settle only no-action spaces. Property, tax and card
+    // landings remain pending for the subsequent transaction/card checkpoints.
+    void resolve_no_action_landing(PlayerId id);
 
 private:
     BoardDefinition board_;
@@ -84,6 +130,21 @@ private:
     TurnPhase phase_{TurnPhase::awaiting_start_order};
     std::optional<PlayerId> current_player_;
     std::uint64_t completed_moves_{};
+    DiceGenerator dice_;
+    std::vector<PlayerId> order_candidates_;
+    std::vector<OrderRoll> order_rolls_;
+    std::uint32_t consecutive_doubles_{};
+    std::optional<PendingLanding> pending_landing_;
+    std::optional<PendingJailFine> pending_jail_fine_;
+
+    [[nodiscard]] PlayerState& mutable_player(PlayerId id);
+    [[nodiscard]] DiceRoll take_roll(std::optional<DiceRoll> forced);
+    [[nodiscard]] SpaceId jail_space() const;
+    void require_current(PlayerId id, TurnPhase expected) const;
+    void finish_move(bool extra_roll);
+    void send_to_jail(PlayerState& player);
+    void collect_fine(PlayerState& player);
+    MovementResult move_forward(PlayerState& player, DiceRoll roll, bool extra_roll);
 };
 
 } // namespace property_game

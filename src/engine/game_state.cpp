@@ -44,8 +44,9 @@ void validate_controller(const PlayerSetup& player) {
 
 } // namespace
 
-GameState::GameState(BoardDefinition board, SetupRules rules, std::vector<PlayerSetup> players)
-    : board_(std::move(board)), rules_(rules) {
+GameState::GameState(BoardDefinition board, SetupRules rules, std::vector<PlayerSetup> players,
+                     std::uint64_t seed)
+    : board_(std::move(board)), rules_(rules), dice_(seed) {
     if (players.size() < min_players || players.size() > max_players) {
         throw std::invalid_argument("A new game requires two to six players");
     }
@@ -73,6 +74,7 @@ GameState::GameState(BoardDefinition board, SetupRules rules, std::vector<Player
         const auto id = static_cast<PlayerId>(players_.size() + 1);
         players_.push_back(PlayerState{id, std::move(setup), board_.at_position(0).id,
                                       rules_.starting_cash});
+        order_candidates_.push_back(id);
     }
     for (std::size_t pos = 0; pos < board_.spaces().size(); ++pos) {
         if (board_.at_position(pos).deed) {

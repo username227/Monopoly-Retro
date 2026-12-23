@@ -28,6 +28,8 @@ add_library(property_game_engine STATIC
     src/engine/money.cpp
     src/engine/board.cpp
     src/engine/game_state.cpp
+    src/engine/dice.cpp
+    src/engine/turns.cpp
 )
 add_library(property_game::engine ALIAS property_game_engine)
 target_compile_features(property_game_engine PUBLIC cxx_std_20)
@@ -60,6 +62,7 @@ if(BUILD_TESTING)
         tests/foundation_tests.cpp
         tests/board_tests.cpp
         tests/game_state_tests.cpp
+        tests/turn_tests.cpp
     )
     target_link_libraries(property_game_tests PRIVATE property_game::engine Catch2::Catch2WithMain)
     property_game_warnings(property_game_tests)
@@ -76,6 +79,10 @@ if(BUILD_TESTING)
     set_tests_properties(cli.board PROPERTIES PASS_REGULAR_EXPRESSION "39: Boardwalk")
     add_test(NAME cli.setup COMMAND property-game --new-game Alice Bob)
     set_tests_properties(cli.setup PROPERTIES PASS_REGULAR_EXPRESSION "Initialized 2 players")
+    add_test(NAME cli.start_order COMMAND property-game --start-game 42 Alice Bob)
+    set_tests_properties(cli.start_order PROPERTIES PASS_REGULAR_EXPRESSION "First player:")
+    add_test(NAME cli.invalid_seed COMMAND property-game --start-game invalid Alice Bob)
+    set_tests_properties(cli.invalid_seed PROPERTIES WILL_FAIL TRUE)
     add_test(NAME cli.invalid_setup COMMAND property-game --new-game Alice)
     set_tests_properties(cli.invalid_setup PROPERTIES WILL_FAIL TRUE)
     add_test(NAME cli.invalid_argument COMMAND property-game --invalid)
