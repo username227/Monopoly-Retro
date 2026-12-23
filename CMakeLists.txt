@@ -1,0 +1,68 @@
+cmake_minimum_required(VERSION 3.21)
+project(PropertyTrading VERSION 0.1.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_EXTENSIONS OFF)
+option(PROPERTY_GAME_WARNINGS_AS_ERRORS "Treat first-party compiler warnings as errors" OFF)
+option(PROPERTY_GAME_FETCH_CATCH2 "Fetch pinned Catch2 if no suitable installation exists" ON)
+
+include(CTest)
+
+function(property_game_warnings target)
+    if(MSVC)
+        target_compile_options(${target} PRIVATE /W4 /permissive-)
+        if(PROPERTY_GAME_WARNINGS_AS_ERRORS)
+            target_compile_options(${target} PRIVATE /WX)
+        endif()
+    elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion)
+        if(PROPERTY_GAME_WARNINGS_AS_ERRORS)
+            target_compile_options(${target} PRIVATE -Werror)
+        endif()
+    endif()
+endfunction()
+
+configure_file(cmake/version.hpp.in generated/property_game/version.hpp @ONLY)
+
+add_library(property_game_engine STATIC src/engine/engine.cpp src/engine/money.cpp)
+add_library(property_game::engine ALIAS property_game_engine)
+target_compile_features(property_game_engine PUBLIC cxx_std_20)
+target_include_directories(property_game_engine
+    PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated"
+)
+property_game_warnings(property_game_engine)
+
+add_executable(property-game src/cli/main.cpp)
+target_link_libraries(property-game PRIVATE property_game::engine)
+property_game_warnings(property-game)
+
+if(BUILD_TESTING)
+    find_package(Catch2 3.8.1 CONFIG QUIET)
+    if(NOT Catch2_FOUND)
+        if(NOT PROPERTY_GAME_FETCH_CATCH2)
+            message(FATAL_ERROR "Catch2 >= 3.8.1 (v3) is required for tests. Install it or enable PROPERTY_GAME_FETCH_CATCH2.")
+        endif()
+        include(FetchContent)
+        FetchContent_Declare(Catch2
+            GIT_REPOSITORY https://github.com/catchorg/Catch2.git
+            GIT_TAG 2b60af89e23d28eefc081bc930831ee9d45ea58b # v3.8.1
+        )
+        FetchContent_MakeAvailable(Catch2)
+        list(APPEND CMAKE_MODULE_PATH "${catch2_SOURCE_DIR}/extras")
+    endif()
+
+    add_executable(property_game_tests tests/foundation_tests.cpp)
+    target_link_libraries(property_game_tests PRIVATE property_game::engine Catch2::Catch2WithMain)
+    property_game_warnings(property_game_tests)
+    include(Catch)
+    catch_discover_tests(property_game_tests)
+
+    add_test(NAME cli.version COMMAND property-game --version)
+    set_tests_properties(cli.version PROPERTIES PASS_REGULAR_EXPRESSION "property-game ${PROJECT_VERSION}")
+    add_test(NAME cli.help COMMAND property-game --help)
+    set_tests_properties(cli.help PROPERTIES PASS_REGULAR_EXPRESSION "Usage: property-game")
+    add_test(NAME cli.startup COMMAND property-game)
+    set_tests_properties(cli.startup PROPERTIES PASS_REGULAR_EXPRESSION "Gameplay is not implemented yet")
+    add_test(NAME cli.invalid_argument COMMAND property-game --invalid)
+    set_tests_properties(cli.invalid_argument PROPERTIES WILL_FAIL TRUE)
+endif()
