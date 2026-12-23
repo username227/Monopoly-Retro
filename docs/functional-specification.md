@@ -154,3 +154,8 @@ Phase 1 remains in progress. This is the consolidated specification checkpoint, 
 ## Phase 1 checkpoint 2 — new static findings
 
 See [functional-research-02.md](functional-research-02.md). This supersedes earlier uncertainty about the second stalemate trigger: every 10000 active moves, all surviving players must have cash at least 50 times GO salary (legacy word arithmetic); the counter resets regardless of outcome. Ten-second cancellation, cash reset and improvement inventory restoration are statically corroborated. No minimum survivor count in trigger. Native implementation should avoid legacy overflow. Ownership/mortgage helper effects and actual solo execution remain unverified. New AI initialization branches and regional card/tax semantics are documented with offsets and proposed acceptance tests. Phase 1 remains in progress.
+
+
+## Phase 1 checkpoint 3 — persistence, statistics and logging
+
+See [functional-research-03.md](functional-research-03.md) for PBM-01–02, STAT-01–04 and DEV-11. PBM startup and next-human handoff are statically established; distinct 23,255-byte record, 20 additional 232-byte entries, only 16 copied cards per deck and a truncated move counter. Legacy compatibility remains untested. Landing counters, descending ranking, property detail metrics, optional log and complete developer menu labels are documented. Native PBM full-state handoff and wide counters are proposed enhancements; network multiplayer is not established. No runtime tests or implementation yet.
