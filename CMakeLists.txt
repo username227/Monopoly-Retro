@@ -23,7 +23,12 @@ endfunction()
 
 configure_file(cmake/version.hpp.in generated/property_game/version.hpp @ONLY)
 
-add_library(property_game_engine STATIC src/engine/engine.cpp src/engine/money.cpp)
+add_library(property_game_engine STATIC
+    src/engine/engine.cpp
+    src/engine/money.cpp
+    src/engine/board.cpp
+    src/engine/game_state.cpp
+)
 add_library(property_game::engine ALIAS property_game_engine)
 target_compile_features(property_game_engine PUBLIC cxx_std_20)
 target_include_directories(property_game_engine
@@ -51,7 +56,11 @@ if(BUILD_TESTING)
         list(APPEND CMAKE_MODULE_PATH "${catch2_SOURCE_DIR}/extras")
     endif()
 
-    add_executable(property_game_tests tests/foundation_tests.cpp)
+    add_executable(property_game_tests
+        tests/foundation_tests.cpp
+        tests/board_tests.cpp
+        tests/game_state_tests.cpp
+    )
     target_link_libraries(property_game_tests PRIVATE property_game::engine Catch2::Catch2WithMain)
     property_game_warnings(property_game_tests)
     include(Catch)
@@ -63,6 +72,12 @@ if(BUILD_TESTING)
     set_tests_properties(cli.help PROPERTIES PASS_REGULAR_EXPRESSION "Usage: property-game")
     add_test(NAME cli.startup COMMAND property-game)
     set_tests_properties(cli.startup PROPERTIES PASS_REGULAR_EXPRESSION "Gameplay is not implemented yet")
+    add_test(NAME cli.board COMMAND property-game --board)
+    set_tests_properties(cli.board PROPERTIES PASS_REGULAR_EXPRESSION "39: Boardwalk")
+    add_test(NAME cli.setup COMMAND property-game --new-game Alice Bob)
+    set_tests_properties(cli.setup PROPERTIES PASS_REGULAR_EXPRESSION "Initialized 2 players")
+    add_test(NAME cli.invalid_setup COMMAND property-game --new-game Alice)
+    set_tests_properties(cli.invalid_setup PROPERTIES WILL_FAIL TRUE)
     add_test(NAME cli.invalid_argument COMMAND property-game --invalid)
     set_tests_properties(cli.invalid_argument PROPERTIES WILL_FAIL TRUE)
 endif()
