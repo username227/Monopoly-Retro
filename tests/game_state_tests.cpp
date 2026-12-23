@@ -27,8 +27,8 @@ TEST_CASE("New game initializes all players, deeds and bank inventories", "[setu
     CHECK(game.completed_moves() == 0);
     CHECK_FALSE(game.bank().cash_reserve);
     CHECK(game.bank().parking_escrow == 0);
-    CHECK(game.bank().houses_available == 32);
-    CHECK(game.bank().hotels_available == 12);
+    CHECK(game.bank().houses_available == 32U);
+    CHECK(game.bank().hotels_available == 12U);
     for (std::size_t i = 0; i < game.players().size(); ++i) {
         const auto& player = game.players()[i];
         CHECK(player.id == static_cast<PlayerId>(i + 1));
@@ -75,7 +75,7 @@ TEST_CASE("Finite bank budget funds starting balances without creating currency"
     const GameState game{make_us_board(), rules, humans(3)};
     CHECK(game.bank().cash_reserve == 4000);
     CHECK_FALSE(game.bank().houses_available);
-    CHECK(game.bank().hotels_available == 3);
+    CHECK(game.bank().hotels_available == 3U);
     CHECK(game.players()[0].cash == 2000);
     rules.bank_budget = 6000;
     rules.hotel_limit = 0;
