@@ -28,4 +28,4 @@ Offsets: +0 handle word, +2 mode word, +4 capacity word, +6 unknown zero word, +
 - 04f7 padding: if existing I/O error return; if not output mode set 105. Write spaces into remaining buffer capacity, update position, invoke buffer callback when full, repeat until requested DX count exhausted. Exact zero-count behavior and callback failure handling pending.
 
 ## Coverage
-21 additional entries described (5 string/arithmetic/global, 7 diagnostics, 9 text-file entries). Combined with previous 16 = 37/99 implementation-level entries, with some callback details provisional. Remaining 62 entries and runtime verification are open. No claim of Phase 1 completion.
+20 additional distinct entries described (5 string/arithmetic/global, 7 diagnostics, 8 text-file entries). Combined with previous 16 = 36/99 entries, with some callback details provisional. The subsequent third checkpoint accounts for the remaining 63 original entries; see runtime-recovered-logic-03.md and the cumulative status report. Runtime verification remains open.
