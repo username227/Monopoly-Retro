@@ -1,0 +1,151 @@
+# Functional specification — Phase 1 draft
+
+## Scope
+Standalone C++20 property trading game, Linux/Windows, original US names, minimalist DOS-inspired independently designed graphics. R1.4 is the minimum functional reference. Requirements below are proposed acceptance criteria, not completed tests.
+
+## Core requirements
+- GAME-01–04: up to six players, human/random AI/predefined AI, mixed or all-AI sessions, dice-based playing order.
+- GAME-05–15: movement, doubles, buying, auctions, rent, building, mortgages, trading, AI negotiation, debt liquidation, bankruptcy, cards and jail.
+- GAME-16–20: random equal property distribution quick start, toggle human/AI midgame, change rules midgame, save/load and statistics.
+- AI-01–08: name, property order, cheat, observant, sell, luck, stupid, unmortgage. Preserve strategic exchanges, cash adjustments, initiator-dependent valuations, set protection, debt negotiation. Random AI generates personality parameters procedurally rather than loading bob.ai; prior analysis identified a candidate 1% stupid-mode probability (file offset 0x40C91). Bob is a predefined stupid personality, not the random AI template. Verify missing-field defaults and other random distributions.
+- UI-01–18: AI delay, pause between AI turns, pause on doubles, pause on trades, cash animation, movement speed, dice animation, dice sides, conversation speed, bankruptcy pause, background color, ownership coloring, property list, mortgage/building indicators, liquidatable assets, jackpot display, persistent settings, USA/UK/custom boards. Black background, high contrast, simple color strips, full names, monospaced text, perimeter board, central activity and dice, visible balances, scalable widescreen, keyboard/mouse, optional animations, no mandatory delays. Sound toggle and fast mode from version.txt.
+
+## Rules matrix
+| ID | Rule | Historical/modern official | R1.4 / proposed options |
+|---|---|---|---|
+| RULE-01 | Starting cash | 1500 | configurable |
+| RULE-02 | GO salary | 200 | configurable |
+| RULE-03 | Income tax | historical 200 or 10% before calculation; modern flat 200 | both, automatic minimum, custom; original behavior verify |
+| RULE-04 | Luxury tax | historical 75, modern 100 | configurable |
+| RULE-05–06 | Free Parking | no reward | accumulated bills, replenishment default 50, fixed jackpot, off |
+| RULE-07 | Auctions | required | toggle; historical arbitrary opening bid, modern 10 opening/1 increment |
+| RULE-08–09 | Buildings | 32 houses/12 hotels | configurable, zero unlimited |
+| RULE-10 | Initial circuit | not required | toggle |
+| RULE-11–12 | Jail transactions | allowed | original combined toggle plus separate rent/trade/build/auction/mortgage controls |
+| RULE-13 | Group rent | bonus on unmortgaged members even if others mortgaged | toggle; verify original railroad/utility handling |
+| RULE-14–15 | Mortgage | historical immediate interest or release; 2025 transfer permits deferral | selectable transfer modes and interest rate |
+| RULE-16 | Bank bankruptcy | auction assets | toggle |
+| RULE-17 | Bank | unlimited | unlimited default; optional finite bank semantics TBD |
+| RULE-18 | Victory | last solvent player | alternate endings and optional stalemate mechanisms |
+| RULE-19 | Cheating | disallowed | toggle, human attempt limit, AI observation and detection |
+| RULE-20 | Dice | 2d6 | configurable sides |
+
+## Prominent variants
+2014 Hasbro fan-selected five: jackpot, exact GO double salary, no rent in jail, first circuit restriction, snake-eyes bonus (500 default). Three already covered by R1.4. Additional candidates: no auctions, jackpot floor, player loans, negotiated rent immunity, building without full set, independent jail restrictions. Last three are proposed, not approved; building without set was a finalist, not a winner. No claim these originated after 1998.
+
+## Accelerated modes
+FAST-01 Adam quick distribution; FAST-02 official historical short game (three free deeds, three houses before hotel, one-turn jail, flat tax, first bankruptcy); FAST-03 timed net-worth game (historical variant starts with two paid deeds); FAST-04 Speed Die (2500 start, activate after first GO salary, numeric bonus, bus choice, advance to unowned or rent-bearing property, triples destination choice, jail and utility exceptions); FAST-05 first bankruptcy; FAST-06 all properties acquired; FAST-07 wealth target (proposed). Presets Classic, Modern, R1.4, Popular House Rules, Speed Die, Short Game, Custom; editable and persistent.
+
+## Developer and original special modes
+DEV-01–10: cheat menu, password-protected editing, player inspection, manual stalemate, first automatic stalemate, second automatic stalemate, statistics, resignation, numbered save slots, play-by-mail. Executable strings and archived research provide evidence of these features, not exact semantics. First stalemate documented at 150 moves then every 75, no qualifying set (brown alone excluded), remove one random property per player and 90% cash, cancellable warning. Second has a 10,000-move threshold (previously established and confirmed by the project owner) with a candidate cash reset to GO salary and clearing of houses/hotels; remaining conditions, recurrence, mortgage effects and solo-play applicability unresolved. Preserve original thresholds as defaults and expose independent configuration. First warning defaults to 10 seconds. Both independently switchable, disabled in official presets. Human rent avoidance limited by configuration; AI detection and human detection window; signed luck and random personalities.
+
+## Data compatibility
+DATA-01–07: MONOPOLY.CFG, PROPERTY.CFG, CHANCE.CFG, CHEST.CFG, *.AI, *.USA, *.UK. Property record 12 fields: group, index, full name, two short labels, price, six rents. Single-quoted labels with doubled apostrophes. Card record five fields: two text fields, action, two numeric operands. Support Move, Collect, Pay, Jail, Birthday, PickChance, Houses/House, GetPercent, Percent, Station, Utility, Payall; verify exact spellings and semantics. Support midgame property file changes with validation, versioned native saves, legacy saves investigation only. Original card text need not be bundled; preserve action semantics. Correct UK Whitechapel one-house rent 20 and Piccadilly base rent 24 (supplied file retains old values).
+
+## Acceptance tests (not executed)
+TEST-01 third consecutive doubles sends directly to jail; TEST-02 third failed jail roll pays fine and moves same roll; TEST-03 doubles release no extra roll; TEST-04 pre-roll payment normal turn; TEST-05 mortgaged property no rent; TEST-06 group bonus on unmortgaged members; TEST-07 even build/sell; TEST-08 scarce building auction; TEST-09 bankruptcy and mortgage transfer; TEST-10 direct jail no GO salary; TEST-11 historical tax choice before calculation; TEST-12 card railroad/utility special rent; TEST-13 retain/transfer/return jail cards; TEST-14 hotel upgrade returns houses; TEST-15 unlimited bank. Additional tests required for every requirement, configuration combinations, AI behavior, save roundtrip, overflow, custom boards, all developer modes. Official historical vs modern rent claim deadline and transaction timing need explicit verification. 
+
+## Sources
+- User supplied monopoly.zip: monopoly.txt, version.txt, configuration files and executable strings; screenshot 2026-12-23; revised-development-roadmap.md.
+- https://www.hasbro.com/common/instruct/Monopoly_%281999%29.pdf
+- https://www.hasbro.com/common/instruct/00009.pdf
+- https://instructions.hasbro.com/en-us/instruction/monopoly-board-game-for-ages-8-for-2-6-players-includes-8-tokens-tokens-may-vary
+- https://device.report/m/91e4e4548cda68d1d58b4f813605c3821dc75a5e3e679502d4fded6039fb5ca5 (2025 rulebook mirror)
+- https://investor.hasbro.com/news-releases/news-release-details/hasbro-unveils-worlds-favorite-house-rules-be-included-future
+- https://newsroom.hasbro.com/news-releases/news-release-details/facebook-fans-determine-worlds-favorite-house-rules-be-included
+- https://www.ubisoft.com/en-us/help/new-monopoly/gameplay/article/game-modes-in-monopoly/000109736
+- https://instructions.hasbro.com/en-us/instruction/monopoly-free-parking-jackpot
+- https://en.wikipedia.org/wiki/Monopoly_(game) (secondary evidence for common variants)
+
+## Carried-forward reverse-engineering evidence
+Prior Phase 2 report for archived commit `d7e5dcd315b1d7d29ba2b908b35d1d08dd2bf01f` identified the following. Reconciled against the archived GitHub documentation at the pinned commit below. Static evidence is not a DOS runtime test.
+
+| Evidence ID | Finding | Native implementation implication |
+|---|---|---|
+| RE-01 | Six player records, 525 bytes each | Support six players; do not impose legacy memory layout on native engine. |
+| RE-02 | Forty board records, 134 bytes each | Preserve standard board ordering; native model may be extensible. |
+| RE-03 | Two deck arrays, 30 records of 167 bytes each | Distinguish legacy capacity from actual active deck size. |
+| RE-04 | Auxiliary table, eight records of four bytes | Preserve as legacy format research; semantics unresolved. |
+| RE-05 | Fixed save record size 18,615 bytes | Use as legacy import validation evidence, not native save size. |
+| RE-06 | 345 function addresses reconciled | Reuse archived function index instead of rediscovering it. |
+| RE-07 | Random AI generation and candidate 1% stupid-mode probability | Add deterministic seeded generation test and statistical distribution test. |
+| RE-08 | Second stalemate threshold 10,000 moves | Test threshold boundary and independent enable/disable controls. |
+
+Executable identity: DOS MZ/Borland, 278,848 bytes, 8,978 relocations. Prior string anchors (file offsets, not function entry points): developer settings 0xD418, manual stalemate 0x11325, cheat menu 0x113BA, second stalemate 0x1B798, first stalemate 0x1BCDE, mortgage 0x231EF, acquisition 0x24EE7, auction 0x27C8B, rules 0x2ACA6, saves 0x30446, AI unmortgage 0x33078.
+
+## Additional acceptance criteria
+- TEST-16: first stalemate check at 150 moves and every 75 thereafter; brown alone does not qualify; warning can be cancelled; qualifying set prevents intervention.
+- TEST-17: second mechanism uses 10,000-move threshold; verify boundary and cash reset against recovered logic before finalizing trigger semantics.
+- TEST-18: each stalemate mechanism can be disabled independently; both disabled in official presets.
+- TEST-19: random AI uses procedural generation, not Bob's predefined file; verify 1% stupid-mode branch with controlled RNG.
+- TEST-20: native save roundtrip preserves all six player slots, board state, deck state and configuration; legacy import size check if importer is implemented.
+
+## Archived research reconciliation (2026-12-23)
+
+Pinned source: [archive commit d7e5dcd](https://github.com/username227/Monopoly-DOS-RE/tree/d7e5dcd315b1d7d29ba2b908b35d1d08dd2bf01f). The revised roadmap supersedes the old roadmap's exact-interface and original-bug compatibility goals. No native engine implementation is included in this checkpoint.
+
+### Evidence and implementation requirements
+
+| ID | Reconciled finding | Requirement / acceptance criterion |
+|---|---|---|
+| RE-09 | 345 detected functions, 99 at segment 4976 and 246 elsewhere; 126 non-runtime functions have at least one of three stride hints; 58 warning lines in 17 functions | Reuse the index and prioritize relevant game functions; do not equate automatic detection with exhaustive coverage. |
+| RE-10 | All 99 originally detected runtime entries have static behavioral contracts (16+20+63); extra entries exist | Use native standard facilities; retain only relevant compatibility behavior. No need to repeat generic DOS runtime research. |
+| RE-11 | RNG: 32-bit state advances by multiplication by 0x08088405 plus 1 modulo 2^32; bounded result is high 32 bits of state times bound; zero bound still advances | Optional legacy deterministic RNG reference; test fixed seeds and zero bound. DOS sequence not dynamically verified. Native RNG must be reproducible and save its state. |
+| RE-12 | Host reference tests passed 70,000 bounded RNG comparisons and short-string/Real48 cases; no sanitizer report | Reuse mathematical reference tests; do not label them original-game runtime tests. |
+| RE-13 | Player cash signed 32-bit, initialized from signed word; move counter appears 32-bit | Checked wide native money/counter types; test beyond original limits. |
+| RE-14 | Original save has 53-byte header, 3150-byte player block, 5360-byte board block, two 5010-byte card blocks, 32-byte auxiliary block | Legacy import investigation: validate boundaries and reject truncated records; native saves versioned independently. |
+| RE-15 | Ten typed records initialized/read; nominal container size 186150 bytes predicted, not observed | Capture actual DOS save before claiming file compatibility. |
+| RE-16 | Index-zero player storage exists but is excluded from six saved slots; deck capacity 30 each distinct from active count | Do not treat slot zero as an active player; track active deck size separately. |
+| RE-17 | Pascal board name capacity 30, two auxiliary labels capacity 6; player name capacity 80 | Legacy parser respects length prefixes; native UI avoids arbitrary truncation. |
+| RE-18 | Legacy files use CRLF; UK config has a non-ASCII byte | Import original bytes without destructive normalization; test CRLF and encoding handling. |
+| RE-19 | Candidate jail branch at file 0x130DB compares jail word with 5; original reported premature forced payment | Correct third-attempt rule; no need to patch original binary for native game. |
+| RE-20 | Candidate second stalemate check 0xA172, cash reset 0x1BC1F | Keep 10000 threshold as established project requirement; verify cash qualification, clearing improvements, mortgages, recurrence and solo behavior before declaring original equivalence. |
+| RE-21 | Random AI Stupid candidate 0x40C91; Luck candidate 0x40D4F with Random(20), quota and sign | Preserve procedural personalities; verify distributions, luck effects and independence from cheating. |
+| RE-22 | Hidden menu reported password and comparison sites documented in archived roadmap | Preserve developer access and feature inventory; exact access mechanism and semantics pending. |
+| RE-23 | Reported solo bankruptcy after winning with 5000 Free Parking and unlimited buildings | Regression scenario: continued solo play, high balances, both stalemate toggles, repeated obligations; original cause unconfirmed. |
+
+### Developer controls carried forward
+
+The archived roadmap lists Money, Out, Location, AutoPlay, Next Throw, Never Sell / Sell, Chance / Luck Quota, Observant / Cheat, Cheats Left, Stupid, Unmortgage, Show User Stat, Keep Going, and Write Log File. Treat each as a separate functional requirement; exact original semantics are not yet verified. Native developer controls must support deterministic dice and state editing, validation, logging, and continued solo play when selected. Test each control independently and verify that ordinary gameplay is unaffected when developer mode is inactive. The old password is a reported lead, not a verified access requirement.
+
+### Legacy save framing
+
+| Block | Start (hex) | End exclusive (hex) |
+|---|---|---|
+| Header | 0000 | 0035 |
+| Players | 0035 | 0c83 |
+| Board | 0c83 | 2173 |
+| Deck 1 | 2173 | 3505 |
+| Deck 2 | 3505 | 4897 |
+| Auxiliary | 4897 | 48b7 |
+
+The archived whole-object copies establish these boundaries statically. Individual field meanings and actual disk files remain unverified. Native saves are not constrained by these offsets. Real48 encoding, rounding, Pascal text parsing and DOS file behavior are relevant only if a compatibility feature requires them; exact emulation is not a prerequisite for the new engine.
+
+### Source traceability
+
+All links below refer to the immutable archive commit, not main.
+
+- [docs/known-issues.md](https://github.com/username227/Monopoly-DOS-RE/blob/d7e5dcd315b1d7d29ba2b908b35d1d08dd2bf01f/docs/known-issues.md)
+- [docs/executable-analysis.md](https://github.com/username227/Monopoly-DOS-RE/blob/d7e5dcd315b1d7d29ba2b908b35d1d08dd2bf01f/docs/executable-analysis.md)
+- [docs/research-log.md](https://github.com/username227/Monopoly-DOS-RE/blob/d7e5dcd315b1d7d29ba2b908b35d1d08dd2bf01f/docs/research-log.md)
+- [docs/analysis-reproduction.md](https://github.com/username227/Monopoly-DOS-RE/blob/d7e5dcd315b1d7d29ba2b908b35d1d08dd2bf01f/docs/analysis-reproduction.md)
+- [docs/development-roadmap.md](https://github.com/username227/Monopoly-DOS-RE/blob/d7e5dcd315b1d7d29ba2b908b35d1d08dd2bf01f/docs/development-roadmap.md)
+- [docs/02-data-structures-status.md](https://github.com/username227/Monopoly-DOS-RE/blob/d7e5dcd315b1d7d29ba2b908b35d1d08dd2bf01f/docs/02-data-structures-status.md)
+- [docs/02-data-structure-evidence.md](https://github.com/username227/Monopoly-DOS-RE/blob/d7e5dcd315b1d7d29ba2b908b35d1d08dd2bf01f/docs/02-data-structure-evidence.md)
+- [docs/01-pascal-runtime-status.md](https://github.com/username227/Monopoly-DOS-RE/blob/d7e5dcd315b1d7d29ba2b908b35d1d08dd2bf01f/docs/01-pascal-runtime-status.md)
+- [docs/runtime-recovered-logic.md](https://github.com/username227/Monopoly-DOS-RE/blob/d7e5dcd315b1d7d29ba2b908b35d1d08dd2bf01f/docs/runtime-recovered-logic.md)
+- [docs/runtime-recovered-logic-02.md](https://github.com/username227/Monopoly-DOS-RE/blob/d7e5dcd315b1d7d29ba2b908b35d1d08dd2bf01f/docs/runtime-recovered-logic-02.md)
+- [docs/runtime-recovered-logic-03.md](https://github.com/username227/Monopoly-DOS-RE/blob/d7e5dcd315b1d7d29ba2b908b35d1d08dd2bf01f/docs/runtime-recovered-logic-03.md)
+- [research/README.md](https://github.com/username227/Monopoly-DOS-RE/blob/d7e5dcd315b1d7d29ba2b908b35d1d08dd2bf01f/research/README.md)
+- [research/phase2-function-index.tsv](https://github.com/username227/Monopoly-DOS-RE/blob/d7e5dcd315b1d7d29ba2b908b35d1d08dd2bf01f/research/phase2-function-index.tsv)
+- [README.md](https://github.com/username227/Monopoly-DOS-RE/blob/d7e5dcd315b1d7d29ba2b908b35d1d08dd2bf01f/README.md)
+
+## Remaining Phase 1 gaps
+
+- Verify only unresolved original gameplay semantics: second stalemate qualifying conditions and full effects, developer controls, AI defaults and decisions, luck/cheating, play-by-mail, statistics and saved field semantics. Do not repeat the established storage geometry or generic runtime inventory.
+- Verify original tax and card action semantics and historical/modern rule differences against the referenced editions; preserve source distinctions.
+- Finalize approval of proposed house rules and accelerated modes, including loans, rent immunity, building without complete sets and wealth-target endings.
+- Complete individual requirement-to-test mapping, including all UI and developer controls, custom configuration, overflow and deterministic replay.
+- Legacy DOS save import remains an investigation objective, not a release guarantee. Original runtime tests have not been performed in this checkpoint.
+
+Phase 1 remains in progress. This is the consolidated specification checkpoint, not a claim of exhaustive original-game recovery or completed acceptance tests. No implementation begun.
