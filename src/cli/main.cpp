@@ -40,6 +40,8 @@ void print_setup(int argc, char* argv[], bool start_order = false) {
         if (error != std::errc{} || end != input.data() + input.size()) {
             throw std::invalid_argument("Invalid unsigned seed");
         }
+    } else {
+        seed = property_game::new_game_seed();
     }
     std::vector<property_game::PlayerSetup> players;
     for (int i = start_order ? 3 : 2; i < argc; ++i) {
@@ -47,6 +49,7 @@ void print_setup(int argc, char* argv[], bool start_order = false) {
     }
     property_game::GameState game{property_game::make_us_board(), {}, std::move(players), seed};
     std::cout << "Initialized " << game.players().size() << " players.\n";
+    std::cout << "Game seed: " << game.initial_seed() << '\n';
     for (const auto& player : game.players()) {
         std::cout << player.setup.name << ": " << game.board().currency() << player.cash << '\n';
     }

@@ -34,6 +34,8 @@ add_library(property_game_engine STATIC
     src/engine/development.cpp
     src/engine/trades.cpp
     src/engine/debt.cpp
+    src/engine/cards.cpp
+    src/engine/card_actions.cpp
 )
 add_library(property_game::engine ALIAS property_game_engine)
 target_compile_features(property_game_engine PUBLIC cxx_std_20)
@@ -71,6 +73,7 @@ if(BUILD_TESTING)
         tests/development_tests.cpp
         tests/trade_tests.cpp
         tests/debt_tests.cpp
+        tests/card_tests.cpp
     )
     target_link_libraries(property_game_tests PRIVATE property_game::engine Catch2::Catch2WithMain)
     property_game_warnings(property_game_tests)

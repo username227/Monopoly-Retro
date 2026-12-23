@@ -185,6 +185,8 @@ void GameState::pay_pending_debt(PlayerId id) {
     next.pending_debt_.reset();
     if (debt.cause == PaymentCause::mortgage_transfer) {
         next.finish_bankruptcy_mortgages();
+    } else if (debt.cause == PaymentCause::card) {
+        next.continue_card_payments();
     } else {
         next.finish_move(next.pending_landing_.value().extra_roll);
     }
@@ -260,7 +262,7 @@ BankruptcyPreview GameState::stage_bankruptcy(PlayerId id) {
     record_settlement(debt, result.cash_to_creditor);
     pending_debt_.reset();
     pending_jail_fine_.reset();
-    pending_landing_.reset();
+    if (!pending_card_) pending_landing_.reset();
     auto& debtor = mutable_player(id);
     result.jail_cards = debtor.jail_cards;
     debtor.jail_cards.clear();
@@ -326,7 +328,8 @@ BankruptcyPreview GameState::stage_bankruptcy(PlayerId id) {
             continue_bankruptcy();
         }
     } else {
-        // Checkpoint 2.8 will reinsert these exact identities into their decks.
+        // Return each held card to its originating deck; keep an audit record.
+        for (const auto& card : result.jail_cards) return_card(card, false);
         returned_jail_cards_.insert(returned_jail_cards_.end(), result.jail_cards.begin(), result.jail_cards.end());
         continue_bankruptcy();
     }
@@ -441,7 +444,8 @@ void GameState::continue_bankruptcy() {
         }
     }
     bankruptcy_.reset();
-    finish_move(false);
+    if (pending_card_) continue_card_payments();
+    else finish_move(false);
 }
 
 } // namespace property_game

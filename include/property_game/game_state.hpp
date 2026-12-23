@@ -2,6 +2,7 @@
 
 #include "property_game/board.hpp"
 #include "property_game/dice.hpp"
+#include "property_game/cards.hpp"
 
 #include <array>
 #include <cstdint>
@@ -15,7 +16,7 @@ namespace property_game {
 enum class PlayerId : std::uint8_t {};
 enum class ControllerKind { human, random_ai, predefined_ai };
 enum class TurnPhase {
-    awaiting_start_order, awaiting_roll, awaiting_landing, awaiting_jail_fine, awaiting_auction, awaiting_building_auction, awaiting_trade, awaiting_bankruptcy_mortgages, awaiting_debt, finished
+    awaiting_start_order, awaiting_roll, awaiting_landing, awaiting_jail_fine, awaiting_auction, awaiting_building_auction, awaiting_trade, awaiting_bankruptcy_mortgages, awaiting_debt, awaiting_card_choice, finished
 };
 
 struct OrderRoll {
@@ -27,6 +28,7 @@ struct PendingLanding {
     SpaceId space{};
     DiceRoll dice{};
     bool extra_roll{};
+    std::uint32_t card_rent_multiplier{}; // zero = ordinary rent; utility uses fresh dice
 };
 struct PendingJailFine {
     PlayerId player{};
@@ -46,17 +48,10 @@ struct MovementResult {
 
 enum class MortgageTransferMode { historical_choice, immediate_redemption, defer };
 enum class MortgageTransferChoice { redeem, retain };
-enum class DeckKind { chance, community_chest };
-struct JailReleaseCard {
-    DeckKind deck{};
-    std::uint64_t card_id{};
-    bool operator==(const JailReleaseCard&) const = default;
-};
-
 enum class IncomeTaxMode { choice, flat, percentage, lower };
 enum class TaxChoice { flat, percentage };
 enum class UtilityRollMode { movement, fresh };
-enum class PaymentCause { rent, income_tax, luxury_tax, jail_fine, mortgage_transfer };
+enum class PaymentCause { rent, income_tax, luxury_tax, jail_fine, mortgage_transfer, card };
 
 struct CashObligation {
     std::uint64_t id{};
@@ -65,6 +60,19 @@ struct CashObligation {
     Money amount{};
     PaymentCause cause{};
     bool operator==(const CashObligation&) const = default;
+};
+
+struct CardPaymentInstruction {
+    PlayerId payer{};
+    std::optional<PlayerId> recipient;
+    Money amount{};
+};
+
+struct PendingCard {
+    PlayerId drawer{};
+    JailReleaseCard identity;
+    bool extra_roll{};
+    std::vector<CardPaymentInstruction> remaining; // obligation IDs allocated at settlement
 };
 
 struct AuctionState {
@@ -113,6 +121,8 @@ struct SetupRules {
     bool jailed_can_trade{true};
     bool bankruptcy_auctions_enabled{true};
     bool continue_with_sole_survivor{false};
+    DeckSetup chance_deck;
+    DeckSetup community_chest_deck;
 };
 
 struct PlayerState {
@@ -287,9 +297,10 @@ public:
     static constexpr std::size_t max_players = 6;
 
     // Validates the complete setup before returning any playable state.
-    // Seed is explicit; injected rolls do not advance the random generator.
+    // Explicit seeds enable replay; ordinary new games use fresh entropy.
+    // Injected rolls do not advance the random generator.
     GameState(BoardDefinition board, SetupRules rules, std::vector<PlayerSetup> players,
-              std::uint64_t seed = 0);
+              std::uint64_t seed = new_game_seed());
 
     [[nodiscard]] const BoardDefinition& board() const noexcept { return board_; }
     [[nodiscard]] const SetupRules& rules() const noexcept { return rules_; }
@@ -300,6 +311,7 @@ public:
     [[nodiscard]] TurnPhase phase() const noexcept { return phase_; }
     [[nodiscard]] std::optional<PlayerId> current_player() const noexcept { return current_player_; }
     [[nodiscard]] std::uint64_t completed_moves() const noexcept { return completed_moves_; }
+    [[nodiscard]] std::uint64_t initial_seed() const noexcept { return initial_seed_; }
     [[nodiscard]] std::uint64_t rng_state() const noexcept { return dice_.state(); }
     [[nodiscard]] std::uint32_t consecutive_doubles() const noexcept { return consecutive_doubles_; }
     [[nodiscard]] const std::optional<PendingLanding>& pending_landing() const noexcept { return pending_landing_; }
@@ -313,7 +325,14 @@ public:
     // Pre-roll voluntary payment releases a jailed player; forced pending payment
     // resumes its stored movement roll. Insufficient funds leave state unchanged.
     std::optional<MovementResult> pay_jail_fine(PlayerId id);
-    // No-action spaces only; cards remain pending until their resolver exists.
+    [[nodiscard]] const DeckState& deck(DeckKind kind) const;
+    [[nodiscard]] const std::optional<PendingCard>& pending_card() const noexcept { return pending_card_; }
+    [[nodiscard]] const std::optional<CardDrawResult>& last_card_draw() const noexcept { return last_card_draw_; }
+    [[nodiscard]] std::uint32_t card_chain_count() const noexcept { return card_chain_count_; }
+    CardDrawResult draw_card(PlayerId id);
+    void choose_card_action(PlayerId id, CardChoice choice);
+    void use_jail_card(PlayerId id, JailReleaseCard card);
+    // No-action spaces only.
     void resolve_no_action_landing(PlayerId id);
     [[nodiscard]] const std::optional<AuctionState>& auction() const noexcept { return auction_; }
     [[nodiscard]] const std::optional<CashObligation>& pending_debt() const noexcept { return pending_debt_; }
@@ -380,7 +399,20 @@ private:
     TurnPhase phase_{TurnPhase::awaiting_start_order};
     std::optional<PlayerId> current_player_;
     std::uint64_t completed_moves_{};
+    std::uint64_t initial_seed_{};
     DiceGenerator dice_;
+    DeckState chance_;
+    DeckState chest_;
+    std::optional<PendingCard> pending_card_;
+    std::optional<CardDrawResult> last_card_draw_;
+    std::uint32_t card_chain_count_{};
+    [[nodiscard]] DeckState& mutable_deck(DeckKind kind);
+    void return_card(JailReleaseCard card, bool after_draw);
+    void release_pending_card();
+    void continue_card_payments();
+    void draw_from(PlayerId id, DeckKind kind);
+    void execute_card(PlayerId id, const CardDefinition& card);
+    void card_move(PlayerId id, std::size_t destination, bool forward, bool salary, std::uint32_t multiplier);
     std::vector<PlayerId> order_candidates_;
     std::vector<OrderRoll> order_rolls_;
     std::uint32_t consecutive_doubles_{};

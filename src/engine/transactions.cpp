@@ -256,14 +256,19 @@ std::optional<CashObligation> GameState::resolve_owned_landing(PlayerId id,
     const bool rent_eligible = deed.owner != id && !deed.mortgage_principal &&
                                (rules_.jailed_receive_rent || !player(*deed.owner).jailed);
     const bool fresh = rent_eligible && space.kind == SpaceKind::utility &&
-                       rules_.utility_roll_mode == UtilityRollMode::fresh;
+                       (rules_.utility_roll_mode == UtilityRollMode::fresh || pending_landing_->card_rent_multiplier != 0);
     if (forced_utility && !fresh) {
         throw std::logic_error("No supplementary utility roll required");
     }
     std::optional<CashObligation> result;
     if (rent_eligible) {
         const auto total = fresh ? next.take_roll(forced_utility).total() : pending_landing_->dice.total();
-        const auto amount = next.calculate_rent(space.id, total);
+        const auto multiplier = pending_landing_->card_rent_multiplier;
+        auto amount = next.calculate_rent(space.id, total);
+        if (multiplier != 0) {
+            amount = space.kind == SpaceKind::utility ? multiply_nonnegative(static_cast<Money>(total), multiplier) :
+                     multiply_nonnegative(amount, multiplier);
+        }
         if (amount > 0) {
             result = next.charge_landing(id, deed.owner, amount, PaymentCause::rent);
         }

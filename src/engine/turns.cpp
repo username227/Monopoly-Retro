@@ -92,6 +92,7 @@ SpaceId GameState::jail_space() const {
 
 void GameState::finish_move(bool extra_roll) {
     increment(completed_moves_);
+    card_chain_count_ = 0;
     pending_landing_.reset();
     pending_jail_fine_.reset();
     const auto active = std::count_if(players_.begin(), players_.end(), [](const auto& p) { return p.active; });
@@ -268,7 +269,7 @@ void GameState::resolve_no_action_landing(PlayerId id) {
     }
     const auto kind = board_.by_id(pending_landing_->space).kind;
     if (kind != SpaceKind::go && kind != SpaceKind::jail && kind != SpaceKind::free_parking) {
-        throw std::logic_error("Landing requires a transaction or card resolver (later checkpoint)");
+        throw std::logic_error("Landing requires a transaction or card resolver");
     }
     auto next = *this;
     next.finish_move(next.pending_landing_->extra_roll);

@@ -1,8 +1,16 @@
 #include "property_game/dice.hpp"
 
 #include <stdexcept>
+#include <random>
 
 namespace property_game {
+
+std::uint64_t new_game_seed() {
+    std::random_device random;
+    const auto high = static_cast<std::uint64_t>(random());
+    const auto low = static_cast<std::uint64_t>(random());
+    return (high << 32U) ^ low;
+}
 
 void validate_roll(DiceRoll roll, std::uint32_t sides) {
     if (sides < 2 || sides > 20 || roll.first == 0 || roll.second == 0 ||
@@ -20,14 +28,18 @@ std::uint64_t DiceGenerator::next() noexcept {
     return z ^ (z >> 31U);
 }
 
-std::uint32_t DiceGenerator::face(std::uint32_t sides) noexcept {
-    const auto bound = static_cast<std::uint64_t>(sides);
+std::uint64_t DiceGenerator::uniform_below(std::uint64_t bound) {
+    if (bound == 0) throw std::invalid_argument("Random bound must be positive");
     const auto threshold = (std::uint64_t{0} - bound) % bound;
     std::uint64_t sample;
     do {
         sample = next();
     } while (sample < threshold);
-    return static_cast<std::uint32_t>(sample % bound) + 1U;
+    return sample % bound;
+}
+
+std::uint32_t DiceGenerator::face(std::uint32_t sides) noexcept {
+    return static_cast<std::uint32_t>(uniform_below(sides)) + 1U;
 }
 
 DiceRoll DiceGenerator::roll(std::uint32_t sides) {
