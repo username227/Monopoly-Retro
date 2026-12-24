@@ -147,7 +147,7 @@ TEST_CASE("Elimination returns deeds, inventory and mortgage, but does not count
     CHECK(g.player(a).cash == 0);
     CHECK_FALSE(g.property(at(3)).owner);
     CHECK(g.property(at(3)).development_costs.empty());
-    CHECK(g.bank().houses_available == 32);
+    CHECK(g.bank().houses_available == 32U);
     CHECK(g.square_statistics(at(3)).ownership_periods[0].ended_at_move == moves);
     CHECK(g.completed_moves() == moves);
     CHECK(g.current_player() == b);
@@ -225,7 +225,7 @@ TEST_CASE("Manual first intervention bypasses timing and complete-group check, c
     g.decide_stalemate(g.pending_stalemate()->id,true);
     CHECK(g.player(a).cash == before - (before*90/100) + 200);
     CHECK(g.player(b).cash == other - other*90/100);
-    CHECK(g.bank().houses_available == 32);
+    CHECK(g.bank().houses_available == 32U);
     CHECK(g.property(at(37)).development_costs.empty());
     CHECK(g.property(at(39)).development_costs.empty());
     CHECK(g.property(at(37)).owner.has_value() != g.property(at(39)).owner.has_value());
@@ -266,7 +266,7 @@ TEST_CASE("Second intervention resets cash and returns improvements without resa
     CHECK(g.property(at(3)).owner == a);
     CHECK(g.property(at(5)).owner == b);
     CHECK(g.property(at(5)).mortgage_principal == 100);
-    CHECK(g.bank().houses_available == 32);
+    CHECK(g.bank().houses_available == 32U);
     CHECK(g.square_statistics(at(3)).lifetime.building_resale == 0);
     CHECK(g.square_statistics(at(3)).lifetime.forced_basis_removed == 50);
     CHECK(g.stalemate_counters().second_moves == 0);
