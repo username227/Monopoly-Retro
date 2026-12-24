@@ -1,0 +1,373 @@
+#include "save_codec.hpp"
+
+#include <algorithm>
+#include <limits>
+#include <set>
+
+namespace property_game {
+namespace {
+void require(bool condition, const char* message) {
+    if (!condition) throw SaveError(message);
+}
+template<class T> bool contains(const std::vector<T>& items, const T& item) {
+    return std::find(items.begin(),items.end(),item) != items.end();
+}
+template<class T> bool unique(const std::vector<T>& items) {
+    return std::set<T>(items.begin(),items.end()).size() == items.size();
+}
+std::uint64_t add_counter(std::uint64_t a, std::uint64_t b) {
+    require(b <= std::numeric_limits<std::uint64_t>::max()-a,"Saved counter overflow");
+    return a+b;
+}
+constexpr auto ledger_fields = std::array{
+    &PropertyLedger::rent_received,&PropertyLedger::rent_written_off,&PropertyLedger::acquisition_cash,
+    &PropertyLedger::disposition_cash,&PropertyLedger::construction_cost,&PropertyLedger::building_resale,
+    &PropertyLedger::forced_building_resale,&PropertyLedger::building_basis_removed,&PropertyLedger::forced_basis_removed,
+    &PropertyLedger::mortgage_advances,&PropertyLedger::mortgage_principal_repaid,&PropertyLedger::mortgage_interest_paid,
+    &PropertyLedger::mortgage_transfer_fees,&PropertyLedger::mortgage_principal_written_off,&PropertyLedger::noncash_acquired_face_value};
+void validate_ledger(const PropertyLedger& ledger) {
+    for (const auto field : ledger_fields) require(ledger.*field >= 0,"Negative property statistic");
+    require(ledger.forced_building_resale <= ledger.building_resale &&
+            ledger.forced_basis_removed <= ledger.building_basis_removed,"Invalid forced-sale statistic");
+}
+}
+
+void SaveCodec::validate(const GameState& g) {
+    using P = TurnPhase;
+    const auto& r = g.rules_;
+    const auto count = g.players_.size();
+    const auto known = [&](PlayerId p) {
+        const auto number = static_cast<std::size_t>(p);
+        return number >= 1 && number <= count;
+    };
+    const auto active = [&](PlayerId p) { return known(p) && g.player(p).active; };
+    const auto known_optional = [&](std::optional<PlayerId> p) { return !p || known(*p); };
+    const auto check_dice = [&](DiceRoll roll) { validate_roll(roll,r.dice_sides); };
+    const auto check_deed = [&](SpaceId s) { require(g.board_.by_id(s).deed.has_value(),"Expected saved deed"); };
+    require(g.square_stats_.size() == g.board_.spaces().size() && g.player_stats_.size() == count,"Wrong statistics dimensions");
+    require(g.bank_.cash_reserve.has_value() == r.bank_budget.has_value() && g.bank_.parking_escrow >= 0 &&
+            (!g.bank_.cash_reserve || *g.bank_.cash_reserve >= 0),"Invalid saved cash reserve");
+    Money circulating = 0;
+    if (r.bank_budget) circulating = checked_add(*g.bank_.cash_reserve,g.bank_.parking_escrow);
+    std::uint64_t moves = 0;
+    for (std::size_t i=0;i<count;++i) {
+        const auto& p = g.players_[i];
+        require(p.id == static_cast<PlayerId>(i+1) && p.cash >= 0,"Invalid player ID or cash");
+        (void)g.board_.by_id(p.location);
+        require(p.failed_jail_rolls <= r.jail_attempt_limit &&
+                (p.jailed ? p.active && p.location == g.jail_space() : p.failed_jail_rolls == 0),
+                "Invalid incarceration state");
+        if (!p.active) require(p.cash == 0 && p.jail_cards.empty(),"Eliminated player still has assets");
+        if (p.next_throw) {
+            require(r.advanced_controls_enabled,"Queued throw in locked game");
+            check_dice(*p.next_throw);
+        }
+        const auto& a = p.advanced;
+        require(a.sell_willingness <= 100U && a.luck_probability <= 100U && a.observant <= 100U &&
+                a.cheat_probability <= 100U && a.colour <= 0xffffffU &&
+                a.luck_candidates >= 1U && a.luck_candidates <= 20U,"Invalid saved player policy");
+        if (!r.advanced_controls_enabled) require(a == AdvancedPlayerSettings{},"Advanced settings in locked game");
+        if (r.bank_budget) circulating = checked_add(circulating,p.cash);
+        const auto& s = g.player_stats_[i];
+        require(s.rent_paid >= 0 && s.rent_received >= 0 && s.taxes_paid >= 0 && s.jail_fines_paid >= 0 &&
+                s.card_payments >= 0 && s.card_receipts >= 0 && s.salary_received >= 0 && s.bank_shortfall >= 0,
+                "Negative player statistic");
+        moves = add_counter(moves,s.completed_moves);
+    }
+    require(!r.bank_budget || circulating == *r.bank_budget,"Finite bank total does not balance");
+    require(moves == g.completed_moves_,"Move statistics do not balance");
+    std::uint64_t houses = 0, hotels = 0;
+    std::set<std::uint64_t> serials;
+    for (std::size_t i=0;i<g.properties_.size();++i) {
+        const auto& space = g.board_.at_position(i);
+        const auto& record = g.properties_[i];
+        const auto& stats = g.square_stats_[i];
+        require(record.has_value() == space.deed.has_value(),"Deed records do not match saved board");
+        require(stats.player_arrivals.size() == count,"Wrong arrival statistics dimensions");
+        std::uint64_t arrivals = 0;
+        for (const auto n : stats.player_arrivals) arrivals = add_counter(arrivals,n);
+        require(arrivals == stats.arrivals,"Arrival statistics do not balance");
+        validate_ledger(stats.lifetime);
+        PropertyLedger total{};
+        std::uint64_t period_arrivals = 0, previous_end = 0;
+        std::optional<PlayerId> current_owner;
+        for (std::size_t j=0;j<stats.ownership_periods.size();++j) {
+            const auto& period = stats.ownership_periods[j];
+            require(known(period.owner) && period.acquired_at_move >= previous_end &&
+                    period.acquired_at_move <= g.completed_moves_,"Invalid ownership period");
+            if (period.ended_at_move) {
+                require(*period.ended_at_move >= period.acquired_at_move &&
+                        *period.ended_at_move <= g.completed_moves_,"Invalid ownership period end");
+                previous_end = *period.ended_at_move;
+            } else {
+                require(j+1 == stats.ownership_periods.size(),"Multiple open ownership periods");
+                current_owner = period.owner;
+            }
+            validate_ledger(period.ledger);
+            for (const auto field : ledger_fields) total.*field = checked_add(total.*field,period.ledger.*field);
+            period_arrivals = add_counter(period_arrivals,period.arrivals);
+        }
+        require(period_arrivals <= arrivals && total == stats.lifetime,"Ownership statistics do not balance");
+        if (!record) {
+            require(stats.ownership_periods.empty(),"Ownership period on non-deed");
+            continue;
+        }
+        const auto& d = *record;
+        require(d.owner == current_owner && (!d.owner || active(*d.owner)),"Invalid deed owner or open ledger");
+        require(d.mortgage_interest_due >= 0 &&
+                (d.mortgage_principal ? d.owner && *d.mortgage_principal == space.deed->mortgage_value &&
+                    d.mortgage_interest_due <= *d.mortgage_principal : d.mortgage_interest_due == 0),"Invalid saved mortgage");
+        if (d.mortgage_principal) (void)g.redemption_cost(space.id);
+        const auto units = d.development_costs.size();
+        require(units <= r.houses_before_hotel+1U &&
+                (units == 0 || (d.owner && space.kind == SpaceKind::street)),"Invalid saved development");
+        if (units == r.houses_before_hotel+1U) ++hotels; else houses += units;
+        for (const auto& unit : d.development_costs)
+            require(unit.cost >= 0 && unit.serial != 0 && unit.serial <= g.last_development_serial_ &&
+                    serials.insert(unit.serial).second,"Invalid or duplicate development serial");
+        if (units && r.require_complete_group) require(g.complete_group(*d.owner,space.id),"Incomplete developed group");
+        if (units && r.require_even_building) {
+            std::vector<std::size_t> levels;
+            for (const auto member : g.owned_group(*d.owner,space.id)) levels.push_back(g.property(member).development_costs.size());
+            require(g.even_levels(levels),"Uneven development");
+        }
+    }
+    const auto inventory = [](std::uint32_t limit,std::optional<std::uint32_t> available,std::uint64_t used) {
+        return limit == 0 ? !available : available && used+*available == limit;
+    };
+    require(inventory(r.house_limit,g.bank_.houses_available,houses) &&
+            inventory(r.hotel_limit,g.bank_.hotels_available,hotels),"Building inventory does not balance");
+
+    const auto& chance = g.chance_;
+    const auto& chest = g.chest_;
+    const auto card_definition = [&](JailReleaseCard card) -> const CardDefinition& {
+        const auto& deck = card.deck == DeckKind::chance ? chance : chest;
+        const auto it = std::find_if(deck.definitions.begin(),deck.definitions.end(),
+                                     [&](const auto& c){return c.id == card.card_id;});
+        require(it != deck.definitions.end(),"Unknown saved card ID");
+        return *it;
+    };
+    for (const auto kind : {DeckKind::chance,DeckKind::community_chest}) {
+        const auto& deck = g.deck(kind);
+        const auto& setup = kind == DeckKind::chance ? r.chance_deck : r.community_chest_deck;
+        require(deck.kind == kind && deck.edition == setup.edition && deck.shuffle == setup.shuffle &&
+                (setup.edition == CardEdition::custom ? deck.definitions == setup.custom_cards : setup.custom_cards.empty()),
+                "Deck settings do not match snapshot");
+        std::set<std::uint64_t> owned;
+        for (auto id : deck.order) {
+            (void)card_definition({kind,id});
+            require(owned.insert(id).second,"Duplicate available card");
+        }
+        for (const auto& p : g.players_) for (const auto& card : p.jail_cards) if (card.deck == kind) {
+            require(card_definition(card).action == CardAction::release_card &&
+                    owned.insert(card.card_id).second,"Duplicate or invalid held card");
+        }
+        if (g.pending_card_ && g.pending_card_->identity.deck == kind) {
+            const auto card = g.pending_card_->identity;
+            require(card_definition(card).action != CardAction::release_card &&
+                    owned.insert(card.card_id).second,"Duplicate or invalid in-flight card");
+        }
+        require(owned.size() == deck.definitions.size(),"Missing card from saved deck");
+    }
+    for (const auto& card : g.returned_jail_cards_)
+        require(card_definition(card).action == CardAction::release_card,"Invalid returned card history");
+    if (g.last_card_draw_) {
+        const auto& draw = *g.last_card_draw_;
+        require((draw.status == CardDrawStatus::drawn) == draw.card.has_value() &&
+                draw.bank_paid >= 0 && draw.bank_shortfall >= 0,"Invalid last card draw");
+        if (draw.card) require(*draw.card == card_definition({draw.deck,draw.card->id}),"Last draw mismatches snapshot");
+    }
+    require(g.card_chain_count_ <= 64U && g.consecutive_doubles_ <= 2U,"Invalid turn-chain counter");
+
+    const auto& trade = g.pending_trade_;
+    require((g.phase_ == P::awaiting_trade) == trade.has_value(),"Trade phase mismatch");
+    const auto phase = trade ? trade->resume_phase : g.phase_;
+    if (trade) {
+        require(phase == P::awaiting_roll || phase == P::awaiting_landing || phase == P::awaiting_auction ||
+                phase == P::awaiting_debt || phase == P::awaiting_jail_fine,"Invalid trade resume phase");
+        require(trade->id != 0 && trade->id == g.last_trade_id_ && trade->round >= 1U && trade->round <= 32U,
+                "Invalid saved offer identity");
+    }
+    require(known_optional(g.current_player_) && known_optional(g.victory_.winner),"Invalid saved turn or winner");
+    require((g.victory_.kind == VictoryKind::winner) == g.victory_.winner.has_value(),"Invalid victory record");
+    if (g.victory_.winner) require(active(*g.victory_.winner),"Inactive winner");
+    const auto survivors = std::count_if(g.players_.begin(),g.players_.end(),[](const auto& p){return p.active;});
+    if (survivors > 1) require(g.victory_.kind == VictoryKind::none && phase != P::finished,"Premature saved victory");
+    if (phase == P::finished)
+        require((survivors == 0 && g.victory_.kind == VictoryKind::draw) ||
+                (survivors == 1 && g.victory_.kind == VictoryKind::winner && !r.continue_with_sole_survivor),
+                "Invalid finished game");
+    if (phase == P::awaiting_start_order)
+        require(survivors == static_cast<std::ptrdiff_t>(count) && g.victory_.kind == VictoryKind::none,
+                "Eliminated player before starting order");
+    if (phase == P::awaiting_start_order || phase == P::finished) require(!g.current_player_,"Unexpected current player");
+    else require(g.current_player_ && (active(*g.current_player_) || g.bankruptcy_ || g.pending_card_),"Missing live turn player");
+    if (phase == P::awaiting_start_order) {
+        require(g.completed_moves_ == 0 && g.order_candidates_.size() >= 2 &&
+                g.order_rolls_.size() < g.order_candidates_.size() && unique(g.order_candidates_),"Invalid starting-order context");
+    } else require(g.order_candidates_.size() == 1 && g.order_rolls_.empty(),"Invalid completed order");
+    for (auto id : g.order_candidates_) require(known(id),"Unknown order candidate");
+    for (std::size_t i=0;i<g.order_rolls_.size();++i) {
+        require(g.order_rolls_[i].player == g.order_candidates_[i],"Order roll sequence mismatch");
+        check_dice(g.order_rolls_[i].dice);
+    }
+    if (g.pending_landing_) {
+        const auto& l = *g.pending_landing_;
+        require(g.current_player_ == l.player && g.player(l.player).location == l.space &&
+                l.card_rent_multiplier <= 100U,"Invalid pending landing");
+        (void)g.board_.by_id(l.space); check_dice(l.dice);
+    }
+    if (phase == P::awaiting_landing || phase == P::awaiting_card_choice ||
+        (phase == P::awaiting_auction && !g.bankruptcy_)) require(g.pending_landing_.has_value(),"Missing landing");
+    if (phase == P::awaiting_roll || phase == P::awaiting_start_order || phase == P::finished ||
+        phase == P::awaiting_building_auction || phase == P::awaiting_stalemate_confirmation ||
+        phase == P::awaiting_jail_fine) require(!g.pending_landing_,"Unexpected landing");
+    require((phase == P::awaiting_jail_fine) == g.pending_jail_fine_.has_value(),"Jail-fine phase mismatch");
+    require((phase == P::awaiting_debt || phase == P::awaiting_jail_fine) == g.pending_debt_.has_value(),"Debt phase mismatch");
+    const auto obligation = [&](const CashObligation& d) {
+        require(d.id != 0 && d.id <= g.last_obligation_id_ && known(d.payer) &&
+                known_optional(d.recipient) && d.recipient != d.payer && d.amount >= 0,"Invalid saved obligation");
+        require((d.cause == PaymentCause::rent) == d.rent_origin.has_value(),"Invalid rent origin");
+        if (d.rent_origin) {
+            const auto& o = *d.rent_origin;
+            check_deed(o.space);
+            const auto& periods = g.square_statistics(o.space).ownership_periods;
+            require(o.period < periods.size() && periods[o.period].owner == d.recipient,"Invalid rental ownership period");
+        }
+        if (d.cause != PaymentCause::rent && d.cause != PaymentCause::card)
+            require(!d.recipient,"Unexpected non-bank creditor");
+    };
+    if (g.last_debt_settlement_) {
+        const auto& settlement = *g.last_debt_settlement_;
+        obligation(settlement.obligation);
+        require(settlement.paid >= 0 && settlement.written_off >= 0 &&
+                checked_add(settlement.paid,settlement.written_off) == settlement.obligation.amount,"Invalid settlement");
+    }
+    if (g.pending_debt_) {
+        const auto& d = *g.pending_debt_;
+        obligation(d);
+        require(d.id == g.last_obligation_id_ && active(d.payer) &&
+                (!d.recipient || active(*d.recipient)) && d.amount > 0 &&
+                (!g.last_debt_settlement_ || g.last_debt_settlement_->obligation.id < d.id),"Already settled or invalid debt");
+        if (d.cause == PaymentCause::jail_fine) {
+            require(g.pending_jail_fine_ && g.pending_jail_fine_->player == d.payer &&
+                    g.current_player_ == d.payer && g.player(d.payer).jailed &&
+                    g.player(d.payer).failed_jail_rolls == r.jail_attempt_limit &&
+                    g.pending_jail_fine_->amount == d.amount && d.amount == r.jail_fine,"Invalid compulsory jail fine");
+            check_dice(g.pending_jail_fine_->movement_roll);
+        } else if (d.cause == PaymentCause::card) require(g.pending_card_.has_value(),"Missing card debt context");
+        else if (d.cause == PaymentCause::mortgage_transfer)
+            require(g.bankruptcy_ && g.bankruptcy_->mortgage_recipient == d.payer,"Missing inheritance debt context");
+        else require(g.pending_landing_ && g.pending_landing_->player == d.payer,"Missing landing debt context");
+        require((d.cause == PaymentCause::jail_fine) == (phase == P::awaiting_jail_fine),"Wrong jail-fine phase");
+    }
+    if (g.pending_card_) {
+        const auto& p = *g.pending_card_;
+        require(g.current_player_ == p.drawer && g.pending_landing_ && g.card_chain_count_ > 0 &&
+                (phase == P::awaiting_card_choice || phase == P::awaiting_debt || g.bankruptcy_),"Invalid in-flight card");
+        if (phase == P::awaiting_card_choice)
+            require(card_definition(p.identity).action == CardAction::pay_or_chance && p.remaining.empty(),"Invalid card choice");
+        for (const auto& payment : p.remaining)
+            require(known(payment.payer) && known_optional(payment.recipient) &&
+                    payment.recipient != payment.payer && payment.amount >= 0,"Invalid queued card payment");
+    } else require(phase != P::awaiting_card_choice,"Missing card choice context");
+
+    require((phase == P::awaiting_auction) == g.auction_.has_value(),"Property auction phase mismatch");
+    if (g.auction_) {
+        const auto& a = *g.auction_;
+        check_deed(a.space);
+        require(!g.property(a.space).owner && unique(a.remaining) && contains(a.remaining,a.next_bidder) &&
+                (!a.leader || contains(a.remaining,*a.leader)) && a.leader != a.next_bidder &&
+                (a.leader ? a.high_bid >= r.auction_opening : a.high_bid == 0),"Invalid property auction");
+        for (auto id : a.remaining) require(active(id),"Inactive auction participant");
+        if (!g.bankruptcy_) require(g.pending_landing_->space == a.space,"Auction does not match landing");
+        if (a.leader) (void)g.plan_acquisition(*a.leader,a.space,a.high_bid);
+    }
+    require((phase == P::awaiting_building_auction) == g.building_auction_.has_value(),"Building auction phase mismatch");
+    if (g.building_auction_) {
+        const auto& a = *g.building_auction_;
+        std::set<PlayerId> bidders;
+        for (const auto& d : a.remaining) {
+            check_deed(d.space);
+            require(active(d.player) && g.property(d.space).owner == d.player &&
+                    bidders.insert(d.player).second,"Invalid building auction participant");
+        }
+        require(bidders.contains(a.next_bidder) &&
+                (a.leader ? contains(a.remaining,*a.leader) && a.leader->player != a.next_bidder &&
+                            a.high_bid >= r.auction_opening : a.high_bid == 0),"Invalid building auction");
+        if (a.leader) (void)g.plan_build(a.leader->player,a.leader->space,a.high_bid);
+    }
+    if (g.bankruptcy_) {
+        const auto& b = *g.bankruptcy_;
+        require(phase == P::awaiting_auction || phase == P::awaiting_bankruptcy_mortgages ||
+                (phase == P::awaiting_debt && g.pending_debt_->cause == PaymentCause::mortgage_transfer),
+                "Unexpected bankruptcy context");
+        require(unique(b.auction_queue) && unique(b.inherited_mortgages) && unique(b.redeem_after_payment) &&
+                known_optional(b.mortgage_recipient),"Invalid bankruptcy queue");
+        for (auto id : b.auction_queue) {
+            check_deed(id);
+            require(!g.property(id).owner && (!g.auction_ || g.auction_->space != id),"Invalid queued bankruptcy deed");
+        }
+        if (b.mortgage_recipient) require(active(*b.mortgage_recipient) && !b.inherited_mortgages.empty(),"Invalid mortgage heir");
+        else require(b.inherited_mortgages.empty(),"Missing mortgage heir");
+        for (auto id : b.inherited_mortgages)
+            require(g.property(id).owner == b.mortgage_recipient && g.property(id).mortgage_principal.has_value(),"Invalid inherited mortgage");
+        for (auto id : b.redeem_after_payment) require(contains(b.inherited_mortgages,id),"Invalid mortgage redemption list");
+        if (phase == P::awaiting_bankruptcy_mortgages) require(b.mortgage_recipient && b.redeem_after_payment.empty(),"Invalid mortgage decision");
+        if (b.advanced_elimination) require(r.advanced_controls_enabled && phase == P::awaiting_auction,"Invalid advanced elimination context");
+    } else require(phase != P::awaiting_bankruptcy_mortgages,"Missing bankruptcy context");
+    if (g.last_bankruptcy_) {
+        const auto& b = *g.last_bankruptcy_;
+        obligation(b.debt);
+        require(b.liquidation.player == b.debt.payer && b.cash_to_creditor >= 0 && b.written_off >= 0 &&
+                checked_add(b.cash_to_creditor,b.written_off) == b.debt.amount &&
+                b.redistribution_refund_due >= b.redistribution_refund_paid && b.redistribution_refund_paid >= 0,
+                "Invalid bankruptcy history");
+        for (auto id : b.deeds) check_deed(id);
+        for (const auto& c : b.jail_cards) require(card_definition(c).action == CardAction::release_card,"Invalid historical jail card");
+        const auto changes = [&](const std::vector<DevelopmentChange>& list) {
+            for (const auto& change : list) {
+                check_deed(change.space);
+                for (const auto* units : {&change.before,&change.after}) {
+                    require(units->size() <= r.houses_before_hotel+1U,"Invalid historical development level");
+                    for (const auto& u : *units)
+                        require(u.cost >= 0 && u.serial > 0 && u.serial <= g.last_development_serial_,"Invalid historical development unit");
+                }
+            }
+        };
+        changes(b.liquidation.changes); changes(b.redistribution);
+        require(b.liquidation.charge >= 0 && b.liquidation.refund_due >= b.liquidation.refund_paid &&
+                b.liquidation.refund_paid >= 0,"Invalid historical liquidation");
+    }
+
+    for (std::size_t i=0;i<g.audit_history_.size();++i) {
+        const auto& a = g.audit_history_[i];
+        require(a.sequence == i+1 && a.completed_moves <= g.completed_moves_ &&
+                (i == 0 || a.completed_moves >= g.audit_history_[i-1].completed_moves) &&
+                known_optional(a.turn_player) && known_optional(a.affected_player) && !a.field.empty() &&
+                (r.advanced_controls_enabled || a.kind == AuditKind::automatic_intervention),"Invalid embedded audit history");
+    }
+    std::uint64_t last_event = 0;
+    for (const auto& event : g.diagnostic_events_) {
+        require(event.completed_moves >= last_event && event.completed_moves <= g.completed_moves_,"Invalid diagnostic history");
+        last_event = event.completed_moves;
+    }
+    const auto& s = g.stalemate_counters_;
+    require(s.first_moves < (s.first_initial_check_done ? 75U : 150U) && s.second_moves < 10000U &&
+            (r.first_stalemate_enabled || (s.first_moves == 0 && !s.first_initial_check_done)) &&
+            (r.second_stalemate_enabled || (s.second_moves == 0 && !s.second_due)),"Invalid intervention counters");
+    require((phase == P::awaiting_stalemate_confirmation) == g.pending_stalemate_.has_value(),"Intervention phase mismatch");
+    if (g.pending_stalemate_) {
+        const auto& n = *g.pending_stalemate_;
+        require(n.id != 0 && n.id == g.last_stalemate_id_ && n.warning_seconds == 10U &&
+                (n.manual ? r.advanced_controls_enabled && n.kind == StalemateKind::property_and_cash :
+                 n.kind == StalemateKind::property_and_cash ? r.first_stalemate_enabled : r.second_stalemate_enabled),
+                "Invalid pending intervention");
+    }
+    require(!s.second_due || (g.pending_stalemate_ && g.pending_stalemate_->kind == StalemateKind::property_and_cash),
+            "Invalid queued second intervention");
+    // Recompute any pending offer against the exact restored state. It must
+    // not be accepted with stale fees, ownership, cost basis or cash.
+    if (trade) require(g.preview_trade(trade->preview.terms) == trade->preview,"Saved trade preview no longer valid");
+}
+} // namespace property_game

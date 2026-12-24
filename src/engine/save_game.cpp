@@ -1,0 +1,361 @@
+#include "save_codec.hpp"
+
+#include <algorithm>
+#include <bit>
+#include <fstream>
+#include <limits>
+#include <type_traits>
+#include <utility>
+
+namespace property_game {
+namespace {
+
+constexpr std::array<std::uint8_t, 8> magic{{'P','T','G','S','A','V','E',0}};
+constexpr std::size_t header_size = 32;
+constexpr std::uint64_t collection_limit = 1000000;
+constexpr std::uint64_t string_limit = 1024U * 1024U;
+
+[[noreturn]] void invalid(const char* message) { throw SaveError(message); }
+
+std::uint64_t checksum(std::span<const std::uint8_t> bytes) {
+    // FNV-1a, explicit unsigned modulo-2^64 arithmetic.
+    std::uint64_t h = UINT64_C(14695981039346656037);
+    for (const auto byte : bytes) { h ^= byte; h *= UINT64_C(1099511628211); }
+    return h;
+}
+
+template<class T> struct IsOptional : std::false_type {};
+template<class T> struct IsOptional<std::optional<T>> : std::true_type {};
+template<class T> struct IsVector : std::false_type {};
+template<class T> struct IsVector<std::vector<T>> : std::true_type {};
+template<class T> struct IsArray : std::false_type {};
+template<class T, std::size_t N> struct IsArray<std::array<T,N>> : std::true_type {};
+template<class T> struct IsVariant : std::false_type {};
+template<class... T> struct IsVariant<std::variant<T...>> : std::true_type {};
+
+// Schema v1 field order is intentional. Never add/reorder fields within
+// this version; introduce a new version and explicit migration instead.
+template<class A> void visit(A& a, StreetRents& v) { a(v.house_cost, v.hotel_cost, v.by_level); }
+template<class A> void visit(A& a, RailroadRents& v) { a(v.by_count); }
+template<class A> void visit(A& a, UtilityRents& v) { a(v.dice_multiplier); }
+template<class A> void visit(A& a, DeedDefinition& v) { a(v.group, v.price, v.mortgage_value, v.rents); }
+template<class A> void visit(A& a, SpaceDefinition& v) { a(v.id, v.kind, v.name, v.deed); }
+template<class A> void visit(A& a, TaxDefaults& v) { a(v.income_flat, v.historical_income_percent, v.historical_luxury, v.modern_luxury); }
+template<class A> void visit(A& a, DiceRoll& v) { a(v.first, v.second); }
+template<class A> void visit(A& a, CardDefinition& v) { a(v.id, v.description, v.action, v.amount, v.hotel_amount, v.target, v.collect_salary); }
+template<class A> void visit(A& a, DeckSetup& v) { a(v.edition, v.shuffle, v.custom_cards); }
+template<class A> void visit(A& a, DeckState& v) { a(v.kind, v.edition, v.shuffle, v.definitions, v.order, v.random); }
+template<class A> void visit(A& a, JailReleaseCard& v) { a(v.deck, v.card_id); }
+template<class A> void visit(A& a, CardDrawResult& v) { a(v.deck, v.card, v.status, v.bank_paid, v.bank_shortfall); }
+template<class A> void visit(A& a, PropertyLedger& v) { a(v.rent_received, v.rent_written_off, v.acquisition_cash, v.disposition_cash, v.construction_cost, v.building_resale, v.forced_building_resale, v.building_basis_removed, v.forced_basis_removed, v.mortgage_advances, v.mortgage_principal_repaid, v.mortgage_interest_paid, v.mortgage_transfer_fees, v.mortgage_principal_written_off, v.noncash_acquired_face_value); }
+template<class A> void visit(A& a, OwnershipPeriod& v) { a(v.owner, v.acquired_at_move, v.ended_at_move, v.arrivals, v.ledger); }
+template<class A> void visit(A& a, SquareStatistics& v) { a(v.arrivals, v.player_arrivals, v.lifetime, v.ownership_periods); }
+template<class A> void visit(A& a, PlayerFinanceStatistics& v) { a(v.rent_paid, v.rent_received, v.taxes_paid, v.jail_fines_paid, v.card_payments, v.card_receipts, v.salary_received, v.bank_shortfall, v.completed_moves); }
+template<class A> void visit(A& a, RentOrigin& v) { a(v.space, v.period); }
+template<class A> void visit(A& a, AdvancedPlayerSettings& v) { a(v.never_sell, v.sell_willingness, v.luck_direction, v.luck_probability, v.luck_activations_remaining, v.luck_candidates, v.observant, v.cheat_probability, v.cheats_left, v.colour, v.stupid, v.unmortgage); }
+template<class A> void visit(A& a, AuditEntry& v) { a(v.sequence, v.completed_moves, v.kind, v.turn_player, v.affected_player, v.field, v.before, v.after); }
+template<class A> void visit(A& a, StalemateNotice& v) { a(v.id, v.kind, v.manual, v.warning_seconds); }
+template<class A> void visit(A& a, StalemateCounters& v) { a(v.first_moves, v.first_initial_check_done, v.second_moves, v.second_due); }
+template<class A> void visit(A& a, DiagnosticEvent& v) { a(v.completed_moves, v.message); }
+template<class A> void visit(A& a, OrderRoll& v) { a(v.player, v.dice); }
+template<class A> void visit(A& a, PendingLanding& v) { a(v.player, v.space, v.dice, v.extra_roll, v.card_rent_multiplier); }
+template<class A> void visit(A& a, PendingJailFine& v) { a(v.player, v.amount, v.movement_roll); }
+template<class A> void visit(A& a, CashObligation& v) { a(v.id, v.payer, v.recipient, v.amount, v.cause, v.rent_origin); }
+template<class A> void visit(A& a, CardPaymentInstruction& v) { a(v.payer, v.recipient, v.amount); }
+template<class A> void visit(A& a, PendingCard& v) { a(v.drawer, v.identity, v.extra_roll, v.remaining); }
+template<class A> void visit(A& a, AuctionState& v) { a(v.space, v.remaining, v.next_bidder, v.leader, v.high_bid); }
+template<class A> void visit(A& a, PlayerSetup& v) { a(v.name, v.controller, v.personality_id); }
+template<class A> void visit(A& a, SetupRules& v) { a(v.starting_cash, v.go_salary, v.jail_fine, v.jail_attempt_limit, v.dice_sides, v.house_limit, v.hotel_limit, v.bank_budget, v.auctions_enabled, v.auction_opening, v.auction_increment, v.first_circuit_required, v.jailed_can_auction, v.jailed_receive_rent, v.group_bonus_includes_mortgages, v.utility_roll_mode, v.income_tax_mode, v.income_flat, v.income_percent, v.modern_luxury_tax, v.luxury_tax, v.require_complete_group, v.require_even_building, v.houses_before_hotel, v.jailed_can_build_sell, v.jailed_can_mortgage_redeem, v.mortgage_interest_percent, v.mortgage_transfer_mode, v.jailed_can_trade, v.bankruptcy_auctions_enabled, v.continue_with_sole_survivor, v.advanced_controls_enabled, v.first_stalemate_enabled, v.second_stalemate_enabled, v.diagnostic_log_enabled, v.chance_deck, v.community_chest_deck); }
+template<class A> void visit(A& a, PlayerState& v) { a(v.id, v.setup, v.location, v.cash, v.active, v.jailed, v.failed_jail_rolls, v.completed_circuits, v.jail_cards, v.advanced, v.next_throw); }
+template<class A> void visit(A& a, DevelopmentUnit& v) { a(v.cost, v.serial); }
+template<class A> void visit(A& a, PropertyState& v) { a(v.owner, v.mortgage_principal, v.development_costs, v.mortgage_interest_due); }
+template<class A> void visit(A& a, DevelopmentChange& v) { a(v.space, v.before, v.after); }
+template<class A> void visit(A& a, DevelopmentPlan& v) { a(v.player, v.changes, v.charge, v.refund_due, v.refund_paid, v.houses_after, v.hotels_after); }
+template<class A> void visit(A& a, BuildingDemand& v) { a(v.player, v.space); }
+template<class A> void visit(A& a, BuildingAuction& v) { a(v.remaining, v.next_bidder, v.leader, v.high_bid); }
+template<class A> void visit(A& a, TradeBundle& v) { a(v.cash, v.deeds, v.jail_cards); }
+template<class A> void visit(A& a, MortgageDecision& v) { a(v.space, v.choice); }
+template<class A> void visit(A& a, TradeTerms& v) { a(v.proposer, v.recipient, v.offered, v.requested, v.mortgage_choices); }
+template<class A> void visit(A& a, TradeAccount& v) { a(v.player, v.cash_before, v.cash_after, v.mortgage_fees, v.development_refund); }
+template<class A> void visit(A& a, MortgageTransfer& v) { a(v.space, v.recipient, v.principal, v.locked_interest, v.payable_now, v.redeemed); }
+template<class A> void visit(A& a, TradePreview& v) { a(v.terms, v.accounts, v.development, v.mortgages, v.bank_after, v.houses_after, v.hotels_after); }
+template<class A> void visit(A& a, TradeOffer& v) { a(v.id, v.round, v.resume_phase, v.preview); }
+template<class A> void visit(A& a, DebtSettlement& v) { a(v.obligation, v.paid, v.written_off); }
+template<class A> void visit(A& a, BankruptcyPreview& v) { a(v.debt, v.liquidation, v.cash_to_creditor, v.written_off, v.deeds, v.jail_cards, v.redistribution, v.redistribution_refund_due, v.redistribution_refund_paid); }
+template<class A> void visit(A& a, BankruptcyContext& v) { a(v.auction_queue, v.mortgage_recipient, v.inherited_mortgages, v.redeem_after_payment, v.advanced_elimination); }
+template<class A> void visit(A& a, VictoryState& v) { a(v.kind, v.winner); }
+template<class A> void visit(A& a, BankState& v) { a(v.cash_reserve, v.parking_escrow, v.houses_available, v.hotels_available); }
+
+template<class E> constexpr auto enum_max() {
+    if constexpr (std::is_same_v<E, ControllerKind>) return ControllerKind::predefined_ai;
+    else if constexpr (std::is_same_v<E, TurnPhase>) return TurnPhase::finished;
+    else if constexpr (std::is_same_v<E, SpaceKind>) return SpaceKind::luxury_tax;
+    else if constexpr (std::is_same_v<E, DeckKind>) return DeckKind::community_chest;
+    else if constexpr (std::is_same_v<E, CardEdition>) return CardEdition::custom;
+    else if constexpr (std::is_same_v<E, ShuffleMode>) return ShuffleMode::reshuffle_after_draw;
+    else if constexpr (std::is_same_v<E, CardAction>) return CardAction::collect_percent_cash;
+    else if constexpr (std::is_same_v<E, CardDrawStatus>) return CardDrawStatus::chain_limit;
+    else if constexpr (std::is_same_v<E, MortgageTransferMode>) return MortgageTransferMode::defer;
+    else if constexpr (std::is_same_v<E, MortgageTransferChoice>) return MortgageTransferChoice::retain;
+    else if constexpr (std::is_same_v<E, IncomeTaxMode>) return IncomeTaxMode::lower;
+    else if constexpr (std::is_same_v<E, UtilityRollMode>) return UtilityRollMode::fresh;
+    else if constexpr (std::is_same_v<E, PaymentCause>) return PaymentCause::card;
+    else if constexpr (std::is_same_v<E, VictoryKind>) return VictoryKind::draw;
+    else if constexpr (std::is_same_v<E, LuckDirection>) return LuckDirection::unlucky;
+    else if constexpr (std::is_same_v<E, AuditKind>) return AuditKind::automatic_intervention;
+    else if constexpr (std::is_same_v<E, StalemateKind>) return StalemateKind::cash_and_buildings;
+    else {
+        static_assert(std::is_same_v<E, SpaceId> || std::is_same_v<E, PlayerId> || std::is_same_v<E, GroupId>);
+        return static_cast<E>(std::numeric_limits<std::underlying_type_t<E>>::max());
+    }
+}
+
+template<bool Reading> class Archive {
+public:
+    SaveBytes output;
+    std::span<const std::uint8_t> input;
+    std::size_t offset{};
+    explicit Archive(std::span<const std::uint8_t> bytes = {}) : input(bytes) {}
+    template<class... T> void operator()(T&... values) { (field(values), ...); }
+    [[nodiscard]] std::size_t remaining() const { return input.size() - offset; }
+
+private:
+    void byte(std::uint8_t& v) {
+        if constexpr (Reading) {
+            if (remaining() == 0) invalid("Truncated save payload");
+            v = input[offset++];
+        } else {
+            if (output.size() >= maximum_save_bytes - header_size) invalid("Save exceeds size limit");
+            output.push_back(v);
+        }
+    }
+    void number(std::uint64_t& v) {
+        if constexpr (Reading) v = 0;
+        for (unsigned i = 0; i < 8U; ++i) {
+            auto b = static_cast<std::uint8_t>(v >> (8U * i));
+            byte(b);
+            if constexpr (Reading) v |= static_cast<std::uint64_t>(b) << (8U * i);
+        }
+    }
+    template<std::size_t I = 0, class V> void select(V& v, std::uint64_t index) {
+        if constexpr (I == std::variant_size_v<V>) invalid("Invalid save variant");
+        else if (index == I) { v.template emplace<I>(); field(std::get<I>(v)); }
+        else select<I+1>(v,index);
+    }
+    template<class T> void field(T& v) {
+        if constexpr (std::is_same_v<T,bool>) {
+            std::uint8_t b = v ? 1U : 0U;
+            byte(b);
+            if constexpr (Reading) {
+                if (b > 1U) invalid("Invalid save boolean");
+                v = b != 0;
+            }
+        } else if constexpr (std::is_integral_v<T>) {
+            std::uint64_t n;
+            if constexpr (std::is_signed_v<T>) n = std::bit_cast<std::uint64_t>(static_cast<std::int64_t>(v));
+            else n = static_cast<std::uint64_t>(v);
+            number(n);
+            if constexpr (Reading) {
+                if constexpr (std::is_signed_v<T>) {
+                    const auto s = std::bit_cast<std::int64_t>(n);
+                    if (s < std::numeric_limits<T>::min() || s > std::numeric_limits<T>::max()) invalid("Save integer outside range");
+                    v = static_cast<T>(s);
+                } else {
+                    if (n > std::numeric_limits<T>::max()) invalid("Save integer outside range");
+                    v = static_cast<T>(n);
+                }
+            }
+        } else if constexpr (std::is_enum_v<T>) {
+            // All persisted enumerator codes are nonnegative.
+            auto raw = static_cast<std::uint64_t>(v);
+            number(raw);
+            if (raw > static_cast<std::uint64_t>(enum_max<T>())) invalid("Unknown save enum");
+            if constexpr (Reading) v = static_cast<T>(raw);
+        } else if constexpr (std::is_same_v<T,std::string>) {
+            auto n = static_cast<std::uint64_t>(v.size());
+            number(n);
+            if (n > string_limit) invalid("Save string exceeds limit");
+            if constexpr (Reading) {
+                if (n > remaining()) invalid("Truncated save string");
+                v.assign(reinterpret_cast<const char*>(input.data() + offset), static_cast<std::size_t>(n));
+                offset += static_cast<std::size_t>(n);
+            } else {
+                if (n > maximum_save_bytes - header_size - output.size()) invalid("Save exceeds size limit");
+                for (const char ch : v) output.push_back(static_cast<std::uint8_t>(static_cast<unsigned char>(ch)));
+            }
+        } else if constexpr (IsOptional<T>::value) {
+            bool present = v.has_value();
+            field(present);
+            if constexpr (Reading) {
+                if (present) v.emplace(); else v.reset();
+            }
+            if (present) field(*v);
+        } else if constexpr (IsVector<T>::value) {
+            auto n = static_cast<std::uint64_t>(v.size());
+            number(n);
+            if (n > collection_limit) invalid("Save collection exceeds limit");
+            if constexpr (Reading) {
+                if (n > remaining()) invalid("Truncated save collection");
+                v.clear();
+                // Read incrementally rather than allocating based on untrusted length.
+                for (std::uint64_t i = 0; i < n; ++i) {
+                    typename T::value_type item{};
+                    field(item);
+                    v.push_back(std::move(item));
+                }
+            } else for (auto& item : v) field(item);
+        } else if constexpr (IsArray<T>::value) {
+            for (auto& item : v) field(item);
+        } else if constexpr (IsVariant<T>::value) {
+            auto index = static_cast<std::uint64_t>(v.index());
+            number(index);
+            if constexpr (Reading) select(v,index);
+            else std::visit([this](auto& item){ field(item); },v);
+        } else if constexpr (std::is_same_v<T,DiceGenerator>) {
+            auto state = v.state();
+            number(state);
+            if constexpr (Reading) v = DiceGenerator(state);
+        } else visit(*this,v);
+    }
+};
+
+void header_number(SaveBytes& out, std::uint64_t n) {
+    for (unsigned i=0; i<8U; ++i) out.push_back(static_cast<std::uint8_t>(n >> (8U*i)));
+}
+std::uint64_t header_number(std::span<const std::uint8_t> bytes, std::size_t pos) {
+    std::uint64_t n=0;
+    for (unsigned i=0; i<8U; ++i) n |= static_cast<std::uint64_t>(bytes[pos+i]) << (8U*i);
+    return n;
+}
+} // namespace
+
+template<class A> void SaveCodec::fields(A& ar, GameState& g) {
+    // The board, rules, player snapshots and deck definitions precede this
+    // block so board/rules can be constructed and validated before hydration.
+    ar(g.properties_, g.bank_, g.square_stats_, g.player_stats_,
+       g.phase_, g.current_player_, g.completed_moves_, g.initial_seed_,
+       g.dice_, g.intervention_rng_, g.audit_history_, g.diagnostic_events_,
+       g.stalemate_counters_, g.pending_stalemate_, g.last_stalemate_id_,
+       g.pending_card_, g.last_card_draw_, g.card_chain_count_,
+       g.order_candidates_, g.order_rolls_, g.consecutive_doubles_,
+       g.pending_landing_, g.pending_jail_fine_, g.auction_, g.pending_debt_,
+       g.last_obligation_id_, g.last_debt_settlement_, g.bankruptcy_,
+       g.last_bankruptcy_, g.returned_jail_cards_, g.victory_,
+       g.last_development_serial_, g.building_auction_, g.pending_trade_, g.last_trade_id_);
+}
+SaveBytes SaveCodec::encode(const GameState& game) {
+    validate(game); // do not replace a usable save with an invalid snapshot
+    auto g = game; // codec never mutates the authoritative state
+    Archive<false> ar;
+    auto profile = g.board_.profile_id();
+    auto version = g.board_.version();
+    auto currency = g.board_.currency();
+    auto spaces = g.board_.spaces();
+    auto taxes = g.board_.taxes();
+    ar(profile,version,currency,spaces,taxes,g.rules_,g.players_,g.chance_,g.chest_);
+    fields(ar,g);
+    SaveBytes out(magic.begin(),magic.end());
+    header_number(out,save_format_version);
+    header_number(out,static_cast<std::uint64_t>(ar.output.size()));
+    header_number(out,checksum(ar.output));
+    out.insert(out.end(),ar.output.begin(),ar.output.end());
+    return out;
+}
+GameState SaveCodec::decode(std::span<const std::uint8_t> bytes) {
+    if (bytes.size() < header_size || bytes.size() > maximum_save_bytes ||
+        !std::equal(magic.begin(),magic.end(),bytes.begin())) invalid("Not a supported property game save");
+    if (header_number(bytes,8) != save_format_version) invalid("Unsupported save version");
+    const auto body = bytes.subspan(header_size);
+    if (header_number(bytes,16) != body.size()) invalid("Save length mismatch");
+    if (header_number(bytes,24) != checksum(body)) invalid("Save checksum mismatch");
+    Archive<true> ar(body);
+    std::string profile,currency;
+    std::uint32_t version{};
+    BoardDefinition::Spaces spaces{};
+    TaxDefaults taxes{};
+    SetupRules rules{};
+    std::vector<PlayerState> players;
+    DeckState chance{DeckKind::chance,CardEdition::original,ShuffleMode::cycle,{},{},DiceGenerator(0)};
+    DeckState chest{DeckKind::community_chest,CardEdition::original,ShuffleMode::cycle,{},{},DiceGenerator(0)};
+    ar(profile,version,currency,spaces,taxes,rules,players,chance,chest);
+    if (players.size() < GameState::min_players || players.size() > GameState::max_players ||
+        rules.starting_cash < 0 || (rules.bank_budget && *rules.bank_budget < 0))
+        invalid("Invalid saved setup");
+    BoardDefinition board(std::move(profile),version,std::move(currency),std::move(spaces),taxes);
+    // Validate the complete captured definitions as custom decks, without
+    // depending on a potentially changed built-in edition in a later build.
+    auto bootstrap = rules;
+    bootstrap.starting_cash = 0; // an advanced edit can reduce total supply
+    bootstrap.bank_budget.reset();
+    bootstrap.chance_deck = {CardEdition::custom,chance.shuffle,chance.definitions};
+    bootstrap.community_chest_deck = {CardEdition::custom,chest.shuffle,chest.definitions};
+    std::vector<PlayerSetup> setups;
+    for (const auto& p : players) setups.push_back(p.setup);
+    GameState g(std::move(board),std::move(bootstrap),std::move(setups),0);
+    g.rules_ = std::move(rules);
+    g.players_ = std::move(players);
+    g.chance_ = std::move(chance);
+    g.chest_ = std::move(chest);
+    fields(ar,g);
+    if (ar.remaining() != 0) invalid("Trailing data in save payload");
+    validate(g);
+    return g;
+}
+SaveBytes serialize_game(const GameState& game) {
+    try { return SaveCodec::encode(game); }
+    catch (const SaveError&) { throw; }
+    catch (const std::exception& e) { throw SaveError(std::string("Cannot serialize game: ") + e.what()); }
+}
+GameState deserialize_game(std::span<const std::uint8_t> bytes) {
+    try { return SaveCodec::decode(bytes); }
+    catch (const SaveError&) { throw; }
+    catch (const std::exception& e) { throw SaveError(std::string("Invalid saved game: ") + e.what()); }
+}
+
+std::filesystem::path save_slot_path(const std::filesystem::path& directory, unsigned slot) {
+    if (slot == 0 || slot > default_save_slots) throw SaveError("Save slot must be 1 through 10");
+    return directory / ("slot-" + std::to_string(slot) + ".ptgs");
+}
+void save_game(const GameState& game, const std::filesystem::path& file) {
+    const auto bytes = serialize_game(game);
+    if (file.filename().empty()) throw SaveError("Missing save filename");
+    auto parent = file.parent_path();
+    if (parent.empty()) parent = ".";
+    // Reserve an exclusive temporary directory on the destination volume.
+    // Concurrent saves never share a temporary file; no deletion of the target.
+    std::filesystem::path temp;
+    for (unsigned retry=0;retry<16U;++retry) {
+        const auto candidate = parent / (".ptgs-tmp-" + std::to_string(new_game_seed()));
+        std::error_code ec;
+        if (std::filesystem::create_directory(candidate,ec)) { temp = candidate; break; }
+        if (ec && ec != std::errc::file_exists) throw SaveError("Cannot create save staging directory: " + ec.message());
+    }
+    if (temp.empty()) throw SaveError("Cannot reserve save staging directory");
+    struct Cleanup {
+        std::filesystem::path path;
+        ~Cleanup() { std::error_code ec; std::filesystem::remove_all(path,ec); }
+    } cleanup{temp};
+    const auto staging = temp / "payload";
+    std::ofstream out(staging,std::ios::binary | std::ios::trunc);
+    if (!out) throw SaveError("Cannot open temporary save");
+    out.write(reinterpret_cast<const char*>(bytes.data()),static_cast<std::streamsize>(bytes.size()));
+    out.flush();
+    out.close();
+    if (!out) throw SaveError("Cannot finish temporary save");
+    std::error_code ec;
+    std::filesystem::rename(staging,file,ec); // POSIX-equivalent atomic replacement
+    if (ec) throw SaveError("Cannot replace save: " + ec.message());
+}
+GameState load_game(const std::filesystem::path& file) {
+    std::ifstream in(file,std::ios::binary | std::ios::ate);
+    if (!in) throw SaveError("Cannot open save file");
+    const auto pos = in.tellg();
+    if (pos < std::streampos{0} || pos > static_cast<std::streamoff>(maximum_save_bytes)) throw SaveError("Invalid save file size");
+    SaveBytes bytes(static_cast<std::size_t>(pos));
+    in.seekg(0);
+    in.read(reinterpret_cast<char*>(bytes.data()),static_cast<std::streamsize>(bytes.size()));
+    if (!in || in.peek() != std::char_traits<char>::eof()) throw SaveError("Could not read complete save");
+    return deserialize_game(bytes);
+}
+
+} // namespace property_game

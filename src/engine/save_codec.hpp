@@ -1,0 +1,12 @@
+#pragma once
+#include "property_game/save_game.hpp"
+
+namespace property_game {
+struct SaveCodec {
+    static SaveBytes encode(const GameState&);
+    static GameState decode(std::span<const std::uint8_t>);
+    static void validate(const GameState&);
+private:
+    template<class Archive> static void fields(Archive&, GameState&);
+};
+}

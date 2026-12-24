@@ -38,6 +38,8 @@ add_library(property_game_engine STATIC
     src/engine/card_actions.cpp
     src/engine/statistics.cpp
     src/engine/advanced_controls.cpp
+    src/engine/save_game.cpp
+    src/engine/save_validation.cpp
 )
 add_library(property_game::engine ALIAS property_game_engine)
 target_compile_features(property_game_engine PUBLIC cxx_std_20)
@@ -78,6 +80,7 @@ if(BUILD_TESTING)
         tests/card_tests.cpp
         tests/statistics_tests.cpp
         tests/advanced_controls_tests.cpp
+        tests/save_game_tests.cpp
     )
     target_link_libraries(property_game_tests PRIVATE property_game::engine Catch2::Catch2WithMain)
     property_game_warnings(property_game_tests)

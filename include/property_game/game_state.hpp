@@ -425,6 +425,7 @@ public:
     [[nodiscard]] DiagnosticWriteResult append_diagnostics(const std::filesystem::path& file, std::size_t cursor) const;
 
 private:
+    friend struct SaveCodec;
     BoardDefinition board_;
     SetupRules rules_;
     std::vector<PlayerState> players_;
