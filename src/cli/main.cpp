@@ -80,7 +80,7 @@ int main(int argc, char* argv[]) {
     try {
         if (argc == 1) {
             std::cout << "property-game " << property_game::engine_version()
-                      << "\nGameplay is not implemented yet.\n";
+                      << "\nHeadless engine available; interactive gameplay interface not implemented yet.\n";
             return 0;
         }
         const std::string_view argument{argv[1]};

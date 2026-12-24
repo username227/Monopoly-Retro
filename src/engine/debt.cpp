@@ -309,6 +309,12 @@ BankruptcyPreview GameState::stage_bankruptcy(PlayerId id) {
     debtor.active = false;
     debtor.jailed = false;
     debtor.failed_jail_rolls = 0;
+    if (debtor.next_throw) {
+        audit(AuditKind::advanced_edit, id, "next_throw",
+              std::to_string(debtor.next_throw->first) + "+" + std::to_string(debtor.next_throw->second),
+              "canceled by bankruptcy");
+        debtor.next_throw.reset();
+    }
     if (!bankruptcy_) {
         bankruptcy_.emplace();
     }

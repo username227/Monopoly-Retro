@@ -81,6 +81,7 @@ if(BUILD_TESTING)
         tests/statistics_tests.cpp
         tests/advanced_controls_tests.cpp
         tests/save_game_tests.cpp
+        tests/integration_tests.cpp
     )
     target_link_libraries(property_game_tests PRIVATE property_game::engine Catch2::Catch2WithMain)
     property_game_warnings(property_game_tests)
@@ -92,7 +93,7 @@ if(BUILD_TESTING)
     add_test(NAME cli.help COMMAND property-game --help)
     set_tests_properties(cli.help PROPERTIES PASS_REGULAR_EXPRESSION "Usage: property-game")
     add_test(NAME cli.startup COMMAND property-game)
-    set_tests_properties(cli.startup PROPERTIES PASS_REGULAR_EXPRESSION "Gameplay is not implemented yet")
+    set_tests_properties(cli.startup PROPERTIES PASS_REGULAR_EXPRESSION "Headless engine available")
     add_test(NAME cli.board COMMAND property-game --board)
     set_tests_properties(cli.board PROPERTIES PASS_REGULAR_EXPRESSION "39: Boardwalk")
     add_test(NAME cli.setup COMMAND property-game --new-game Alice Bob)
