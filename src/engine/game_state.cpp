@@ -47,6 +47,7 @@ void validate_controller(const PlayerSetup& player) {
 GameState::GameState(BoardDefinition board, SetupRules rules, std::vector<PlayerSetup> players,
                      std::uint64_t seed)
     : board_(std::move(board)), rules_(std::move(rules)), initial_seed_(seed), dice_(seed),
+      intervention_rng_(seed ^ UINT64_C(0x87a142648b947ee3)),
       chance_(make_deck(board_, DeckKind::chance, rules_.chance_deck, seed ^ UINT64_C(0xb83e7c4d1aa92035))),
       chest_(make_deck(board_, DeckKind::community_chest, rules_.community_chest_deck, seed ^ UINT64_C(0x7c035f18a4e2d96b))) {
     if (players.size() < min_players || players.size() > max_players) {

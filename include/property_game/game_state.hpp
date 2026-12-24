@@ -4,6 +4,7 @@
 #include "property_game/dice.hpp"
 #include "property_game/cards.hpp"
 #include "property_game/statistics.hpp"
+#include "property_game/advanced_controls.hpp"
 
 #include <array>
 #include <cstdint>
@@ -16,7 +17,7 @@ namespace property_game {
 
 enum class ControllerKind { human, random_ai, predefined_ai };
 enum class TurnPhase {
-    awaiting_start_order, awaiting_roll, awaiting_landing, awaiting_jail_fine, awaiting_auction, awaiting_building_auction, awaiting_trade, awaiting_bankruptcy_mortgages, awaiting_debt, awaiting_card_choice, finished
+    awaiting_start_order, awaiting_roll, awaiting_landing, awaiting_jail_fine, awaiting_auction, awaiting_building_auction, awaiting_trade, awaiting_bankruptcy_mortgages, awaiting_debt, awaiting_card_choice, awaiting_stalemate_confirmation, finished
 };
 
 struct OrderRoll {
@@ -122,6 +123,10 @@ struct SetupRules {
     bool jailed_can_trade{true};
     bool bankruptcy_auctions_enabled{true};
     bool continue_with_sole_survivor{false};
+    bool advanced_controls_enabled{false}; // setup-only; no runtime setter
+    bool first_stalemate_enabled{false};
+    bool second_stalemate_enabled{false};
+    bool diagnostic_log_enabled{false};
     DeckSetup chance_deck;
     DeckSetup community_chest_deck;
 };
@@ -136,6 +141,8 @@ struct PlayerState {
     std::uint32_t failed_jail_rolls{};
     std::uint64_t completed_circuits{};
     std::vector<JailReleaseCard> jail_cards{};
+    AdvancedPlayerSettings advanced{};
+    std::optional<DiceRoll> next_throw{};
 };
 
 struct DevelopmentUnit {
@@ -277,6 +284,7 @@ struct BankruptcyContext {
     std::optional<PlayerId> mortgage_recipient;
     std::vector<SpaceId> inherited_mortgages;
     std::vector<SpaceId> redeem_after_payment;
+    bool advanced_elimination{};
 };
 
 enum class VictoryKind { none, winner, draw };
@@ -396,6 +404,26 @@ public:
     void reject_trade(PlayerId id, std::uint64_t offer_id);
     void withdraw_trade(PlayerId id, std::uint64_t offer_id);
 
+    // Setup-locked permission; every successful edit is atomic and audited.
+    [[nodiscard]] bool advanced_controls_enabled() const noexcept { return rules_.advanced_controls_enabled; }
+    [[nodiscard]] const std::vector<AuditEntry>& audit_history() const noexcept { return audit_history_; }
+    [[nodiscard]] const StalemateCounters& stalemate_counters() const noexcept { return stalemate_counters_; }
+    [[nodiscard]] const std::optional<StalemateNotice>& pending_stalemate() const noexcept { return pending_stalemate_; }
+    [[nodiscard]] std::uint64_t intervention_rng_state() const noexcept { return intervention_rng_.state(); }
+    void advanced_set_cash(PlayerId id, Money cash);
+    void advanced_relocate(PlayerId id, SpaceId space);
+    void advanced_set_controller(PlayerId id, ControllerKind kind, std::optional<std::string> personality = {});
+    void advanced_set_next_throw(PlayerId id, std::optional<DiceRoll> roll);
+    void advanced_set_player_settings(PlayerId id, const AdvancedPlayerSettings& settings);
+    void advanced_eliminate(PlayerId id, bool confirmed);
+    void advanced_set_keep_going(bool enabled);
+    void advanced_set_diagnostic_log(bool enabled);
+    void advanced_set_stalemate(StalemateKind kind, bool enabled);
+    void advanced_request_first_stalemate();
+    void decide_stalemate(std::uint64_t notice_id, bool accept);
+    [[nodiscard]] const std::vector<DiagnosticEvent>& diagnostic_events() const noexcept { return diagnostic_events_; }
+    [[nodiscard]] DiagnosticWriteResult append_diagnostics(const std::filesystem::path& file, std::size_t cursor) const;
+
 private:
     BoardDefinition board_;
     SetupRules rules_;
@@ -420,6 +448,27 @@ private:
     std::uint64_t completed_moves_{};
     std::uint64_t initial_seed_{};
     DiceGenerator dice_;
+    DiceGenerator intervention_rng_;
+    std::vector<AuditEntry> audit_history_;
+    std::vector<DiagnosticEvent> diagnostic_events_;
+    StalemateCounters stalemate_counters_;
+    std::optional<StalemateNotice> pending_stalemate_;
+    std::uint64_t last_stalemate_id_{};
+    void require_advanced_boundary(bool allow_finished = false) const;
+    void audit(AuditKind kind, std::optional<PlayerId> id, std::string field,
+               std::string before, std::string after);
+    void diagnose(std::string message);
+    void advance_after_move(bool extra_roll);
+    void finish_advanced_elimination();
+    void check_stalemates();
+    void check_second_stalemate();
+    void request_stalemate(StalemateKind kind, bool manual);
+    [[nodiscard]] bool qualifying_group_exists() const;
+    void apply_first_stalemate();
+    void apply_second_stalemate();
+    void return_deed_to_bank(SpaceId space);
+    void strip_development(PlayerId id, const std::vector<SpaceId>& spaces, bool refund);
+
     DeckState chance_;
     DeckState chest_;
     std::optional<PendingCard> pending_card_;

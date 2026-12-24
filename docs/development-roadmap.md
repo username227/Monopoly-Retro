@@ -35,3 +35,9 @@ C++20, CMake, SDL3, scalable 2D graphics, JSON plus legacy importers, Catch2, Gi
 
 ## Reset
 Preserve existing reverse-engineering history and implementation on `dead-because-ChatGPT-refused-to-help-me` (Git forbids spaces in ref names). Start the new implementation with this roadmap and a clean structure. Legacy Python patcher is not a prerequisite. No wrapper or reduced-functionality clone.
+
+## Checkpoint 2.10 implementation refinement
+
+The term **Advanced Game Controls** replaces the earlier developer-menu terminology. Access is a setup-only opt-in, disabled by default, immutable during play, with no password. Every accepted control change and intervention decision creates a mandatory embedded, ordered audit record; the game interface cannot disable, delete or rewrite that history. The access setting, audit history, queued dice, pending intervention and its counters/RNG are required fields in native saves (checkpoint 2.11). The interface must visibly disclose the selected mode and subsequent edits (Phase 5). This is protection against undisclosed in-game changes, not a guarantee against external executable or save tampering.
+
+Both independent anti-stalemate routines are implemented in checkpoint 2.10 rather than waiting for Phase 3, using the consolidated Phase 1 specification schedules and safe-boundary confirmation semantics. Further rule editing and presets remain Phase 3; actual luck, AI and cheating policy behavior remains Phase 4. The earlier research and functional specification remain historical records; this refinement governs the access policy.

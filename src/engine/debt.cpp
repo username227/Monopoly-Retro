@@ -98,6 +98,10 @@ void GameState::record_settlement(const CashObligation& debt, Money paid) {
         throw std::logic_error("Invalid obligation settlement");
     }
     last_debt_settlement_ = DebtSettlement{debt, paid, debt.amount - paid};
+    diagnose("Settlement obligation=" + std::to_string(debt.id) +
+             " payer=" + std::to_string(static_cast<unsigned>(debt.payer)) +
+             " cause=" + std::to_string(static_cast<unsigned>(debt.cause)) +
+             " paid=" + std::to_string(paid) + " due=" + std::to_string(debt.amount));
     auto& payer = mutable_player_statistics(debt.payer);
     switch (debt.cause) {
     case PaymentCause::rent: {
@@ -483,8 +487,10 @@ void GameState::continue_bankruptcy() {
             return;
         }
     }
+    const bool advanced_elimination = context.advanced_elimination;
     bankruptcy_.reset();
-    if (pending_card_) continue_card_payments();
+    if (advanced_elimination) finish_advanced_elimination();
+    else if (pending_card_) continue_card_payments();
     else finish_move(false);
 }
 

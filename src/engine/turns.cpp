@@ -53,6 +53,8 @@ OrderRoll GameState::roll_for_order(PlayerId id, std::optional<DiceRoll> forced)
     }
     auto next = *this;
     const OrderRoll result{id, next.take_roll(forced)};
+    next.diagnose("Order roll player=" + std::to_string(static_cast<unsigned>(id)) +
+                  " dice=" + std::to_string(result.dice.first) + "+" + std::to_string(result.dice.second));
     next.order_rolls_.push_back(result);
     if (next.order_rolls_.size() == next.order_candidates_.size()) {
         std::uint32_t highest = 0;
@@ -96,6 +98,13 @@ void GameState::finish_move(bool extra_roll) {
     card_chain_count_ = 0;
     pending_landing_.reset();
     pending_jail_fine_.reset();
+    diagnose("Move completed player=" +
+             std::to_string(current_player_ ? static_cast<unsigned>(*current_player_) : 0U));
+    advance_after_move(extra_roll);
+    check_stalemates();
+}
+
+void GameState::advance_after_move(bool extra_roll) {
     const auto active = std::count_if(players_.begin(), players_.end(), [](const auto& p) { return p.active; });
     if (active == 0) {
         victory_ = {VictoryKind::draw, std::nullopt};
@@ -187,6 +196,9 @@ MovementResult GameState::move_forward(PlayerState& p, DiceRoll roll, bool extra
             }
         }
     }
+    diagnose("Arrival player=" + std::to_string(static_cast<unsigned>(p.id)) +
+             " space=" + std::to_string(static_cast<unsigned>(destination.id)) +
+             " salary=" + std::to_string(salary_paid));
     record_arrival(p.id, destination.id);
     auto& stats = mutable_player_statistics(p.id);
     stats.salary_received = checked_add(stats.salary_received, salary_paid);
@@ -205,7 +217,15 @@ MovementResult GameState::roll_movement(PlayerId id, std::optional<DiceRoll> for
     require_current(id, TurnPhase::awaiting_roll);
     auto next = *this;
     auto& p = next.mutable_player(id);
-    const auto roll = next.take_roll(forced);
+    if (forced && p.next_throw) throw std::logic_error("Explicit test roll conflicts with queued throw");
+    const auto roll = next.take_roll(p.next_throw ? p.next_throw : forced);
+    if (p.next_throw) {
+        next.audit(AuditKind::advanced_edit, id, "next_throw",
+                   std::to_string(roll.first) + "+" + std::to_string(roll.second), "consumed");
+        p.next_throw.reset();
+    }
+    next.diagnose("Movement roll player=" + std::to_string(static_cast<unsigned>(id)) +
+                  " dice=" + std::to_string(roll.first) + "+" + std::to_string(roll.second));
     MovementResult result{id, roll, p.location, p.location, MoveOutcome::stayed_in_jail, 0, 0};
     if (p.jailed) {
         if (roll.doubles()) {
