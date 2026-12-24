@@ -3,6 +3,7 @@
 #include "property_game/save_game.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <array>
 #include <limits>
 #include <set>
 #include <stdexcept>
@@ -200,4 +201,68 @@ TEST_CASE("Live rule validation does not mistake a reduced post-setup budget for
     const auto restored=deserialize_game(bytes);
     CHECK(serialize_game(restored)==bytes);
     CHECK(restored.audit_history()==g.audit_history());
+}
+
+TEST_CASE("Combined jail permission control is derived from all independent switches","[rules][jail]") {
+    const std::array members{&SetupRules::jailed_can_auction, &SetupRules::jailed_receive_rent,
+        &SetupRules::jailed_can_build_sell, &SetupRules::jailed_can_mortgage_redeem, &SetupRules::jailed_can_trade};
+    for (unsigned mask=0; mask<32U; ++mask) {
+        CAPTURE(mask);
+        SetupRules r;
+        r.jail_fine=123;
+        r.jail_attempt_limit=1;
+        r.first_circuit_required=true;
+        for (std::size_t i=0; i<members.size(); ++i) r.*members[i]=(mask & (1U<<i))!=0;
+        const auto expected=mask==0 ? JailPermissionsState::all_denied :
+            mask==31U ? JailPermissionsState::all_allowed : JailPermissionsState::mixed;
+        CHECK(jail_permissions_state(r)==expected);
+        GameState g(make_us_board(),r,players(),321);
+        const auto restored=deserialize_game(serialize_game(g));
+        CHECK(changed_rules(r,restored.rules()).empty());
+        CHECK(jail_permissions_state(restored.rules())==expected);
+        auto all=r;
+        set_all_jail_permissions(all,true);
+        CHECK(jail_permissions_state(all)==JailPermissionsState::all_allowed);
+        for (const auto member : members) CHECK(all.*member);
+        set_all_jail_permissions(all,false);
+        CHECK(jail_permissions_state(all)==JailPermissionsState::all_denied);
+        for (const auto member : members) CHECK_FALSE(all.*member);
+        CHECK(all.jail_fine==123);
+        CHECK(all.jail_attempt_limit==1U);
+        CHECK(all.first_circuit_required);
+    }
+    SetupRules r;
+    auto denied=r;
+    set_all_jail_permissions(denied,false);
+    CHECK((changed_rules(r,denied)==std::vector<RuleId>{RuleId::jailed_can_auction,
+        RuleId::jailed_receive_rent, RuleId::jailed_can_build_sell,
+        RuleId::jailed_can_mortgage_redeem, RuleId::jailed_can_trade}));
+}
+
+TEST_CASE("Regional tax defaults and explicit zero overrides use the same engine configuration","[rules][tax]") {
+    const TaxDefaults defaults{135,7,45,85};
+    SetupRules r;
+    r.dice_sides=20;
+    r.income_tax_mode=IncomeTaxMode::lower;
+    CHECK((effective_tax_rules(r,defaults)==EffectiveTaxRules{135,7,45}));
+    r.modern_luxury_tax=true;
+    CHECK((effective_tax_rules(r,defaults)==EffectiveTaxRules{135,7,85}));
+    r.luxury_tax=0;
+    r.income_flat=0;
+    r.income_percent=0;
+    CHECK((effective_tax_rules(r,defaults)==EffectiveTaxRules{0,0,0}));
+    r.income_flat.reset(); r.income_percent.reset(); r.luxury_tax.reset();
+    r.free_parking_tax_jackpot=true;
+    r.bank_budget=3000;
+    auto board=BoardDefinition("custom-test",1,"credits",make_us_board().spaces(),defaults);
+    GameState g(board,r,players(),321);
+    g.roll_for_order(a,DiceRoll{5,6});
+    g.roll_for_order(b,DiceRoll{1,2});
+    g.roll_movement(a,DiceRoll{1,3});
+    CHECK(g.resolve_tax_landing(a).amount==105);
+    g.roll_movement(b,DiceRoll{19,19});
+    CHECK(g.resolve_tax_landing(b).amount==85);
+    CHECK(g.bank().parking_escrow==190);
+    CHECK(g.bank().cash_reserve==0);
+    CHECK(serialize_game(deserialize_game(serialize_game(g)))==serialize_game(g));
 }

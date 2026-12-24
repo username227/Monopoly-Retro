@@ -74,6 +74,7 @@ if(BUILD_TESTING)
         tests/board_tests.cpp
         tests/game_state_tests.cpp
         tests/rules_tests.cpp
+        tests/economic_rules_tests.cpp
         tests/rewards_tests.cpp
         tests/turn_tests.cpp
         tests/transaction_tests.cpp

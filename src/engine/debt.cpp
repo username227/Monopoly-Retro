@@ -497,9 +497,9 @@ void GameState::continue_bankruptcy() {
             return;
         }
     }
-    const bool advanced_elimination = context.advanced_elimination;
+    const bool boundary_elimination = context.advanced_elimination || context.voluntary_resignation;
     bankruptcy_.reset();
-    if (advanced_elimination) finish_advanced_elimination();
+    if (boundary_elimination) finish_boundary_elimination();
     else if (pending_card_) continue_card_payments();
     else finish_move(false);
 }

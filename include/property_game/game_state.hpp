@@ -248,6 +248,7 @@ struct BankruptcyContext {
     std::vector<SpaceId> inherited_mortgages;
     std::vector<SpaceId> redeem_after_payment;
     bool advanced_elimination{};
+    bool voluntary_resignation{};
 };
 
 enum class VictoryKind { none, winner, draw };
@@ -379,6 +380,8 @@ public:
     void advanced_set_next_throw(PlayerId id, std::optional<DiceRoll> roll);
     void advanced_set_player_settings(PlayerId id, const AdvancedPlayerSettings& settings);
     void advanced_eliminate(PlayerId id, bool confirmed);
+    // A current player may resign at a safe pre-roll boundary in any game.
+    void resign(PlayerId id, bool confirmed);
     void advanced_set_keep_going(bool enabled);
     void advanced_set_diagnostic_log(bool enabled);
     void advanced_set_stalemate(StalemateKind kind, bool enabled);
@@ -423,7 +426,8 @@ private:
                std::string before, std::string after);
     void diagnose(std::string message);
     void advance_after_move(bool extra_roll);
-    void finish_advanced_elimination();
+    void eliminate_at_boundary(PlayerId id, bool advanced);
+    void finish_boundary_elimination();
     void check_stalemates();
     void check_second_stalemate();
     void request_stalemate(StalemateKind kind, bool manual);

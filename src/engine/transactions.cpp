@@ -322,19 +322,18 @@ CashObligation GameState::charge_landing(PlayerId id, std::optional<PlayerId> re
 CashObligation GameState::resolve_tax_landing(PlayerId id, std::optional<TaxChoice> choice) {
     require_current(id, TurnPhase::awaiting_landing);
     const auto kind = board_.by_id(pending_landing_.value().space).kind;
-    const auto& defaults = board_.taxes();
+    const auto taxes = effective_tax_rules(rules_, board_.taxes());
     Money amount = 0;
     PaymentCause cause;
     if (kind == SpaceKind::luxury_tax) {
         if (choice) {
             throw std::logic_error("Luxury tax has no choice");
         }
-        amount = rules_.luxury_tax.value_or(rules_.modern_luxury_tax ?
-                                              defaults.modern_luxury : defaults.historical_luxury);
+        amount = taxes.luxury_tax;
         cause = PaymentCause::luxury_tax;
     } else if (kind == SpaceKind::income_tax) {
-        const auto flat = rules_.income_flat.value_or(defaults.income_flat);
-        const auto percent = rules_.income_percent.value_or(defaults.historical_income_percent);
+        const auto flat = taxes.income_flat;
+        const auto percent = taxes.income_percent;
         auto mode = rules_.income_tax_mode;
         if (mode == IncomeTaxMode::choice) {
             if (!choice || (*choice != TaxChoice::flat && *choice != TaxChoice::percentage)) {

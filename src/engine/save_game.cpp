@@ -252,6 +252,9 @@ template<class A> void SaveCodec::fields_v2(A& ar, GameState& g) {
     if (g.last_card_draw_)
         ar(g.last_card_draw_->go_bonus.paid, g.last_card_draw_->go_bonus.shortfall);
 }
+template<class A> void SaveCodec::fields_v3(A& ar, GameState& g) {
+    if (g.bankruptcy_) ar(g.bankruptcy_->voluntary_resignation);
+}
 SaveBytes SaveCodec::encode(const GameState& game) {
     validate(game); // do not replace a usable save with an invalid snapshot
     auto g = game; // codec never mutates the authoritative state
@@ -264,6 +267,7 @@ SaveBytes SaveCodec::encode(const GameState& game) {
     ar(profile,version,currency,spaces,taxes,g.rules_,g.players_,g.chance_,g.chest_);
     fields(ar,g);
     fields_v2(ar,g);
+    fields_v3(ar,g);
     SaveBytes out(magic.begin(),magic.end());
     header_number(out,save_format_version);
     header_number(out,static_cast<std::uint64_t>(ar.output.size()));
@@ -275,7 +279,7 @@ GameState SaveCodec::decode(std::span<const std::uint8_t> bytes) {
     if (bytes.size() < header_size || bytes.size() > maximum_save_bytes ||
         !std::equal(magic.begin(),magic.end(),bytes.begin())) invalid("Not a supported property game save");
     const auto format = header_number(bytes,8);
-    if (format != 1 && format != save_format_version) invalid("Unsupported save version");
+    if (format < 1 || format > save_format_version) invalid("Unsupported save version");
     const auto body = bytes.subspan(header_size);
     if (header_number(bytes,16) != body.size()) invalid("Save length mismatch");
     if (header_number(bytes,24) != checksum(body)) invalid("Save checksum mismatch");
@@ -309,6 +313,7 @@ GameState SaveCodec::decode(std::span<const std::uint8_t> bytes) {
     g.chest_ = std::move(chest);
     fields(ar,g);
     if (format >= 2) fields_v2(ar,g);
+    if (format >= 3) fields_v3(ar,g);
     if (ar.remaining() != 0) invalid("Trailing data in save payload");
     validate(g);
     return g;

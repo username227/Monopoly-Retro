@@ -86,6 +86,28 @@ static_assert([] {
 
 } // namespace
 
+JailPermissionsState jail_permissions_state(const SetupRules& r) noexcept {
+    const auto count = static_cast<unsigned>(r.jailed_can_auction) +
+        static_cast<unsigned>(r.jailed_receive_rent) + static_cast<unsigned>(r.jailed_can_build_sell) +
+        static_cast<unsigned>(r.jailed_can_mortgage_redeem) + static_cast<unsigned>(r.jailed_can_trade);
+    return count == 5U ? JailPermissionsState::all_allowed :
+        count == 0U ? JailPermissionsState::all_denied : JailPermissionsState::mixed;
+}
+
+void set_all_jail_permissions(SetupRules& r, bool allowed) noexcept {
+    r.jailed_can_auction = allowed;
+    r.jailed_receive_rent = allowed;
+    r.jailed_can_build_sell = allowed;
+    r.jailed_can_mortgage_redeem = allowed;
+    r.jailed_can_trade = allowed;
+}
+
+EffectiveTaxRules effective_tax_rules(const SetupRules& r, const TaxDefaults& defaults) noexcept {
+    return {r.income_flat.value_or(defaults.income_flat),
+            r.income_percent.value_or(defaults.historical_income_percent),
+            r.luxury_tax.value_or(r.modern_luxury_tax ? defaults.modern_luxury : defaults.historical_luxury)};
+}
+
 void validate_rule_values(const SetupRules& r) {
     require(r.starting_cash >= 0, "Starting cash must be nonnegative");
     require(r.go_salary >= 0, "GO salary must be nonnegative");

@@ -59,6 +59,22 @@ struct SetupRules {
     std::optional<Money> snake_eyes_reward;
 };
 
+// A convenience control over the existing independent jail permissions.
+// Mixed is a display state, not an additional stored setting.
+enum class JailPermissionsState { all_allowed, all_denied, mixed };
+[[nodiscard]] JailPermissionsState jail_permissions_state(const SetupRules& rules) noexcept;
+void set_all_jail_permissions(SetupRules& rules, bool allowed) noexcept;
+
+struct EffectiveTaxRules {
+    Money income_flat{};
+    std::uint32_t income_percent{};
+    Money luxury_tax{};
+    bool operator==(const EffectiveTaxRules&) const = default;
+};
+// Resolves setup values against the selected board independently of player wealth.
+[[nodiscard]] EffectiveTaxRules effective_tax_rules(const SetupRules& rules,
+                                                     const TaxDefaults& defaults) noexcept;
+
 inline constexpr std::size_t minimum_game_players = 2;
 inline constexpr std::size_t maximum_game_players = 6;
 

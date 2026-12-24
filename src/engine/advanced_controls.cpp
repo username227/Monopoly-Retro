@@ -227,23 +227,39 @@ void GameState::strip_development(PlayerId id, const std::vector<SpaceId>& space
 void GameState::advanced_eliminate(PlayerId id, bool confirmed) {
     require_advanced_boundary();
     if (!confirmed || !player(id).active) throw std::logic_error("Elimination requires confirmation and active player");
+    eliminate_at_boundary(id, true);
+}
+
+void GameState::resign(PlayerId id, bool confirmed) {
+    require_current(id, TurnPhase::awaiting_roll);
+    if (!confirmed) throw std::logic_error("Resignation requires confirmation");
+    eliminate_at_boundary(id, false);
+}
+
+void GameState::eliminate_at_boundary(PlayerId id, bool advanced) {
     auto next = *this;
     auto& p = next.mutable_player(id);
-    next.audit(AuditKind::advanced_edit, id, "active", "true", "false");
+    const auto log_edit = [&](std::string field, std::string before, std::string after) {
+        if (advanced)
+            next.audit(AuditKind::advanced_edit,id,std::move(field),std::move(before),std::move(after));
+    };
+    log_edit("active", "true", "false");
+    if (!advanced) next.diagnose("Player resigned: " + value(id));
     const auto liquidation = next.plan_full_liquidation(id);
     for (const auto& change : liquidation.changes)
-        next.audit(AuditKind::advanced_edit, id, "development:" + value(change.space),
+        log_edit("development:" + value(change.space),
                    value(change.before.size()), "0");
     next.apply_development(liquidation, true);
     next.transfer_cash(id, {}, p.cash);
-    next.audit(AuditKind::advanced_edit, id, "cash", value(player(id).cash), "0");
+    log_edit("cash", value(player(id).cash), "0");
     next.bankruptcy_.emplace();
-    next.bankruptcy_->advanced_elimination = true;
+    next.bankruptcy_->advanced_elimination = advanced;
+    next.bankruptcy_->voluntary_resignation = !advanced;
     for (const auto& space : next.board_.spaces()) {
         if (!space.deed || next.property(space.id).owner != id) continue;
-        next.audit(AuditKind::advanced_edit, id, "deed:" + value(space.id), "owned", "returned to bank");
+        log_edit("deed:" + value(space.id), "owned", "returned to bank");
         if (next.property(space.id).mortgage_principal)
-            next.audit(AuditKind::advanced_edit, id, "mortgage:" + value(space.id),
+            log_edit("mortgage:" + value(space.id),
                        value(*next.property(space.id).mortgage_principal), "canceled");
         next.return_deed_to_bank(space.id);
         if (next.rules_.bankruptcy_auctions_enabled) next.bankruptcy_->auction_queue.push_back(space.id);
@@ -253,10 +269,10 @@ void GameState::advanced_eliminate(PlayerId id, bool confirmed) {
         next.returned_jail_cards_.push_back(card);
     }
     if (!p.jail_cards.empty())
-        next.audit(AuditKind::advanced_edit, id, "held_jail_cards", value(p.jail_cards.size()), "0");
-    if (p.jailed) next.audit(AuditKind::advanced_edit, id, "jailed", "true", "false");
+        log_edit("held_jail_cards", value(p.jail_cards.size()), "0");
+    if (p.jailed) log_edit("jailed", "true", "false");
     if (p.failed_jail_rolls)
-        next.audit(AuditKind::advanced_edit, id, "failed_jail_rolls", value(p.failed_jail_rolls), "0");
+        log_edit("failed_jail_rolls", value(p.failed_jail_rolls), "0");
     if (p.next_throw)
         next.audit(AuditKind::advanced_edit, id, "next_throw", roll_value(p.next_throw), "canceled");
     p.jail_cards.clear();
@@ -267,7 +283,7 @@ void GameState::advanced_eliminate(PlayerId id, bool confirmed) {
     next.continue_bankruptcy();
     *this = std::move(next);
 }
-void GameState::finish_advanced_elimination() {
+void GameState::finish_boundary_elimination() {
     if (current_player_ && player(*current_player_).active) {
         const auto active = std::count_if(players_.begin(), players_.end(), [](const auto& p) { return p.active; });
         if (active == 1) {

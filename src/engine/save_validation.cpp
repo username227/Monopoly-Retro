@@ -284,17 +284,22 @@ void SaveCodec::validate(const GameState& g) {
         require(!g.property(a.space).owner && unique(a.remaining) && contains(a.remaining,a.next_bidder) &&
                 (!a.leader || contains(a.remaining,*a.leader)) && a.leader != a.next_bidder &&
                 (a.leader ? a.high_bid >= r.auction_opening : a.high_bid == 0),"Invalid property auction");
-        for (auto id : a.remaining) require(active(id),"Inactive auction participant");
+        require(g.bankruptcy_ ? r.bankruptcy_auctions_enabled : r.auctions_enabled,"Auction disabled by rules");
+        for (auto id : a.remaining)
+            require(active(id) && g.acquisition_eligible(id) &&
+                    (!g.player(id).jailed || r.jailed_can_auction),"Ineligible auction participant");
         if (!g.bankruptcy_) require(g.pending_landing_->space == a.space,"Auction does not match landing");
         if (a.leader) (void)g.plan_acquisition(*a.leader,a.space,a.high_bid);
     }
     require((phase == P::awaiting_building_auction) == g.building_auction_.has_value(),"Building auction phase mismatch");
     if (g.building_auction_) {
         const auto& a = *g.building_auction_;
+        require(r.auctions_enabled,"Building auction disabled by rules");
         std::set<PlayerId> bidders;
         for (const auto& d : a.remaining) {
             check_deed(d.space);
-            require(active(d.player) && g.property(d.space).owner == d.player &&
+            require(active(d.player) && (!g.player(d.player).jailed || r.jailed_can_build_sell) &&
+                    g.board_.by_id(d.space).kind == SpaceKind::street && g.property(d.space).owner == d.player &&
                     bidders.insert(d.player).second,"Invalid building auction participant");
         }
         require(bidders.contains(a.next_bidder) &&
@@ -319,7 +324,11 @@ void SaveCodec::validate(const GameState& g) {
             require(g.property(id).owner == b.mortgage_recipient && g.property(id).mortgage_principal.has_value(),"Invalid inherited mortgage");
         for (auto id : b.redeem_after_payment) require(contains(b.inherited_mortgages,id),"Invalid mortgage redemption list");
         if (phase == P::awaiting_bankruptcy_mortgages) require(b.mortgage_recipient && b.redeem_after_payment.empty(),"Invalid mortgage decision");
-        if (b.advanced_elimination) require(r.advanced_controls_enabled && phase == P::awaiting_auction,"Invalid advanced elimination context");
+        if (b.advanced_elimination) require(r.advanced_controls_enabled && phase == P::awaiting_auction &&
+                !b.voluntary_resignation,"Invalid advanced elimination context");
+        if (b.voluntary_resignation) require(phase == P::awaiting_auction && g.current_player_ &&
+                !active(*g.current_player_) && !g.pending_landing_ && !g.pending_card_ &&
+                !g.pending_debt_ && !b.mortgage_recipient,"Invalid resignation context");
     } else require(phase != P::awaiting_bankruptcy_mortgages,"Missing bankruptcy context");
     if (g.last_bankruptcy_) {
         const auto& b = *g.last_bankruptcy_;

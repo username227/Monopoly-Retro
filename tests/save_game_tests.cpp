@@ -245,7 +245,7 @@ TEST_CASE("Corrupt truncated oversized incompatible and structurally invalid sav
     for(std::size_t size:{std::size_t{0},std::size_t{8},std::size_t{31},valid.size()-1}) {
         CHECK_THROWS_AS(deserialize_game(std::span(valid).first(size)),SaveError);
     }
-    auto bad=valid;bad[8]=3;CHECK_THROWS_AS(deserialize_game(bad),SaveError);
+    auto bad=valid;bad[8]=4;CHECK_THROWS_AS(deserialize_game(bad),SaveError);
     bad=valid;bad.back()^=1U;CHECK_THROWS_AS(deserialize_game(bad),SaveError);
     bad=valid;bad.push_back(0);CHECK_THROWS_AS(deserialize_game(bad),SaveError);
     // Recompute checksum for a bad profile string length; parser must still reject.
@@ -299,7 +299,11 @@ TEST_CASE("Version-one portable fixture has identical length and checksum on bot
     SetupRules r; r.starting_cash=1234; r.bank_budget=3000;
     r.chance_deck={CardEdition::custom,ShuffleMode::cycle,{{3,"Test A",CardAction::collect_bank,1,0,{}}}};
     r.community_chest_deck={CardEdition::custom,ShuffleMode::cycle,{{4,"Test B",CardAction::pay_bank,2,0,{}}}};
-    const auto v2=serialize_game(fresh(r));
+    const auto current=serialize_game(fresh(r));
+    // A game with no bankruptcy queue has an identical v2/v3 payload.
+    auto v2=current;
+    v2[8]=2;
+    CHECK(serialize_game(deserialize_game(v2))==current);
     auto bytes=v2;
     REQUIRE(bytes.size()==12235U+68U);
     bytes.resize(12235U);
@@ -312,5 +316,49 @@ TEST_CASE("Version-one portable fixture has identical length and checksum on bot
     std::uint64_t sum=0;
     for(unsigned i=0;i<8U;++i)sum |= static_cast<std::uint64_t>(bytes[24U+i])<<(8U*i);
     CHECK(sum==UINT64_C(0xa9281595e550b39e));
-    CHECK(v2==serialize_game(deserialize_game(bytes)));
+    CHECK(current==serialize_game(deserialize_game(bytes)));
+}
+
+TEST_CASE("Version-two pending advanced elimination migrates without changing the auction or audit history","[save][resign]") {
+    SetupRules r; r.advanced_controls_enabled=true;
+    auto g=started(r);
+    buy(g,a,{1,2});
+    g.advanced_eliminate(a,true);
+    REQUIRE(g.auction());
+    REQUIRE(g.bankruptcy_context()->advanced_elimination);
+    const auto current=serialize_game(g);
+    auto legacy=current;
+    REQUIRE(legacy.back()==0); // v3 resignation flag, absent from v2
+    legacy.pop_back();
+    legacy[8]=2;
+    const auto size=static_cast<std::uint64_t>(legacy.size()-32U);
+    for(unsigned i=0;i<8U;++i) legacy[16U+i]=static_cast<std::uint8_t>(size>>(8U*i));
+    rechecksum(legacy);
+    auto copy=deserialize_game(legacy);
+    CHECK(serialize_game(copy)==current);
+    CHECK(copy.audit_history()==g.audit_history());
+    CHECK_FALSE(copy.bankruptcy_context()->voluntary_resignation);
+    copy.pass_auction(b);
+    g.pass_auction(b);
+    same(g,copy);
+}
+
+TEST_CASE("A rechecksummed save cannot restore a deed auction disabled by its rules","[save][rules]") {
+    const auto enabled=serialize_game(fresh());
+    SetupRules r; r.auctions_enabled=false;
+    const auto disabled=serialize_game(fresh(r));
+    REQUIRE(enabled.size()==disabled.size());
+    std::vector<std::size_t> offsets;
+    for (std::size_t i=32;i<enabled.size();++i)
+        if(enabled[i]!=disabled[i]) offsets.push_back(i);
+    REQUIRE(offsets.size()==1U);
+    auto g=started();
+    g.roll_movement(a,DiceRoll{1,2});
+    g.decline_landing(a);
+    REQUIRE(g.auction());
+    auto altered=serialize_game(g);
+    REQUIRE(altered[offsets.front()]==1U);
+    altered[offsets.front()]=0;
+    rechecksum(altered);
+    CHECK_THROWS_AS(deserialize_game(altered),SaveError);
 }
