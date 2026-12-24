@@ -32,6 +32,7 @@ struct DeckSetup {
     CardEdition edition{CardEdition::original};
     ShuffleMode shuffle{ShuffleMode::cycle};
     std::vector<CardDefinition> custom_cards;
+    bool operator==(const DeckSetup&) const = default;
 };
 struct DeckState {
     DeckKind kind{};

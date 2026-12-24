@@ -278,8 +278,8 @@ GameState SaveCodec::decode(std::span<const std::uint8_t> bytes) {
     DeckState chance{DeckKind::chance,CardEdition::original,ShuffleMode::cycle,{},{},DiceGenerator(0)};
     DeckState chest{DeckKind::community_chest,CardEdition::original,ShuffleMode::cycle,{},{},DiceGenerator(0)};
     ar(profile,version,currency,spaces,taxes,rules,players,chance,chest);
-    if (players.size() < GameState::min_players || players.size() > GameState::max_players ||
-        rules.starting_cash < 0 || (rules.bank_budget && *rules.bank_budget < 0))
+    validate_rule_values(rules);
+    if (players.size() < GameState::min_players || players.size() > GameState::max_players)
         invalid("Invalid saved setup");
     BoardDefinition board(std::move(profile),version,std::move(currency),std::move(spaces),taxes);
     // Validate the complete captured definitions as custom decks, without

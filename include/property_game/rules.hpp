@@ -1,0 +1,132 @@
+#pragma once
+
+#include "property_game/cards.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <span>
+#include <string_view>
+#include <vector>
+
+namespace property_game {
+
+enum class MortgageTransferMode { historical_choice, immediate_redemption, defer };
+enum class IncomeTaxMode { choice, flat, percentage, lower };
+enum class UtilityRollMode { movement, fresh };
+
+struct SetupRules {
+    Money starting_cash{1500};
+    Money go_salary{200};
+    Money jail_fine{50};
+    std::uint32_t jail_attempt_limit{3};
+    std::uint32_t dice_sides{6};
+    std::uint32_t house_limit{32}; // zero = unlimited
+    std::uint32_t hotel_limit{12}; // zero = unlimited
+    std::optional<Money> bank_budget; // null = unlimited; otherwise total money supply
+    bool auctions_enabled{true};
+    Money auction_opening{1};
+    Money auction_increment{1};
+    bool first_circuit_required{false};
+    bool jailed_can_auction{true};
+    bool jailed_receive_rent{true};
+    bool group_bonus_includes_mortgages{true};
+    UtilityRollMode utility_roll_mode{UtilityRollMode::movement};
+    IncomeTaxMode income_tax_mode{IncomeTaxMode::choice};
+    std::optional<Money> income_flat;
+    std::optional<std::uint32_t> income_percent;
+    bool modern_luxury_tax{false};
+    std::optional<Money> luxury_tax;
+    bool require_complete_group{true};
+    bool require_even_building{true};
+    std::uint32_t houses_before_hotel{4}; // three in the short-game variant
+    bool jailed_can_build_sell{true};
+    bool jailed_can_mortgage_redeem{true};
+    std::uint32_t mortgage_interest_percent{10};
+    MortgageTransferMode mortgage_transfer_mode{MortgageTransferMode::historical_choice};
+    bool jailed_can_trade{true};
+    bool bankruptcy_auctions_enabled{true};
+    bool continue_with_sole_survivor{false};
+    bool advanced_controls_enabled{false}; // setup-only; no runtime setter
+    bool first_stalemate_enabled{false};
+    bool second_stalemate_enabled{false};
+    bool diagnostic_log_enabled{false};
+    DeckSetup chance_deck;
+    DeckSetup community_chest_deck;
+};
+
+inline constexpr std::size_t minimum_game_players = 2;
+inline constexpr std::size_t maximum_game_players = 6;
+
+// Configuration validation is independent of the live game. The scalar
+// validator deliberately does not assume a new game: an opted-in advanced
+// edit can change an existing bank budget below the original starting total.
+void validate_rule_values(const SetupRules& rules);
+
+struct InitialFunding {
+    Money distributed_cash{};
+    std::optional<Money> bank_reserve;
+    bool operator==(const InitialFunding&) const = default;
+};
+[[nodiscard]] InitialFunding initial_funding(const SetupRules& rules, std::size_t player_count);
+// Full preflight for a rule editor before creating a game. Validates custom
+// deck targets against the selected board without consuming any live RNG.
+[[nodiscard]] InitialFunding validate_new_game_rules(const BoardDefinition& board,
+    const SetupRules& rules, std::size_t player_count);
+
+// Stable identifiers, not translated labels or positional menu indexes.
+// The catalog is a policy description, not an authorization to apply edits.
+// The live rule transaction service in 3.6 will enforce safe boundaries,
+// state checks, audit history and setup locks.
+enum class RuleId {
+    starting_cash,
+    go_salary,
+    jail_fine,
+    jail_attempt_limit,
+    dice_sides,
+    house_limit,
+    hotel_limit,
+    bank_budget,
+    auctions_enabled,
+    auction_opening,
+    auction_increment,
+    first_circuit_required,
+    jailed_can_auction,
+    jailed_receive_rent,
+    group_bonus_includes_mortgages,
+    utility_roll_mode,
+    income_tax_mode,
+    income_flat,
+    income_percent,
+    modern_luxury_tax,
+    luxury_tax,
+    require_complete_group,
+    require_even_building,
+    houses_before_hotel,
+    jailed_can_build_sell,
+    jailed_can_mortgage_redeem,
+    mortgage_interest_percent,
+    mortgage_transfer_mode,
+    jailed_can_trade,
+    bankruptcy_auctions_enabled,
+    continue_with_sole_survivor,
+    advanced_controls_enabled,
+    first_stalemate_enabled,
+    second_stalemate_enabled,
+    diagnostic_log_enabled,
+    chance_deck,
+    community_chest_deck,
+    count
+};
+enum class RuleChangePolicy {
+    setup_only, prospective, state_validated, advanced_only
+};
+struct RuleDescriptor {
+    RuleId id{};
+    std::string_view key;
+    RuleChangePolicy policy{};
+};
+[[nodiscard]] std::span<const RuleDescriptor> rule_catalog() noexcept;
+[[nodiscard]] std::vector<RuleId> changed_rules(const SetupRules& before, const SetupRules& after);
+
+} // namespace property_game

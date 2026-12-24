@@ -2,7 +2,7 @@
 
 #include "property_game/board.hpp"
 #include "property_game/dice.hpp"
-#include "property_game/cards.hpp"
+#include "property_game/rules.hpp"
 #include "property_game/statistics.hpp"
 #include "property_game/advanced_controls.hpp"
 
@@ -47,11 +47,8 @@ struct MovementResult {
     Money salary_shortfall{};
 };
 
-enum class MortgageTransferMode { historical_choice, immediate_redemption, defer };
 enum class MortgageTransferChoice { redeem, retain };
-enum class IncomeTaxMode { choice, flat, percentage, lower };
 enum class TaxChoice { flat, percentage };
-enum class UtilityRollMode { movement, fresh };
 enum class PaymentCause { rent, income_tax, luxury_tax, jail_fine, mortgage_transfer, card };
 
 struct CashObligation {
@@ -89,46 +86,6 @@ struct PlayerSetup {
     std::string name;
     ControllerKind controller{ControllerKind::human};
     std::optional<std::string> personality_id;
-};
-
-struct SetupRules {
-    Money starting_cash{1500};
-    Money go_salary{200};
-    Money jail_fine{50};
-    std::uint32_t jail_attempt_limit{3};
-    std::uint32_t dice_sides{6};
-    std::uint32_t house_limit{32}; // zero = unlimited
-    std::uint32_t hotel_limit{12}; // zero = unlimited
-    std::optional<Money> bank_budget; // null = unlimited; otherwise total money supply
-    bool auctions_enabled{true};
-    Money auction_opening{1};
-    Money auction_increment{1};
-    bool first_circuit_required{false};
-    bool jailed_can_auction{true};
-    bool jailed_receive_rent{true};
-    bool group_bonus_includes_mortgages{true};
-    UtilityRollMode utility_roll_mode{UtilityRollMode::movement};
-    IncomeTaxMode income_tax_mode{IncomeTaxMode::choice};
-    std::optional<Money> income_flat;
-    std::optional<std::uint32_t> income_percent;
-    bool modern_luxury_tax{false};
-    std::optional<Money> luxury_tax;
-    bool require_complete_group{true};
-    bool require_even_building{true};
-    std::uint32_t houses_before_hotel{4}; // three in the short-game variant
-    bool jailed_can_build_sell{true};
-    bool jailed_can_mortgage_redeem{true};
-    std::uint32_t mortgage_interest_percent{10};
-    MortgageTransferMode mortgage_transfer_mode{MortgageTransferMode::historical_choice};
-    bool jailed_can_trade{true};
-    bool bankruptcy_auctions_enabled{true};
-    bool continue_with_sole_survivor{false};
-    bool advanced_controls_enabled{false}; // setup-only; no runtime setter
-    bool first_stalemate_enabled{false};
-    bool second_stalemate_enabled{false};
-    bool diagnostic_log_enabled{false};
-    DeckSetup chance_deck;
-    DeckSetup community_chest_deck;
 };
 
 struct PlayerState {
@@ -302,8 +259,8 @@ struct BankState {
 
 class GameState {
 public:
-    static constexpr std::size_t min_players = 2;
-    static constexpr std::size_t max_players = 6;
+    static constexpr std::size_t min_players = minimum_game_players;
+    static constexpr std::size_t max_players = maximum_game_players;
 
     // Validates the complete setup before returning any playable state.
     // Explicit seeds enable replay; ordinary new games use fresh entropy.

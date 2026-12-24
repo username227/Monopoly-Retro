@@ -27,6 +27,7 @@ add_library(property_game_engine STATIC
     src/engine/engine.cpp
     src/engine/money.cpp
     src/engine/board.cpp
+    src/engine/rules.cpp
     src/engine/game_state.cpp
     src/engine/dice.cpp
     src/engine/turns.cpp
@@ -72,6 +73,7 @@ if(BUILD_TESTING)
         tests/foundation_tests.cpp
         tests/board_tests.cpp
         tests/game_state_tests.cpp
+        tests/rules_tests.cpp
         tests/turn_tests.cpp
         tests/transaction_tests.cpp
         tests/development_tests.cpp

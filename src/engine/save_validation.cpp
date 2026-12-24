@@ -35,6 +35,7 @@ void validate_ledger(const PropertyLedger& ledger) {
 void SaveCodec::validate(const GameState& g) {
     using P = TurnPhase;
     const auto& r = g.rules_;
+    validate_rule_values(r);
     const auto count = g.players_.size();
     const auto known = [&](PlayerId p) {
         const auto number = static_cast<std::size_t>(p);
