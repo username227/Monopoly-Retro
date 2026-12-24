@@ -253,7 +253,7 @@ TEST_CASE("Corrupt truncated oversized incompatible and structurally invalid sav
     CHECK_THROWS_AS(deserialize_game(bad),SaveError);
     // Empty profile (valid lengths/checksum but invalid board metadata).
     bad=valid;const auto length=static_cast<std::size_t>(bad[32]);REQUIRE((length>0U && length<256U));
-    std::fill(bad.begin()+32,bad.begin()+40,0);
+    std::fill(bad.begin()+32,bad.begin()+40,std::uint8_t{0});
     bad.erase(bad.begin()+40,bad.begin()+40+static_cast<std::ptrdiff_t>(length));
     const auto n=static_cast<std::uint64_t>(bad.size()-32U);
     for(unsigned i=0;i<8U;++i)bad[16U+i]=static_cast<std::uint8_t>(n>>(8U*i));
