@@ -251,10 +251,17 @@ struct BankruptcyContext {
     bool voluntary_resignation{};
 };
 
-enum class VictoryKind { none, winner, draw };
+enum class VictoryKind { none, winner, draw, shared };
+enum class VictoryReason { last_survivor, first_bankruptcy, time_limit };
 struct VictoryState {
     VictoryKind kind{VictoryKind::none};
     std::optional<PlayerId> winner;
+    VictoryReason reason{VictoryReason::last_survivor};
+    std::vector<PlayerId> shared_winners{};
+};
+struct GameTimer {
+    std::uint64_t elapsed_ms{};
+    bool paused{};
 };
 
 struct BankState {
@@ -283,6 +290,7 @@ public:
     [[nodiscard]] const SquareStatistics& square_statistics(SpaceId id) const;
     [[nodiscard]] const PlayerFinanceStatistics& player_statistics(PlayerId id) const;
     [[nodiscard]] WealthSnapshot wealth(PlayerId id) const;
+    [[nodiscard]] Money book_net_worth(PlayerId id) const;
     [[nodiscard]] std::vector<RankedWealth> wealth_ranking() const;
     [[nodiscard]] std::vector<RankedLanding> top_properties(std::size_t limit = 10) const;
     [[nodiscard]] const BankState& bank() const noexcept { return bank_; }
@@ -335,6 +343,11 @@ public:
     [[nodiscard]] const std::optional<BankruptcyContext>& bankruptcy_context() const noexcept { return bankruptcy_; }
     [[nodiscard]] const std::optional<BankruptcyPreview>& last_bankruptcy() const noexcept { return last_bankruptcy_; }
     [[nodiscard]] const VictoryState& victory() const noexcept { return victory_; }
+    [[nodiscard]] const GameTimer& timer() const noexcept { return timer_; }
+    // The host supplies monotonic elapsed milliseconds; no wall clock or RNG is
+    // read by the engine. Paused, setup and finished time does not accrue.
+    void advance_clock(std::uint64_t elapsed_ms);
+    void set_timer_paused(bool paused);
     [[nodiscard]] const std::vector<JailReleaseCard>& returned_jail_cards() const noexcept { return returned_jail_cards_; }
     [[nodiscard]] DevelopmentPlan preview_liquidate_all(PlayerId id) const;
     void liquidate_all(PlayerId id, const DevelopmentPlan& confirmed);
@@ -462,6 +475,8 @@ private:
     std::optional<BankruptcyPreview> last_bankruptcy_;
     std::vector<JailReleaseCard> returned_jail_cards_;
     VictoryState victory_;
+    GameTimer timer_;
+    bool check_alternative_victory();
     [[nodiscard]] CashObligation new_obligation(PlayerId payer, std::optional<PlayerId> recipient,
                                                  Money amount, PaymentCause cause);
     void record_settlement(const CashObligation& debt, Money paid);

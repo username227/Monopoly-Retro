@@ -51,6 +51,7 @@ GameState::GameState(BoardDefinition board, SetupRules rules, std::vector<Player
       chance_(make_deck(board_, DeckKind::chance, rules_.chance_deck, seed ^ UINT64_C(0xb83e7c4d1aa92035))),
       chest_(make_deck(board_, DeckKind::community_chest, rules_.community_chest_deck, seed ^ UINT64_C(0x7c035f18a4e2d96b))) {
     const auto funding = initial_funding(rules_, players.size());
+    validate_starting_distribution(board_, rules_, players.size());
     for (const auto& setup : players) validate_controller(setup);
     bank_.cash_reserve = funding.bank_reserve;
     bank_.houses_available = inventory_limit(rules_.house_limit);
@@ -69,6 +70,23 @@ GameState::GameState(BoardDefinition board, SetupRules rules, std::vector<Player
     for (std::size_t pos = 0; pos < board_.spaces().size(); ++pos) {
         if (board_.at_position(pos).deed) {
             properties_[pos].emplace();
+        }
+    }
+    if (rules_.starting_deeds_per_player != 0) {
+        std::vector<SpaceId> deeds;
+        for (const auto& space : board_.spaces()) if (space.deed) deeds.push_back(space.id);
+        DiceGenerator deal_rng(seed ^ UINT64_C(0x9f146be768866a51));
+        for (std::size_t n=deeds.size();n>1;--n)
+            std::swap(deeds[n-1],deeds[static_cast<std::size_t>(deal_rng.uniform_below(n))]);
+        std::size_t cursor=0;
+        for (std::uint32_t round=0;round<rules_.starting_deeds_per_player;++round) {
+            for (auto& p : players_) {
+                const auto space=deeds.at(cursor++);
+                const auto price=rules_.starting_deeds_paid ? board_.by_id(space).deed->price : Money{0};
+                transfer_cash(p.id,std::nullopt,price);
+                mutable_property(space).owner=p.id;
+                record_ownership(space,p.id,price);
+            }
         }
     }
 }

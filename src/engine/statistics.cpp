@@ -286,10 +286,21 @@ WealthSnapshot GameState::wealth(PlayerId id) const {
     return w;
 }
 
+Money GameState::book_net_worth(PlayerId id) const {
+    Money total = player(id).cash;
+    for (const auto& space : board_.spaces()) {
+        if (!space.deed || property(space.id).owner != id) continue;
+        const auto& record = property(space.id);
+        add_money(total,space.deed->price-record.mortgage_principal.value_or(0));
+        for (const auto& unit : record.development_costs) add_money(total,unit.cost);
+    }
+    return total;
+}
+
 std::vector<RankedWealth> GameState::wealth_ranking() const {
     std::vector<RankedWealth> result;
     for (const auto& p : players_)
-        if (p.active) result.push_back({p.id, wealth(p.id).book_net_worth, 0});
+        if (p.active) result.push_back({p.id, book_net_worth(p.id), 0});
     std::stable_sort(result.begin(), result.end(), [](const auto& a, const auto& b) {
         return a.book_net_worth > b.book_net_worth;
     });

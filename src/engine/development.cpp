@@ -474,6 +474,7 @@ void GameState::advance_building_auction(PlayerId after) {
     }
     building_auction_.reset();
     phase_ = TurnPhase::awaiting_roll;
+    (void)check_alternative_victory();
 }
 
 void GameState::bid_building(PlayerId id, Money amount, const DevelopmentPlan& confirmed) {

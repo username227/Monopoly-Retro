@@ -175,6 +175,8 @@ void GameState::advanced_set_player_settings(PlayerId id, const AdvancedPlayerSe
 }
 void GameState::advanced_set_keep_going(bool enabled) {
     require_advanced_boundary(true);
+    if (enabled && rules_.victory_mode != VictoryMode::last_survivor)
+        throw std::logic_error("Solo continuation is only available in last-survivor games");
     if (rules_.continue_with_sole_survivor == enabled) return;
     auto next = *this;
     next.audit(AuditKind::advanced_edit, {}, "keep_going", value(rules_.continue_with_sole_survivor), value(enabled));
@@ -284,11 +286,13 @@ void GameState::eliminate_at_boundary(PlayerId id, bool advanced) {
     *this = std::move(next);
 }
 void GameState::finish_boundary_elimination() {
+    if (check_alternative_victory()) return;
     if (current_player_ && player(*current_player_).active) {
         const auto active = std::count_if(players_.begin(), players_.end(), [](const auto& p) { return p.active; });
         if (active == 1) {
             victory_ = {VictoryKind::winner, current_player_};
             if (!rules_.continue_with_sole_survivor) {
+                timer_.paused = false;
                 current_player_.reset(); consecutive_doubles_ = 0; phase_ = TurnPhase::finished; return;
             }
         }
@@ -377,7 +381,7 @@ void GameState::decide_stalemate(std::uint64_t notice_id, bool accept) {
     }
     next.pending_stalemate_.reset();
     next.phase_ = TurnPhase::awaiting_roll;
-    next.check_second_stalemate();
+    if (!next.check_alternative_victory()) next.check_second_stalemate();
     *this = std::move(next);
 }
 void GameState::apply_first_stalemate() {

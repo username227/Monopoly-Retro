@@ -1,6 +1,8 @@
 #include "property_game/rules.hpp"
 
+#include <algorithm>
 #include <array>
+#include <functional>
 #include <stdexcept>
 
 namespace property_game {
@@ -70,6 +72,10 @@ constexpr auto entries = std::array{
     RULE(free_parking_tax_jackpot, state_validated),
     RULE(go_landing_bonus, prospective),
     RULE(snake_eyes_reward, prospective),
+    RULE(starting_deeds_per_player, setup_only),
+    RULE(starting_deeds_paid, setup_only),
+    RULE(victory_mode, setup_only),
+    RULE(time_limit_ms, setup_only),
 };
 #undef RULE
 constexpr auto descriptors = [] {
@@ -108,6 +114,28 @@ EffectiveTaxRules effective_tax_rules(const SetupRules& r, const TaxDefaults& de
             r.luxury_tax.value_or(r.modern_luxury_tax ? defaults.modern_luxury : defaults.historical_luxury)};
 }
 
+SetupRules short_game_rules(SetupRules r) {
+    r.starting_deeds_per_player = 3;
+    r.starting_deeds_paid = false;
+    r.houses_before_hotel = 3;
+    r.jail_attempt_limit = 1;
+    r.income_tax_mode = IncomeTaxMode::flat;
+    r.victory_mode = VictoryMode::first_bankruptcy;
+    r.time_limit_ms = 0;
+    r.continue_with_sole_survivor = false;
+    return r;
+}
+
+SetupRules timed_game_rules(std::uint64_t limit_ms, SetupRules r) {
+    if (limit_ms == 0) throw std::invalid_argument("Timed game needs a positive duration");
+    r.starting_deeds_per_player = 2;
+    r.starting_deeds_paid = true;
+    r.victory_mode = VictoryMode::timed;
+    r.time_limit_ms = limit_ms;
+    r.continue_with_sole_survivor = false;
+    return r;
+}
+
 void validate_rule_values(const SetupRules& r) {
     require(r.starting_cash >= 0, "Starting cash must be nonnegative");
     require(r.go_salary >= 0, "GO salary must be nonnegative");
@@ -132,6 +160,14 @@ void validate_rule_values(const SetupRules& r) {
             "Unknown income tax mode");
     require(!r.free_parking_fixed_reward || *r.free_parking_fixed_reward >= 0, "Free Parking reward must be nonnegative");
     require(!r.snake_eyes_reward || *r.snake_eyes_reward >= 0, "Snake-eyes reward must be nonnegative");
+    require(r.victory_mode == VictoryMode::last_survivor || r.victory_mode == VictoryMode::first_bankruptcy ||
+            r.victory_mode == VictoryMode::timed, "Unknown victory mode");
+    require((r.victory_mode == VictoryMode::timed) == (r.time_limit_ms > 0),
+            "Only timed games have a positive time limit");
+    require(r.victory_mode == VictoryMode::last_survivor || !r.continue_with_sole_survivor,
+            "Solo continuation is incompatible with alternative victory modes");
+    require(r.starting_deeds_per_player <= BoardDefinition::space_count &&
+            (!r.starting_deeds_paid || r.starting_deeds_per_player > 0), "Invalid starting deed count or payment mode");
     validate_deck_options(r.chance_deck);
     validate_deck_options(r.community_chest_deck);
 }
@@ -151,9 +187,26 @@ InitialFunding initial_funding(const SetupRules& rules, std::size_t player_count
     return result;
 }
 
+void validate_starting_distribution(const BoardDefinition& board, const SetupRules& r, std::size_t count) {
+    std::vector<Money> prices;
+    for (const auto& s : board.spaces()) if (s.deed) prices.push_back(s.deed->price);
+    require(count >= minimum_game_players && count <= maximum_game_players &&
+            r.starting_deeds_per_player <= prices.size() / count, "Not enough deeds for equal starting distribution");
+    if (r.starting_deeds_paid) {
+        // Guarantee every possible random deal can be paid, without seed-dependent failures or rerolls.
+        std::sort(prices.begin(),prices.end(),std::greater<Money>{});
+        auto remaining = r.starting_cash;
+        for (std::size_t i=0;i<r.starting_deeds_per_player;++i) {
+            require(prices[i] <= remaining, "Starting cash cannot fund the most expensive possible deal");
+            remaining -= prices[i];
+        }
+    }
+}
+
 InitialFunding validate_new_game_rules(const BoardDefinition& board,
                                       const SetupRules& rules, std::size_t player_count) {
     const auto funding = initial_funding(rules, player_count);
+    validate_starting_distribution(board, rules, player_count);
     (void)make_deck(board, DeckKind::chance, rules.chance_deck, 0);
     (void)make_deck(board, DeckKind::community_chest, rules.community_chest_deck, 0);
     return funding;

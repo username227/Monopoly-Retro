@@ -197,11 +197,49 @@ void SaveCodec::validate(const GameState& g) {
     require((g.victory_.kind == VictoryKind::winner) == g.victory_.winner.has_value(),"Invalid victory record");
     if (g.victory_.winner) require(active(*g.victory_.winner),"Inactive winner");
     const auto survivors = std::count_if(g.players_.begin(),g.players_.end(),[](const auto& p){return p.active;});
-    if (survivors > 1) require(g.victory_.kind == VictoryKind::none && phase != P::finished,"Premature saved victory");
-    if (phase == P::finished)
-        require((survivors == 0 && g.victory_.kind == VictoryKind::draw) ||
-                (survivors == 1 && g.victory_.kind == VictoryKind::winner && !r.continue_with_sole_survivor),
-                "Invalid finished game");
+    const auto deed_count = std::count_if(g.board_.spaces().begin(),g.board_.spaces().end(),
+        [](const auto& s){return s.deed.has_value();});
+    require(r.starting_deeds_per_player <= static_cast<std::size_t>(deed_count)/count,"Invalid starting deed count");
+    require(g.timer_.elapsed_ms <= r.time_limit_ms &&
+            (!g.timer_.paused || (r.victory_mode == VictoryMode::timed && phase != P::finished && phase != P::awaiting_start_order)) &&
+            (phase != P::awaiting_start_order || g.timer_.elapsed_ms == 0),"Invalid game timer");
+    const bool first = r.victory_mode == VictoryMode::first_bankruptcy &&
+        survivors < static_cast<std::ptrdiff_t>(count);
+    const bool expired = r.victory_mode == VictoryMode::timed && g.timer_.elapsed_ms == r.time_limit_ms;
+    const bool ranked = g.victory_.reason != VictoryReason::last_survivor;
+    if (ranked) {
+        require(phase == P::finished && (first || expired) &&
+                g.victory_.reason == (first ? VictoryReason::first_bankruptcy : VictoryReason::time_limit),
+                "Invalid ranked victory reason");
+        std::vector<PlayerId> leaders;
+        for (const auto& entry : g.wealth_ranking()) if (entry.rank == 1U) leaders.push_back(entry.player);
+        if (leaders.empty()) require(g.victory_.kind == VictoryKind::draw && g.victory_.shared_winners.empty(),"Invalid ranked draw");
+        else if (leaders.size()==1U) require(g.victory_.kind == VictoryKind::winner &&
+                g.victory_.winner == leaders.front() && g.victory_.shared_winners.empty(),"Incorrect ranked winner");
+        else require(g.victory_.kind == VictoryKind::shared && g.victory_.shared_winners == leaders,"Incorrect shared victory");
+    } else {
+        require(g.victory_.shared_winners.empty() && g.victory_.kind != VictoryKind::shared,"Invalid ordinary victory");
+        if (survivors > 1) require(g.victory_.kind == VictoryKind::none && phase != P::finished,"Premature saved victory");
+        if (phase == P::finished)
+            require(!first && !expired &&
+                    ((survivors == 0 && g.victory_.kind == VictoryKind::draw) ||
+                     (survivors == 1 && g.victory_.kind == VictoryKind::winner && !r.continue_with_sole_survivor)),
+                    "Invalid finished game");
+    }
+    require((!first && !expired) || g.phase_ != P::awaiting_roll,"Alternative victory not resolved at safe boundary");
+    if (phase == P::awaiting_start_order) {
+        validate_starting_distribution(g.board_,r,count);
+        for (const auto& player : g.players_) {
+            std::uint32_t owned=0;
+            auto expected=r.starting_cash;
+            for (const auto& square : g.board_.spaces()) {
+                if (!square.deed || g.property(square.id).owner != player.id) continue;
+                ++owned;
+                if (r.starting_deeds_paid) expected=checked_subtract(expected,square.deed->price);
+            }
+            require(owned==r.starting_deeds_per_player && expected==player.cash,"Invalid initial deed allocation");
+        }
+    }
     if (phase == P::awaiting_start_order)
         require(survivors == static_cast<std::ptrdiff_t>(count) && g.victory_.kind == VictoryKind::none,
                 "Eliminated player before starting order");

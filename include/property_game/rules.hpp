@@ -14,6 +14,7 @@ namespace property_game {
 enum class MortgageTransferMode { historical_choice, immediate_redemption, defer };
 enum class IncomeTaxMode { choice, flat, percentage, lower };
 enum class UtilityRollMode { movement, fresh };
+enum class VictoryMode { last_survivor, first_bankruptcy, timed };
 
 struct SetupRules {
     Money starting_cash{1500};
@@ -57,7 +58,17 @@ struct SetupRules {
     bool free_parking_tax_jackpot{false};
     bool go_landing_bonus{false};
     std::optional<Money> snake_eyes_reward;
+    std::uint32_t starting_deeds_per_player{};
+    bool starting_deeds_paid{false};
+    VictoryMode victory_mode{VictoryMode::last_survivor};
+    std::uint64_t time_limit_ms{}; // positive only for timed mode
 };
+
+// Compound setup helpers; their fields remain individually editable before start.
+[[nodiscard]] SetupRules short_game_rules(SetupRules base = {});
+[[nodiscard]] SetupRules timed_game_rules(std::uint64_t limit_ms, SetupRules base = {});
+void validate_starting_distribution(const BoardDefinition& board, const SetupRules& rules,
+                                    std::size_t player_count);
 
 // A convenience control over the existing independent jail permissions.
 // Mixed is a display state, not an additional stored setting.
@@ -140,6 +151,10 @@ enum class RuleId {
     free_parking_tax_jackpot,
     go_landing_bonus,
     snake_eyes_reward,
+    starting_deeds_per_player,
+    starting_deeds_paid,
+    victory_mode,
+    time_limit_ms,
     count
 };
 enum class RuleChangePolicy {

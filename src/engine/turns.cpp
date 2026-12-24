@@ -105,9 +105,11 @@ void GameState::finish_move(bool extra_roll) {
 }
 
 void GameState::advance_after_move(bool extra_roll) {
+    if (check_alternative_victory()) return;
     const auto active = std::count_if(players_.begin(), players_.end(), [](const auto& p) { return p.active; });
     if (active == 0) {
         victory_ = {VictoryKind::draw, std::nullopt};
+        timer_.paused = false;
         current_player_.reset();
         phase_ = TurnPhase::finished;
         consecutive_doubles_ = 0;
@@ -119,6 +121,7 @@ void GameState::advance_after_move(bool extra_roll) {
             victory_ = {VictoryKind::winner, survivor->id};
         }
         if (!rules_.continue_with_sole_survivor) {
+            timer_.paused = false;
             current_player_.reset();
             phase_ = TurnPhase::finished;
             consecutive_doubles_ = 0;

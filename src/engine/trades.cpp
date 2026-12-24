@@ -397,6 +397,7 @@ void GameState::counter_trade(PlayerId id, std::uint64_t offer_id, const TradeTe
 void GameState::end_trade() {
     phase_ = pending_trade_.value().resume_phase;
     pending_trade_.reset();
+    if (phase_ == TurnPhase::awaiting_roll) (void)check_alternative_victory();
 }
 
 void GameState::accept_trade(PlayerId id, std::uint64_t offer_id, const TradePreview& confirmed) {

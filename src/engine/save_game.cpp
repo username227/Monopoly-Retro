@@ -100,7 +100,9 @@ template<class E> constexpr auto enum_max() {
     else if constexpr (std::is_same_v<E, IncomeTaxMode>) return IncomeTaxMode::lower;
     else if constexpr (std::is_same_v<E, UtilityRollMode>) return UtilityRollMode::fresh;
     else if constexpr (std::is_same_v<E, PaymentCause>) return PaymentCause::card;
-    else if constexpr (std::is_same_v<E, VictoryKind>) return VictoryKind::draw;
+    else if constexpr (std::is_same_v<E, VictoryKind>) return VictoryKind::shared;
+    else if constexpr (std::is_same_v<E, VictoryMode>) return VictoryMode::timed;
+    else if constexpr (std::is_same_v<E, VictoryReason>) return VictoryReason::time_limit;
     else if constexpr (std::is_same_v<E, LuckDirection>) return LuckDirection::unlucky;
     else if constexpr (std::is_same_v<E, AuditKind>) return AuditKind::automatic_intervention;
     else if constexpr (std::is_same_v<E, StalemateKind>) return StalemateKind::cash_and_buildings;
@@ -255,6 +257,10 @@ template<class A> void SaveCodec::fields_v2(A& ar, GameState& g) {
 template<class A> void SaveCodec::fields_v3(A& ar, GameState& g) {
     if (g.bankruptcy_) ar(g.bankruptcy_->voluntary_resignation);
 }
+template<class A> void SaveCodec::fields_v4(A& ar, GameState& g) {
+    ar(g.rules_.starting_deeds_per_player,g.rules_.starting_deeds_paid,g.rules_.victory_mode,
+       g.rules_.time_limit_ms,g.timer_.elapsed_ms,g.timer_.paused,g.victory_.reason,g.victory_.shared_winners);
+}
 SaveBytes SaveCodec::encode(const GameState& game) {
     validate(game); // do not replace a usable save with an invalid snapshot
     auto g = game; // codec never mutates the authoritative state
@@ -268,6 +274,7 @@ SaveBytes SaveCodec::encode(const GameState& game) {
     fields(ar,g);
     fields_v2(ar,g);
     fields_v3(ar,g);
+    fields_v4(ar,g);
     SaveBytes out(magic.begin(),magic.end());
     header_number(out,save_format_version);
     header_number(out,static_cast<std::uint64_t>(ar.output.size()));
@@ -314,6 +321,7 @@ GameState SaveCodec::decode(std::span<const std::uint8_t> bytes) {
     fields(ar,g);
     if (format >= 2) fields_v2(ar,g);
     if (format >= 3) fields_v3(ar,g);
+    if (format >= 4) fields_v4(ar,g);
     if (ar.remaining() != 0) invalid("Trailing data in save payload");
     validate(g);
     return g;
