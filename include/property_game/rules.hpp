@@ -53,6 +53,10 @@ struct SetupRules {
     bool diagnostic_log_enabled{false};
     DeckSetup chance_deck;
     DeckSetup community_chest_deck;
+    std::optional<Money> free_parking_fixed_reward;
+    bool free_parking_tax_jackpot{false};
+    bool go_landing_bonus{false};
+    std::optional<Money> snake_eyes_reward;
 };
 
 inline constexpr std::size_t minimum_game_players = 2;
@@ -116,6 +120,10 @@ enum class RuleId {
     diagnostic_log_enabled,
     chance_deck,
     community_chest_deck,
+    free_parking_fixed_reward,
+    free_parking_tax_jackpot,
+    go_landing_bonus,
+    snake_eyes_reward,
     count
 };
 enum class RuleChangePolicy {

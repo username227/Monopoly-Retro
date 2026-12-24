@@ -115,6 +115,10 @@ void GameState::record_settlement(const CashObligation& debt, Money paid) {
     }
     case PaymentCause::income_tax: case PaymentCause::luxury_tax:
         payer.taxes_paid = checked_add(payer.taxes_paid, paid);
+        if (rules_.free_parking_tax_jackpot) {
+            bank_.parking_escrow = checked_add(bank_.parking_escrow, paid);
+            if (bank_.cash_reserve) *bank_.cash_reserve = checked_subtract(*bank_.cash_reserve, paid);
+        }
         break;
     case PaymentCause::jail_fine:
         payer.jail_fines_paid = checked_add(payer.jail_fines_paid, paid);

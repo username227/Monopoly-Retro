@@ -177,7 +177,20 @@ void GameState::collect_fine(PlayerState& player_state) {
     player_state.failed_jail_rolls = 0;
 }
 
-MovementResult GameState::move_forward(PlayerState& p, DiceRoll roll, bool extra_roll) {
+RewardPayment GameState::pay_bank_reward(PlayerId id, Money amount, Money PlayerFinanceStatistics::*category) {
+    const auto paid = bank_.cash_reserve ? std::min(*bank_.cash_reserve, amount) : amount;
+    auto& p = mutable_player(id);
+    auto& stats = mutable_player_statistics(id);
+    p.cash = checked_add(p.cash, paid);
+    if (bank_.cash_reserve) *bank_.cash_reserve -= paid;
+    stats.*category = checked_add(stats.*category, paid);
+    stats.bank_shortfall = checked_add(stats.bank_shortfall, amount - paid);
+    diagnose("Bank reward player=" + std::to_string(static_cast<unsigned>(id)) +
+             " paid=" + std::to_string(paid) + " shortfall=" + std::to_string(amount - paid));
+    return {paid, amount - paid};
+}
+
+MovementResult GameState::move_forward(PlayerState& p, DiceRoll roll, bool extra_roll, bool ordinary_movement) {
     const auto from = p.location;
     const auto total_position = board_.position_of(from) + roll.total();
     const auto& destination = board_.at_position(total_position % board_.spaces().size());
@@ -203,14 +216,22 @@ MovementResult GameState::move_forward(PlayerState& p, DiceRoll roll, bool extra
     auto& stats = mutable_player_statistics(p.id);
     stats.salary_received = checked_add(stats.salary_received, salary_paid);
     stats.bank_shortfall = checked_add(stats.bank_shortfall, shortfall);
+    RewardPayment go_bonus{}, snake_eyes{};
+    if (rules_.go_landing_bonus && destination.kind == SpaceKind::go &&
+        total_position >= board_.spaces().size()) {
+        go_bonus = pay_bank_reward(p.id, rules_.go_salary, &PlayerFinanceStatistics::go_bonus_received);
+    }
+    if (ordinary_movement && rules_.snake_eyes_reward && roll.first == 1 && roll.second == 1) {
+        snake_eyes = pay_bank_reward(p.id, *rules_.snake_eyes_reward, &PlayerFinanceStatistics::snake_eyes_received);
+    }
     if (destination.kind == SpaceKind::go_to_jail) {
         send_to_jail(p);
-        return {p.id, roll, from, p.location, MoveOutcome::sent_to_jail, salary_paid, shortfall};
+        return {p.id, roll, from, p.location, MoveOutcome::sent_to_jail, salary_paid, shortfall, go_bonus, snake_eyes};
     }
     p.location = destination.id;
     pending_landing_ = PendingLanding{p.id, p.location, roll, extra_roll};
     phase_ = TurnPhase::awaiting_landing;
-    return {p.id, roll, from, p.location, MoveOutcome::landed, salary_paid, shortfall};
+    return {p.id, roll, from, p.location, MoveOutcome::landed, salary_paid, shortfall, go_bonus, snake_eyes};
 }
 
 MovementResult GameState::roll_movement(PlayerId id, std::optional<DiceRoll> forced) {
@@ -260,7 +281,7 @@ MovementResult GameState::roll_movement(PlayerId id, std::optional<DiceRoll> for
             result.position = p.location;
             result.outcome = MoveOutcome::sent_to_jail;
         } else {
-            result = next.move_forward(p, roll, roll.doubles());
+            result = next.move_forward(p, roll, roll.doubles(), true);
         }
     }
     *this = std::move(next);
@@ -288,7 +309,7 @@ std::optional<MovementResult> GameState::pay_jail_fine(PlayerId id) {
     return result;
 }
 
-void GameState::resolve_no_action_landing(PlayerId id) {
+ParkingPayout GameState::resolve_no_action_landing(PlayerId id) {
     require_current(id, TurnPhase::awaiting_landing);
     if (!pending_landing_ || pending_landing_->player != id) {
         throw std::logic_error("Missing pending landing");
@@ -298,8 +319,24 @@ void GameState::resolve_no_action_landing(PlayerId id) {
         throw std::logic_error("Landing requires a transaction or card resolver");
     }
     auto next = *this;
+    ParkingPayout payout{};
+    if (kind == SpaceKind::free_parking) {
+        if (next.rules_.free_parking_tax_jackpot) {
+            payout.jackpot_paid = next.bank_.parking_escrow;
+            auto& p = next.mutable_player(id);
+            auto& stats = next.mutable_player_statistics(id);
+            p.cash = checked_add(p.cash, payout.jackpot_paid);
+            stats.parking_jackpot_received = checked_add(stats.parking_jackpot_received, payout.jackpot_paid);
+            next.bank_.parking_escrow = 0;
+            next.diagnose("Parking jackpot paid=" + std::to_string(payout.jackpot_paid));
+        }
+        if (next.rules_.free_parking_fixed_reward)
+            payout.fixed = next.pay_bank_reward(id, *next.rules_.free_parking_fixed_reward,
+                                                &PlayerFinanceStatistics::parking_fixed_received);
+    }
     next.finish_move(next.pending_landing_->extra_roll);
     *this = std::move(next);
+    return payout;
 }
 
 } // namespace property_game

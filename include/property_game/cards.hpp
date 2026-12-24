@@ -55,6 +55,7 @@ struct CardDrawResult {
     CardDrawStatus status{CardDrawStatus::drawn};
     Money bank_paid{};
     Money bank_shortfall{};
+    RewardPayment go_bonus{};
 };
 [[nodiscard]] std::vector<CardDefinition> make_us_cards(DeckKind kind, CardEdition edition);
 [[nodiscard]] DeckState make_deck(const BoardDefinition& board, DeckKind kind,

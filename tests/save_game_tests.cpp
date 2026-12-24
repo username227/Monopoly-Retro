@@ -245,7 +245,7 @@ TEST_CASE("Corrupt truncated oversized incompatible and structurally invalid sav
     for(std::size_t size:{std::size_t{0},std::size_t{8},std::size_t{31},valid.size()-1}) {
         CHECK_THROWS_AS(deserialize_game(std::span(valid).first(size)),SaveError);
     }
-    auto bad=valid;bad[8]=2;CHECK_THROWS_AS(deserialize_game(bad),SaveError);
+    auto bad=valid;bad[8]=3;CHECK_THROWS_AS(deserialize_game(bad),SaveError);
     bad=valid;bad.back()^=1U;CHECK_THROWS_AS(deserialize_game(bad),SaveError);
     bad=valid;bad.push_back(0);CHECK_THROWS_AS(deserialize_game(bad),SaveError);
     // Recompute checksum for a bad profile string length; parser must still reject.
@@ -299,11 +299,18 @@ TEST_CASE("Version-one portable fixture has identical length and checksum on bot
     SetupRules r; r.starting_cash=1234; r.bank_budget=3000;
     r.chance_deck={CardEdition::custom,ShuffleMode::cycle,{{3,"Test A",CardAction::collect_bank,1,0,{}}}};
     r.community_chest_deck={CardEdition::custom,ShuffleMode::cycle,{{4,"Test B",CardAction::pay_bank,2,0,{}}}};
-    const auto bytes=serialize_game(fresh(r));
+    const auto v2=serialize_game(fresh(r));
+    auto bytes=v2;
+    REQUIRE(bytes.size()==12235U+68U);
+    bytes.resize(12235U);
+    bytes[8]=1;
+    const auto body_size=static_cast<std::uint64_t>(bytes.size()-32U);
+    for(unsigned i=0;i<8U;++i) bytes[16U+i]=static_cast<std::uint8_t>(body_size>>(8U*i));
+    rechecksum(bytes);
     // Fixed version-one fixture. No native endian, ABI or RNG-library bytes.
     REQUIRE(bytes.size()==12235U);
     std::uint64_t sum=0;
     for(unsigned i=0;i<8U;++i)sum |= static_cast<std::uint64_t>(bytes[24U+i])<<(8U*i);
     CHECK(sum==UINT64_C(0xa9281595e550b39e));
-    CHECK(bytes==serialize_game(deserialize_game(bytes)));
+    CHECK(v2==serialize_game(deserialize_game(bytes)));
 }

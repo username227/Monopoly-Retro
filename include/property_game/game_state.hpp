@@ -45,6 +45,12 @@ struct MovementResult {
     MoveOutcome outcome{};
     Money salary_paid{};
     Money salary_shortfall{};
+    RewardPayment go_bonus{};
+    RewardPayment snake_eyes_bonus{};
+};
+struct ParkingPayout {
+    RewardPayment fixed{};
+    Money jackpot_paid{};
 };
 
 enum class MortgageTransferChoice { redeem, retain };
@@ -304,7 +310,7 @@ public:
     void choose_card_action(PlayerId id, CardChoice choice);
     void use_jail_card(PlayerId id, JailReleaseCard card);
     // No-action spaces only.
-    void resolve_no_action_landing(PlayerId id);
+    ParkingPayout resolve_no_action_landing(PlayerId id);
     [[nodiscard]] const std::optional<AuctionState>& auction() const noexcept { return auction_; }
     [[nodiscard]] const std::optional<CashObligation>& pending_debt() const noexcept { return pending_debt_; }
     [[nodiscard]] std::optional<Money> minimum_bid() const;
@@ -513,7 +519,8 @@ private:
     void finish_move(bool extra_roll);
     void send_to_jail(PlayerState& player);
     void collect_fine(PlayerState& player);
-    MovementResult move_forward(PlayerState& player, DiceRoll roll, bool extra_roll);
+    MovementResult move_forward(PlayerState& player, DiceRoll roll, bool extra_roll, bool ordinary_movement = false);
+    RewardPayment pay_bank_reward(PlayerId id, Money amount, Money PlayerFinanceStatistics::*category);
 };
 
 } // namespace property_game

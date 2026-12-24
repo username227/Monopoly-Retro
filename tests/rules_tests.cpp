@@ -50,6 +50,8 @@ TEST_CASE("Independent rules preflight predicts starting funds without creating 
 TEST_CASE("Rules validation rejects bad values and enum selections before game creation","[rules]") {
     SetupRules r;
     SECTION("Starting money") { r.starting_cash=-1; }
+    SECTION("Parking reward") { r.free_parking_fixed_reward=-1; }
+    SECTION("Snake eyes reward") { r.snake_eyes_reward=-1; }
     SECTION("Salary") { r.go_salary=-1; }
     SECTION("Jail fine") { r.jail_fine=-1; }
     SECTION("Attempts") { r.jail_attempt_limit=0; }
@@ -98,7 +100,7 @@ TEST_CASE("Board-aware rule preflight validates card definitions without live RN
 TEST_CASE("Rule catalog identifies every existing setting and exactly the changed fields","[rules]") {
     const auto catalog=rule_catalog();
     REQUIRE(catalog.size()==static_cast<std::size_t>(RuleId::count));
-    REQUIRE(catalog.size()==37U);
+    REQUIRE(catalog.size()==41U);
     std::set<std::string_view> keys;
     for(std::size_t i=0;i<catalog.size();++i) {
         CHECK(static_cast<std::size_t>(catalog[i].id)==i);
@@ -149,6 +151,10 @@ TEST_CASE("Rule catalog identifies every existing setting and exactly the change
     FIELD_CHANGE(diagnostic_log_enabled,true);
     FIELD_CHANGE(chance_deck,(DeckSetup{CardEdition::latest,ShuffleMode::cycle,{}}));
     FIELD_CHANGE(community_chest_deck,(DeckSetup{CardEdition::original,ShuffleMode::reshuffle_after_draw,{}}));
+    FIELD_CHANGE(free_parking_fixed_reward,Money{100});
+    FIELD_CHANGE(free_parking_tax_jackpot,true);
+    FIELD_CHANGE(go_landing_bonus,true);
+    FIELD_CHANGE(snake_eyes_reward,Money{500});
 #undef FIELD_CHANGE
     auto edited=original;
     edited.go_salary=100;
@@ -171,6 +177,10 @@ TEST_CASE("Rule change policy distinguishes setup locks prospective settings and
     CHECK(policy(RuleId::dice_sides)==RuleChangePolicy::state_validated);
     CHECK(policy(RuleId::require_complete_group)==RuleChangePolicy::state_validated);
     CHECK(policy(RuleId::require_even_building)==RuleChangePolicy::state_validated);
+    CHECK(policy(RuleId::free_parking_tax_jackpot)==RuleChangePolicy::state_validated);
+    CHECK(policy(RuleId::free_parking_fixed_reward)==RuleChangePolicy::prospective);
+    CHECK(policy(RuleId::go_landing_bonus)==RuleChangePolicy::prospective);
+    CHECK(policy(RuleId::snake_eyes_reward)==RuleChangePolicy::prospective);
     CHECK(policy(RuleId::diagnostic_log_enabled)==RuleChangePolicy::advanced_only);
 }
 

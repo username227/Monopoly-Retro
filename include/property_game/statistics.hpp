@@ -59,6 +59,10 @@ struct PlayerFinanceStatistics {
     Money salary_received{};
     Money bank_shortfall{};
     std::uint64_t completed_moves{};
+    Money go_bonus_received{};
+    Money snake_eyes_received{};
+    Money parking_fixed_received{};
+    Money parking_jackpot_received{};
 };
 
 struct LiquidationEstimate {

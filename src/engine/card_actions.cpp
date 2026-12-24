@@ -98,6 +98,8 @@ void GameState::card_move(PlayerId id, std::size_t destination, bool forward, bo
             auto& stats = mutable_player_statistics(id);
             stats.salary_received = checked_add(stats.salary_received, paid);
             stats.bank_shortfall = checked_add(stats.bank_shortfall, rules_.go_salary - paid);
+            if (rules_.go_landing_bonus && target.kind == SpaceKind::go)
+                last_card_draw_->go_bonus = pay_bank_reward(id, rules_.go_salary, &PlayerFinanceStatistics::go_bonus_received);
         }
     }
     p.location = target.id;

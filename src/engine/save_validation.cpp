@@ -48,6 +48,7 @@ void SaveCodec::validate(const GameState& g) {
     require(g.square_stats_.size() == g.board_.spaces().size() && g.player_stats_.size() == count,"Wrong statistics dimensions");
     require(g.bank_.cash_reserve.has_value() == r.bank_budget.has_value() && g.bank_.parking_escrow >= 0 &&
             (!g.bank_.cash_reserve || *g.bank_.cash_reserve >= 0),"Invalid saved cash reserve");
+    require(r.free_parking_tax_jackpot || g.bank_.parking_escrow == 0,"Parking escrow without enabled jackpot");
     Money circulating = 0;
     if (r.bank_budget) circulating = checked_add(*g.bank_.cash_reserve,g.bank_.parking_escrow);
     std::uint64_t moves = 0;
@@ -71,7 +72,9 @@ void SaveCodec::validate(const GameState& g) {
         if (r.bank_budget) circulating = checked_add(circulating,p.cash);
         const auto& s = g.player_stats_[i];
         require(s.rent_paid >= 0 && s.rent_received >= 0 && s.taxes_paid >= 0 && s.jail_fines_paid >= 0 &&
-                s.card_payments >= 0 && s.card_receipts >= 0 && s.salary_received >= 0 && s.bank_shortfall >= 0,
+                s.card_payments >= 0 && s.card_receipts >= 0 && s.salary_received >= 0 && s.bank_shortfall >= 0 &&
+                s.go_bonus_received >= 0 && s.snake_eyes_received >= 0 &&
+                s.parking_fixed_received >= 0 && s.parking_jackpot_received >= 0,
                 "Negative player statistic");
         moves = add_counter(moves,s.completed_moves);
     }
@@ -175,7 +178,8 @@ void SaveCodec::validate(const GameState& g) {
     if (g.last_card_draw_) {
         const auto& draw = *g.last_card_draw_;
         require((draw.status == CardDrawStatus::drawn) == draw.card.has_value() &&
-                draw.bank_paid >= 0 && draw.bank_shortfall >= 0,"Invalid last card draw");
+                draw.bank_paid >= 0 && draw.bank_shortfall >= 0 &&
+                draw.go_bonus.paid >= 0 && draw.go_bonus.shortfall >= 0,"Invalid last card draw");
         if (draw.card) require(*draw.card == card_definition({draw.deck,draw.card->id}),"Last draw mismatches snapshot");
     }
     require(g.card_chain_count_ <= 64U && g.consecutive_doubles_ <= 2U,"Invalid turn-chain counter");

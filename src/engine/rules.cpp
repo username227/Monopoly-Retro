@@ -66,6 +66,10 @@ constexpr auto entries = std::array{
     RULE(diagnostic_log_enabled, advanced_only),
     RULE(chance_deck, setup_only),
     RULE(community_chest_deck, setup_only),
+    RULE(free_parking_fixed_reward, prospective),
+    RULE(free_parking_tax_jackpot, state_validated),
+    RULE(go_landing_bonus, prospective),
+    RULE(snake_eyes_reward, prospective),
 };
 #undef RULE
 constexpr auto descriptors = [] {
@@ -104,6 +108,8 @@ void validate_rule_values(const SetupRules& r) {
     require(r.income_tax_mode == IncomeTaxMode::choice || r.income_tax_mode == IncomeTaxMode::flat ||
             r.income_tax_mode == IncomeTaxMode::percentage || r.income_tax_mode == IncomeTaxMode::lower,
             "Unknown income tax mode");
+    require(!r.free_parking_fixed_reward || *r.free_parking_fixed_reward >= 0, "Free Parking reward must be nonnegative");
+    require(!r.snake_eyes_reward || *r.snake_eyes_reward >= 0, "Snake-eyes reward must be nonnegative");
     validate_deck_options(r.chance_deck);
     validate_deck_options(r.community_chest_deck);
 }
