@@ -231,7 +231,7 @@ void SaveCodec::validate(const GameState& g) {
         validate_starting_distribution(g.board_,r,count);
         for (const auto& player : g.players_) {
             std::uint32_t owned=0;
-            auto expected=r.starting_cash;
+            auto expected=effective_starting_cash(r);
             for (const auto& square : g.board_.spaces()) {
                 if (!square.deed || g.property(square.id).owner != player.id) continue;
                 ++owned;
@@ -254,6 +254,27 @@ void SaveCodec::validate(const GameState& g) {
         require(g.order_rolls_[i].player == g.order_candidates_[i],"Order roll sequence mismatch");
         check_dice(g.order_rolls_[i].dice);
     }
+    if (g.speed_roll_) {
+        const auto& s = *g.speed_roll_;
+        require(r.speed_die_enabled && known(s.player) && g.current_player_ == s.player &&
+                g.player(s.player).completed_circuits > 0 && !g.player(s.player).jailed &&
+                s.face >= SpeedFace::one && s.face <= SpeedFace::express,
+                "Invalid speed roll context");
+        check_dice(s.dice);
+        const bool triple = s.face <= SpeedFace::three && s.dice.doubles() &&
+                            s.dice.first == static_cast<std::uint32_t>(s.face);
+        require(s.extra_roll == (s.dice.doubles() && !triple) &&
+                (!s.express_pending || s.face == SpeedFace::express), "Invalid speed roll flags");
+        require(phase == P::awaiting_speed_choice || phase == P::awaiting_landing ||
+                phase == P::awaiting_card_choice || phase == P::awaiting_debt ||
+                phase == P::awaiting_auction || phase == P::awaiting_bankruptcy_mortgages,
+                "Unexpected speed roll phase");
+        require(active(s.player) || g.bankruptcy_ || g.pending_card_, "Inactive speed roll player");
+        if (phase == P::awaiting_speed_choice)
+            require(active(s.player) && (s.face == SpeedFace::bus || triple), "Invalid speed choice");
+        if (g.pending_landing_) require(g.pending_landing_->dice == s.dice &&
+            g.pending_landing_->extra_roll == s.extra_roll, "Speed landing mismatch");
+    } else require(phase != P::awaiting_speed_choice, "Missing speed choice context");
     if (g.pending_landing_) {
         const auto& l = *g.pending_landing_;
         require(g.current_player_ == l.player && g.player(l.player).location == l.space &&
@@ -264,7 +285,7 @@ void SaveCodec::validate(const GameState& g) {
         (phase == P::awaiting_auction && !g.bankruptcy_)) require(g.pending_landing_.has_value(),"Missing landing");
     if (phase == P::awaiting_roll || phase == P::awaiting_start_order || phase == P::finished ||
         phase == P::awaiting_building_auction || phase == P::awaiting_stalemate_confirmation ||
-        phase == P::awaiting_jail_fine) require(!g.pending_landing_,"Unexpected landing");
+        phase == P::awaiting_jail_fine || phase == P::awaiting_speed_choice) require(!g.pending_landing_,"Unexpected landing");
     require((phase == P::awaiting_jail_fine) == g.pending_jail_fine_.has_value(),"Jail-fine phase mismatch");
     require((phase == P::awaiting_debt || phase == P::awaiting_jail_fine) == g.pending_debt_.has_value(),"Debt phase mismatch");
     const auto obligation = [&](const CashObligation& d) {

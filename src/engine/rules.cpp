@@ -76,6 +76,8 @@ constexpr auto entries = std::array{
     RULE(starting_deeds_paid, setup_only),
     RULE(victory_mode, setup_only),
     RULE(time_limit_ms, setup_only),
+    RULE(speed_die_enabled, setup_only),
+    RULE(speed_die_extra_cash, setup_only),
 };
 #undef RULE
 constexpr auto descriptors = [] {
@@ -168,8 +170,14 @@ void validate_rule_values(const SetupRules& r) {
             "Solo continuation is incompatible with alternative victory modes");
     require(r.starting_deeds_per_player <= BoardDefinition::space_count &&
             (!r.starting_deeds_paid || r.starting_deeds_per_player > 0), "Invalid starting deed count or payment mode");
+    require(r.speed_die_extra_cash >= 0, "Speed die extra cash must be nonnegative");
+    require(!r.speed_die_enabled || r.dice_sides == 6, "Speed die requires six-sided regular dice");
     validate_deck_options(r.chance_deck);
     validate_deck_options(r.community_chest_deck);
+}
+
+Money effective_starting_cash(const SetupRules& r) {
+    return checked_add(r.starting_cash, r.speed_die_enabled ? r.speed_die_extra_cash : Money{0});
 }
 
 InitialFunding initial_funding(const SetupRules& rules, std::size_t player_count) {
@@ -178,7 +186,7 @@ InitialFunding initial_funding(const SetupRules& rules, std::size_t player_count
             "A new game requires two to six players");
     InitialFunding result{};
     for (std::size_t i=0; i<player_count; ++i)
-        result.distributed_cash = checked_add(result.distributed_cash, rules.starting_cash);
+        result.distributed_cash = checked_add(result.distributed_cash, effective_starting_cash(rules));
     if (rules.bank_budget) {
         require(result.distributed_cash <= *rules.bank_budget,
                 "Finite money supply cannot fund starting balances");
@@ -195,7 +203,7 @@ void validate_starting_distribution(const BoardDefinition& board, const SetupRul
     if (r.starting_deeds_paid) {
         // Guarantee every possible random deal can be paid, without seed-dependent failures or rerolls.
         std::sort(prices.begin(),prices.end(),std::greater<Money>{});
-        auto remaining = r.starting_cash;
+        auto remaining = effective_starting_cash(r);
         for (std::size_t i=0;i<r.starting_deeds_per_player;++i) {
             require(prices[i] <= remaining, "Starting cash cannot fund the most expensive possible deal");
             remaining -= prices[i];

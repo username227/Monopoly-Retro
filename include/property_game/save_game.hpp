@@ -18,7 +18,7 @@ public:
 // Version 1: explicitly serialized fixed-width, little-endian fields, not
 // object memory. All board/deck definitions are included. The integrity
 // checksum detects accidental damage, not intentional editing.
-inline constexpr std::uint64_t save_format_version = 4;
+inline constexpr std::uint64_t save_format_version = 5;
 inline constexpr std::size_t maximum_save_bytes = 64U * 1024U * 1024U;
 inline constexpr unsigned default_save_slots = 10;
 using SaveBytes = std::vector<std::uint8_t>;

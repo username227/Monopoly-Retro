@@ -62,6 +62,8 @@ struct SetupRules {
     bool starting_deeds_paid{false};
     VictoryMode victory_mode{VictoryMode::last_survivor};
     std::uint64_t time_limit_ms{}; // positive only for timed mode
+    bool speed_die_enabled{false};
+    Money speed_die_extra_cash{1000};
 };
 
 // Compound setup helpers; their fields remain individually editable before start.
@@ -93,6 +95,8 @@ inline constexpr std::size_t maximum_game_players = 6;
 // validator deliberately does not assume a new game: an opted-in advanced
 // edit can change an existing bank budget below the original starting total.
 void validate_rule_values(const SetupRules& rules);
+
+[[nodiscard]] Money effective_starting_cash(const SetupRules& rules);
 
 struct InitialFunding {
     Money distributed_cash{};
@@ -155,6 +159,8 @@ enum class RuleId {
     starting_deeds_paid,
     victory_mode,
     time_limit_ms,
+    speed_die_enabled,
+    speed_die_extra_cash,
     count
 };
 enum class RuleChangePolicy {

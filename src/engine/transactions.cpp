@@ -264,7 +264,7 @@ std::optional<CashObligation> GameState::resolve_owned_landing(PlayerId id,
     }
     std::optional<CashObligation> result;
     if (rent_eligible) {
-        const auto total = fresh ? next.take_roll(forced_utility).total() : pending_landing_->dice.total();
+        const auto total = fresh ? next.take_roll(forced_utility).total() : pending_landing_->dice.total() + next.speed_rent_bonus();
         const auto multiplier = pending_landing_->card_rent_multiplier;
         auto amount = next.calculate_rent(space.id, total);
         if (multiplier != 0) {

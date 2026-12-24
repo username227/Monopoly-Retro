@@ -245,7 +245,7 @@ TEST_CASE("Corrupt truncated oversized incompatible and structurally invalid sav
     for(std::size_t size:{std::size_t{0},std::size_t{8},std::size_t{31},valid.size()-1}) {
         CHECK_THROWS_AS(deserialize_game(std::span(valid).first(size)),SaveError);
     }
-    auto bad=valid;bad[8]=5;CHECK_THROWS_AS(deserialize_game(bad),SaveError);
+    auto bad=valid;bad[8]=6;CHECK_THROWS_AS(deserialize_game(bad),SaveError);
     bad=valid;bad.back()^=1U;CHECK_THROWS_AS(deserialize_game(bad),SaveError);
     bad=valid;bad.push_back(0);CHECK_THROWS_AS(deserialize_game(bad),SaveError);
     // Recompute checksum for a bad profile string length; parser must still reject.
@@ -302,8 +302,8 @@ TEST_CASE("Version-one portable fixture has identical length and checksum on bot
     const auto current=serialize_game(fresh(r));
     // A game with no bankruptcy queue has an identical v2/v3 payload.
     auto v2=current;
-    // v4 appends 50 bytes for the disabled deal/timer/ranking options.
-    v2.resize(v2.size()-50U);
+    // v4 appends 50 bytes; disabled v5 adds 18 bytes.
+    v2.resize(v2.size()-68U);
     v2[8]=2;
     const auto v2_body=static_cast<std::uint64_t>(v2.size()-32U);
     for(unsigned i=0;i<8U;++i) v2[16U+i]=static_cast<std::uint8_t>(v2_body>>(8U*i));
@@ -333,7 +333,7 @@ TEST_CASE("Version-two pending advanced elimination migrates without changing th
     REQUIRE(g.bankruptcy_context()->advanced_elimination);
     const auto current=serialize_game(g);
     auto legacy=current;
-    legacy.resize(legacy.size()-50U);
+    legacy.resize(legacy.size()-68U);
     REQUIRE(legacy.back()==0); // v3 resignation flag, absent from v2
     legacy.pop_back();
     legacy[8]=2;
@@ -367,4 +367,19 @@ TEST_CASE("A rechecksummed save cannot restore a deed auction disabled by its ru
     altered[offsets.front()]=0;
     rechecksum(altered);
     CHECK_THROWS_AS(deserialize_game(altered),SaveError);
+}
+
+TEST_CASE("Version-four saves migrate with speed die disabled and independent seed","[save][speed]") {
+    auto g=started();
+    const auto current=serialize_game(g);
+    auto old=current;
+    old.resize(old.size()-18U);
+    old[8]=4;
+    const auto size=static_cast<std::uint64_t>(old.size()-32U);
+    for(unsigned i=0;i<8U;++i) old[16U+i]=static_cast<std::uint8_t>(size>>(8U*i));
+    rechecksum(old);
+    const auto restored=deserialize_game(old);
+    CHECK_FALSE(restored.rules().speed_die_enabled);
+    CHECK(restored.rules().speed_die_extra_cash==1000);
+    CHECK(serialize_game(restored)==current);
 }

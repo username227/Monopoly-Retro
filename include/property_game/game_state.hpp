@@ -17,7 +17,7 @@ namespace property_game {
 
 enum class ControllerKind { human, random_ai, predefined_ai };
 enum class TurnPhase {
-    awaiting_start_order, awaiting_roll, awaiting_landing, awaiting_jail_fine, awaiting_auction, awaiting_building_auction, awaiting_trade, awaiting_bankruptcy_mortgages, awaiting_debt, awaiting_card_choice, awaiting_stalemate_confirmation, finished
+    awaiting_start_order, awaiting_roll, awaiting_landing, awaiting_jail_fine, awaiting_auction, awaiting_building_auction, awaiting_trade, awaiting_bankruptcy_mortgages, awaiting_debt, awaiting_card_choice, awaiting_stalemate_confirmation, finished, awaiting_speed_choice
 };
 
 struct OrderRoll {
@@ -36,7 +36,16 @@ struct PendingJailFine {
     Money amount{};
     DiceRoll movement_roll{}; // compulsory payment after a failed final attempt
 };
-enum class MoveOutcome { landed, sent_to_jail, stayed_in_jail, jail_fine_due };
+enum class SpeedFace { one = 1, two, three, bus, express };
+struct SpeedRollState {
+    PlayerId player{};
+    DiceRoll dice{};
+    SpeedFace face{SpeedFace::one};
+    bool express_pending{};
+    bool extra_roll{};
+    bool operator==(const SpeedRollState&) const = default;
+};
+enum class MoveOutcome { landed, sent_to_jail, stayed_in_jail, jail_fine_due, speed_choice };
 struct MovementResult {
     PlayerId player{};
     DiceRoll dice{};
@@ -47,6 +56,7 @@ struct MovementResult {
     Money salary_shortfall{};
     RewardPayment go_bonus{};
     RewardPayment snake_eyes_bonus{};
+    std::optional<SpeedFace> speed_face{};
 };
 struct ParkingPayout {
     RewardPayment fixed{};
@@ -307,7 +317,13 @@ public:
     // Every accepted command is atomic; forced rolls are a deterministic testing
     // hook. Player IDs and immutable state views are shared by all controllers.
     OrderRoll roll_for_order(PlayerId id, std::optional<DiceRoll> forced = std::nullopt);
-    MovementResult roll_movement(PlayerId id, std::optional<DiceRoll> forced = std::nullopt);
+    MovementResult roll_movement(PlayerId id, std::optional<DiceRoll> forced = std::nullopt,
+                                 std::optional<SpeedFace> forced_speed = std::nullopt);
+    [[nodiscard]] bool speed_die_active(PlayerId id) const;
+    [[nodiscard]] std::uint64_t speed_rng_state() const noexcept { return speed_rng_.state(); }
+    [[nodiscard]] const std::optional<SpeedRollState>& speed_roll() const noexcept { return speed_roll_; }
+    [[nodiscard]] std::vector<SpaceId> speed_destinations() const;
+    MovementResult choose_speed_destination(PlayerId id, SpaceId destination);
     // Pre-roll voluntary payment releases a jailed player; forced pending payment
     // resumes its stored movement roll. Insufficient funds leave state unchanged.
     std::optional<MovementResult> pay_jail_fine(PlayerId id);
@@ -429,6 +445,8 @@ private:
     std::uint64_t initial_seed_{};
     DiceGenerator dice_;
     DiceGenerator intervention_rng_;
+    DiceGenerator speed_rng_;
+    std::optional<SpeedRollState> speed_roll_;
     std::vector<AuditEntry> audit_history_;
     std::vector<DiagnosticEvent> diagnostic_events_;
     StalemateCounters stalemate_counters_;
@@ -538,7 +556,10 @@ private:
     void finish_move(bool extra_roll);
     void send_to_jail(PlayerState& player);
     void collect_fine(PlayerState& player);
-    MovementResult move_forward(PlayerState& player, DiceRoll roll, bool extra_roll, bool ordinary_movement = false);
+    MovementResult move_forward(PlayerState& player, DiceRoll roll, bool extra_roll, bool ordinary_movement = false,
+                                std::optional<std::size_t> distance = std::nullopt);
+    bool continue_speed_move(bool extra_roll);
+    [[nodiscard]] std::uint32_t speed_rent_bonus() const noexcept;
     RewardPayment pay_bank_reward(PlayerId id, Money amount, Money PlayerFinanceStatistics::*category);
 };
 

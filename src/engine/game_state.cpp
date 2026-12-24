@@ -48,6 +48,7 @@ GameState::GameState(BoardDefinition board, SetupRules rules, std::vector<Player
                      std::uint64_t seed)
     : board_(std::move(board)), rules_(std::move(rules)), initial_seed_(seed), dice_(seed),
       intervention_rng_(seed ^ UINT64_C(0x87a142648b947ee3)),
+      speed_rng_(seed ^ UINT64_C(0xe9c7b149d62a830f)),
       chance_(make_deck(board_, DeckKind::chance, rules_.chance_deck, seed ^ UINT64_C(0xb83e7c4d1aa92035))),
       chest_(make_deck(board_, DeckKind::community_chest, rules_.community_chest_deck, seed ^ UINT64_C(0x7c035f18a4e2d96b))) {
     const auto funding = initial_funding(rules_, players.size());
@@ -64,7 +65,7 @@ GameState::GameState(BoardDefinition board, SetupRules rules, std::vector<Player
     for (auto& setup : players) {
         const auto id = static_cast<PlayerId>(players_.size() + 1);
         players_.push_back(PlayerState{id, std::move(setup), board_.at_position(0).id,
-                                      rules_.starting_cash});
+                                      effective_starting_cash(rules_)});
         order_candidates_.push_back(id);
     }
     for (std::size_t pos = 0; pos < board_.spaces().size(); ++pos) {

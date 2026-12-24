@@ -11,5 +11,6 @@ private:
     template<class Archive> static void fields_v2(Archive&, GameState&);
     template<class Archive> static void fields_v3(Archive&, GameState&);
     template<class Archive> static void fields_v4(Archive&, GameState&);
+    template<class Archive> static void fields_v5(Archive&, GameState&);
 };
 }

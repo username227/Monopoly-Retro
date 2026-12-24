@@ -83,12 +83,14 @@ template<class A> void visit(A& a, TradeOffer& v) { a(v.id, v.round, v.resume_ph
 template<class A> void visit(A& a, DebtSettlement& v) { a(v.obligation, v.paid, v.written_off); }
 template<class A> void visit(A& a, BankruptcyPreview& v) { a(v.debt, v.liquidation, v.cash_to_creditor, v.written_off, v.deeds, v.jail_cards, v.redistribution, v.redistribution_refund_due, v.redistribution_refund_paid); }
 template<class A> void visit(A& a, BankruptcyContext& v) { a(v.auction_queue, v.mortgage_recipient, v.inherited_mortgages, v.redeem_after_payment, v.advanced_elimination); }
+template<class A> void visit(A& a, SpeedRollState& v) { a(v.player,v.dice,v.face,v.express_pending,v.extra_roll); }
 template<class A> void visit(A& a, VictoryState& v) { a(v.kind, v.winner); }
 template<class A> void visit(A& a, BankState& v) { a(v.cash_reserve, v.parking_escrow, v.houses_available, v.hotels_available); }
 
 template<class E> constexpr auto enum_max() {
     if constexpr (std::is_same_v<E, ControllerKind>) return ControllerKind::predefined_ai;
-    else if constexpr (std::is_same_v<E, TurnPhase>) return TurnPhase::finished;
+    else if constexpr (std::is_same_v<E, TurnPhase>) return TurnPhase::awaiting_speed_choice;
+    else if constexpr (std::is_same_v<E, SpeedFace>) return SpeedFace::express;
     else if constexpr (std::is_same_v<E, SpaceKind>) return SpaceKind::luxury_tax;
     else if constexpr (std::is_same_v<E, DeckKind>) return DeckKind::community_chest;
     else if constexpr (std::is_same_v<E, CardEdition>) return CardEdition::custom;
@@ -261,6 +263,9 @@ template<class A> void SaveCodec::fields_v4(A& ar, GameState& g) {
     ar(g.rules_.starting_deeds_per_player,g.rules_.starting_deeds_paid,g.rules_.victory_mode,
        g.rules_.time_limit_ms,g.timer_.elapsed_ms,g.timer_.paused,g.victory_.reason,g.victory_.shared_winners);
 }
+template<class A> void SaveCodec::fields_v5(A& ar, GameState& g) {
+    ar(g.rules_.speed_die_enabled,g.rules_.speed_die_extra_cash,g.speed_rng_,g.speed_roll_);
+}
 SaveBytes SaveCodec::encode(const GameState& game) {
     validate(game); // do not replace a usable save with an invalid snapshot
     auto g = game; // codec never mutates the authoritative state
@@ -275,6 +280,7 @@ SaveBytes SaveCodec::encode(const GameState& game) {
     fields_v2(ar,g);
     fields_v3(ar,g);
     fields_v4(ar,g);
+    fields_v5(ar,g);
     SaveBytes out(magic.begin(),magic.end());
     header_number(out,save_format_version);
     header_number(out,static_cast<std::uint64_t>(ar.output.size()));
@@ -322,6 +328,8 @@ GameState SaveCodec::decode(std::span<const std::uint8_t> bytes) {
     if (format >= 2) fields_v2(ar,g);
     if (format >= 3) fields_v3(ar,g);
     if (format >= 4) fields_v4(ar,g);
+    if (format >= 5) fields_v5(ar,g);
+    else g.speed_rng_ = DiceGenerator(g.initial_seed_ ^ UINT64_C(0xe9c7b149d62a830f));
     if (ar.remaining() != 0) invalid("Trailing data in save payload");
     validate(g);
     return g;

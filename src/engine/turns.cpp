@@ -93,6 +93,8 @@ SpaceId GameState::jail_space() const {
 }
 
 void GameState::finish_move(bool extra_roll) {
+    if (continue_speed_move(extra_roll)) return;
+    speed_roll_.reset();
     increment(completed_moves_);
     if (current_player_) increment_stat_counter(mutable_player_statistics(*current_player_).completed_moves);
     card_chain_count_ = 0;
@@ -153,6 +155,7 @@ void GameState::advance_after_move(bool extra_roll) {
 }
 
 void GameState::send_to_jail(PlayerState& player_state) {
+    speed_roll_.reset();
     player_state.location = jail_space();
     record_arrival(player_state.id, player_state.location);
     player_state.jailed = true;
@@ -193,9 +196,10 @@ RewardPayment GameState::pay_bank_reward(PlayerId id, Money amount, Money Player
     return {paid, amount - paid};
 }
 
-MovementResult GameState::move_forward(PlayerState& p, DiceRoll roll, bool extra_roll, bool ordinary_movement) {
+MovementResult GameState::move_forward(PlayerState& p, DiceRoll roll, bool extra_roll, bool ordinary_movement,
+                                       std::optional<std::size_t> distance) {
     const auto from = p.location;
-    const auto total_position = board_.position_of(from) + roll.total();
+    const auto total_position = board_.position_of(from) + distance.value_or(roll.total());
     const auto& destination = board_.at_position(total_position % board_.spaces().size());
     Money salary_paid = 0;
     Money shortfall = 0;
@@ -237,8 +241,12 @@ MovementResult GameState::move_forward(PlayerState& p, DiceRoll roll, bool extra
     return {p.id, roll, from, p.location, MoveOutcome::landed, salary_paid, shortfall, go_bonus, snake_eyes};
 }
 
-MovementResult GameState::roll_movement(PlayerId id, std::optional<DiceRoll> forced) {
+MovementResult GameState::roll_movement(PlayerId id, std::optional<DiceRoll> forced,
+                                        std::optional<SpeedFace> forced_speed) {
     require_current(id, TurnPhase::awaiting_roll);
+    if (forced_speed && (!speed_die_active(id) || player(id).jailed ||
+        *forced_speed < SpeedFace::one || *forced_speed > SpeedFace::express))
+        throw std::invalid_argument("Unavailable or invalid speed die face");
     auto next = *this;
     auto& p = next.mutable_player(id);
     if (forced && p.next_throw) throw std::logic_error("Explicit test roll conflicts with queued throw");
@@ -274,7 +282,21 @@ MovementResult GameState::roll_movement(PlayerId id, std::optional<DiceRoll> for
             }
         }
     } else {
-        if (roll.doubles()) {
+        std::optional<SpeedFace> speed;
+        if (next.speed_die_active(id)) {
+            if (forced_speed) speed = forced_speed;
+            else {
+                const auto face = next.speed_rng_.uniform_below(6) + 1U;
+                speed = static_cast<SpeedFace>(std::min(face, std::uint64_t{5}));
+            }
+            next.diagnose("Speed die player=" + std::to_string(static_cast<unsigned>(id)) +
+                          " face=" + std::to_string(static_cast<unsigned>(*speed)));
+        }
+        const bool triple = speed && *speed <= SpeedFace::three && roll.doubles() &&
+            roll.first == static_cast<std::uint32_t>(*speed);
+        if (triple) {
+            next.consecutive_doubles_ = 0;
+        } else if (roll.doubles()) {
             ++next.consecutive_doubles_;
         } else {
             next.consecutive_doubles_ = 0;
@@ -284,8 +306,17 @@ MovementResult GameState::roll_movement(PlayerId id, std::optional<DiceRoll> for
             result.position = p.location;
             result.outcome = MoveOutcome::sent_to_jail;
         } else {
-            result = next.move_forward(p, roll, roll.doubles(), true);
+            if (speed) next.speed_roll_ = SpeedRollState{id, roll, *speed, *speed == SpeedFace::express,
+                                                        roll.doubles() && !triple};
+            if (triple || speed == SpeedFace::bus) {
+                next.phase_ = TurnPhase::awaiting_speed_choice;
+                result.outcome = MoveOutcome::speed_choice;
+            } else {
+                const auto bonus = speed && *speed <= SpeedFace::three ? static_cast<std::uint32_t>(*speed) : 0U;
+                result = next.move_forward(p, roll, roll.doubles(), true, roll.total() + bonus);
+            }
         }
+        result.speed_face = speed;
     }
     *this = std::move(next);
     return result;
