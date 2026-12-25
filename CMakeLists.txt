@@ -28,6 +28,8 @@ add_library(property_game_engine STATIC
     src/engine/money.cpp
     src/engine/board.cpp
     src/engine/rules.cpp
+    src/engine/rule_configuration.cpp
+    src/engine/rule_changes.cpp
     src/engine/game_state.cpp
     src/engine/dice.cpp
     src/engine/turns.cpp
@@ -76,6 +78,8 @@ if(BUILD_TESTING)
         tests/board_tests.cpp
         tests/game_state_tests.cpp
         tests/rules_tests.cpp
+        tests/rule_configuration_tests.cpp
+        tests/rule_change_tests.cpp
         tests/economic_rules_tests.cpp
         tests/victory_tests.cpp
         tests/speed_die_tests.cpp

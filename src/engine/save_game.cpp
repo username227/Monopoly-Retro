@@ -1,4 +1,5 @@
 #include "save_codec.hpp"
+#include "property_game/rule_configuration.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -11,6 +12,7 @@ namespace property_game {
 namespace {
 
 constexpr std::array<std::uint8_t, 8> magic{{'P','T','G','S','A','V','E',0}};
+constexpr std::array<std::uint8_t, 8> configuration_magic{{'P','T','R','C','O','N','F',0}};
 constexpr std::size_t header_size = 32;
 constexpr std::uint64_t collection_limit = 1000000;
 constexpr std::uint64_t string_limit = 1024U * 1024U;
@@ -106,7 +108,7 @@ template<class E> constexpr auto enum_max() {
     else if constexpr (std::is_same_v<E, VictoryMode>) return VictoryMode::timed;
     else if constexpr (std::is_same_v<E, VictoryReason>) return VictoryReason::time_limit;
     else if constexpr (std::is_same_v<E, LuckDirection>) return LuckDirection::unlucky;
-    else if constexpr (std::is_same_v<E, AuditKind>) return AuditKind::automatic_intervention;
+    else if constexpr (std::is_same_v<E, AuditKind>) return AuditKind::rule_change;
     else if constexpr (std::is_same_v<E, StalemateKind>) return StalemateKind::cash_and_buildings;
     else {
         static_assert(std::is_same_v<E, SpaceId> || std::is_same_v<E, PlayerId> || std::is_same_v<E, GroupId>);
@@ -330,6 +332,9 @@ GameState SaveCodec::decode(std::span<const std::uint8_t> bytes) {
     if (format >= 4) fields_v4(ar,g);
     if (format >= 5) fields_v5(ar,g);
     else g.speed_rng_ = DiceGenerator(g.initial_seed_ ^ UINT64_C(0xe9c7b149d62a830f));
+    if (format < 6 && std::any_of(g.audit_history_.begin(),g.audit_history_.end(),
+        [](const auto& a){return a.kind == AuditKind::rule_change;}))
+        invalid("Rule-change history requires save version six");
     if (ar.remaining() != 0) invalid("Trailing data in save payload");
     validate(g);
     return g;
@@ -349,8 +354,8 @@ std::filesystem::path save_slot_path(const std::filesystem::path& directory, uns
     if (slot == 0 || slot > default_save_slots) throw SaveError("Save slot must be 1 through 10");
     return directory / ("slot-" + std::to_string(slot) + ".ptgs");
 }
-void save_game(const GameState& game, const std::filesystem::path& file) {
-    const auto bytes = serialize_game(game);
+namespace {
+void write_payload(const SaveBytes& bytes, const std::filesystem::path& file, std::string_view prefix) {
     if (file.filename().empty()) throw SaveError("Missing save filename");
     auto parent = file.parent_path();
     if (parent.empty()) parent = ".";
@@ -358,7 +363,7 @@ void save_game(const GameState& game, const std::filesystem::path& file) {
     // Concurrent saves never share a temporary file; no deletion of the target.
     std::filesystem::path temp;
     for (unsigned retry=0;retry<16U;++retry) {
-        const auto candidate = parent / (".ptgs-tmp-" + std::to_string(new_game_seed()));
+        const auto candidate = parent / (std::string(prefix) + std::to_string(new_game_seed()));
         std::error_code ec;
         if (std::filesystem::create_directory(candidate,ec)) { temp = candidate; break; }
         if (ec && ec != std::errc::file_exists) throw SaveError("Cannot create save staging directory: " + ec.message());
@@ -379,7 +384,7 @@ void save_game(const GameState& game, const std::filesystem::path& file) {
     std::filesystem::rename(staging,file,ec); // POSIX-equivalent atomic replacement
     if (ec) throw SaveError("Cannot replace save: " + ec.message());
 }
-GameState load_game(const std::filesystem::path& file) {
+SaveBytes read_payload(const std::filesystem::path& file) {
     std::ifstream in(file,std::ios::binary | std::ios::ate);
     if (!in) throw SaveError("Cannot open save file");
     const auto pos = in.tellg();
@@ -388,7 +393,64 @@ GameState load_game(const std::filesystem::path& file) {
     in.seekg(0);
     in.read(reinterpret_cast<char*>(bytes.data()),static_cast<std::streamsize>(bytes.size()));
     if (!in || in.peek() != std::char_traits<char>::eof()) throw SaveError("Could not read complete save");
-    return deserialize_game(bytes);
+    return bytes;
+}
+
+// Configuration v1 explicitly contains all 47 fields. It has its own
+// version and magic; session-specific fields and runtime audit are absent.
+template<class A> void configuration_fields(A& ar, RuleConfiguration& configuration) {
+    auto& r=configuration.rules;
+    ar(configuration.name,r,r.free_parking_fixed_reward,r.free_parking_tax_jackpot,
+       r.go_landing_bonus,r.snake_eyes_reward,r.starting_deeds_per_player,
+       r.starting_deeds_paid,r.victory_mode,r.time_limit_ms,r.speed_die_enabled,r.speed_die_extra_cash);
+}
+} // namespace
+
+void save_game(const GameState& game, const std::filesystem::path& file) {
+    write_payload(serialize_game(game),file,".ptgs-tmp-");
+}
+GameState load_game(const std::filesystem::path& file) {
+    return deserialize_game(read_payload(file));
+}
+
+SaveBytes serialize_rule_configuration(const RuleConfiguration& configuration) {
+    try {
+        validate_rule_configuration(configuration);
+        auto copy=configuration;
+        Archive<false> ar;
+        configuration_fields(ar,copy);
+        SaveBytes bytes(configuration_magic.begin(),configuration_magic.end());
+        header_number(bytes,rule_configuration_version);
+        header_number(bytes,static_cast<std::uint64_t>(ar.output.size()));
+        header_number(bytes,checksum(ar.output));
+        bytes.insert(bytes.end(),ar.output.begin(),ar.output.end());
+        return bytes;
+    } catch (const SaveError&) { throw; }
+      catch (const std::exception& e) { throw SaveError(std::string("Cannot serialize configuration: ")+e.what()); }
+}
+RuleConfiguration deserialize_rule_configuration(std::span<const std::uint8_t> bytes) {
+    try {
+        if (bytes.size()<header_size || bytes.size()>maximum_save_bytes ||
+            !std::equal(configuration_magic.begin(),configuration_magic.end(),bytes.begin()))
+            invalid("Not a supported rule configuration");
+        if (header_number(bytes,8)!=rule_configuration_version) invalid("Unsupported configuration version");
+        const auto body=bytes.subspan(header_size);
+        if (header_number(bytes,16)!=body.size() || header_number(bytes,24)!=checksum(body))
+            invalid("Configuration length or checksum mismatch");
+        RuleConfiguration configuration;
+        Archive<true> ar(body);
+        configuration_fields(ar,configuration);
+        if (ar.remaining()!=0) invalid("Trailing configuration data");
+        validate_rule_configuration(configuration);
+        return configuration;
+    } catch (const SaveError&) { throw; }
+      catch (const std::exception& e) { throw SaveError(std::string("Invalid rule configuration: ")+e.what()); }
+}
+void save_rule_configuration(const RuleConfiguration& configuration, const std::filesystem::path& file) {
+    write_payload(serialize_rule_configuration(configuration),file,".ptrules-tmp-");
+}
+RuleConfiguration load_rule_configuration(const std::filesystem::path& file) {
+    return deserialize_rule_configuration(read_payload(file));
 }
 
 } // namespace property_game

@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -110,9 +111,8 @@ struct InitialFunding {
     const SetupRules& rules, std::size_t player_count);
 
 // Stable identifiers, not translated labels or positional menu indexes.
-// The catalog is a policy description, not an authorization to apply edits.
-// The live rule transaction service in 3.6 will enforce safe boundaries,
-// state checks, audit history and setup locks.
+// The live rule transaction service enforces safe boundaries, state checks,
+// audit history and setup locks using these stable identifiers.
 enum class RuleId {
     starting_cash,
     go_salary,
@@ -173,5 +173,12 @@ struct RuleDescriptor {
 };
 [[nodiscard]] std::span<const RuleDescriptor> rule_catalog() noexcept;
 [[nodiscard]] std::vector<RuleId> changed_rules(const SetupRules& before, const SetupRules& after);
+struct RuleValueChange {
+    RuleId id{};
+    std::string before;
+    std::string after;
+    bool operator==(const RuleValueChange&) const = default;
+};
+[[nodiscard]] std::vector<RuleValueChange> describe_rule_changes(const SetupRules& before, const SetupRules& after);
 
 } // namespace property_game

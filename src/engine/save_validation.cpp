@@ -418,7 +418,15 @@ void SaveCodec::validate(const GameState& g) {
         require(a.sequence == i+1 && a.completed_moves <= g.completed_moves_ &&
                 (i == 0 || a.completed_moves >= g.audit_history_[i-1].completed_moves) &&
                 known_optional(a.turn_player) && known_optional(a.affected_player) && !a.field.empty() &&
-                (r.advanced_controls_enabled || a.kind == AuditKind::automatic_intervention),"Invalid embedded audit history");
+                (r.advanced_controls_enabled || a.kind == AuditKind::automatic_intervention ||
+                 a.kind == AuditKind::rule_change),"Invalid embedded audit history");
+        if (a.kind == AuditKind::rule_change) {
+            const auto catalog = rule_catalog();
+            const auto field = std::find_if(catalog.begin(),catalog.end(),[&](const auto& d){return d.key == a.field;});
+            require(field != catalog.end() && field->policy != RuleChangePolicy::setup_only &&
+                    (field->policy != RuleChangePolicy::advanced_only || r.advanced_controls_enabled) &&
+                    !a.affected_player && a.turn_player && a.before != a.after, "Invalid rule-change audit entry");
+        }
     }
     std::uint64_t last_event = 0;
     for (const auto& event : g.diagnostic_events_) {

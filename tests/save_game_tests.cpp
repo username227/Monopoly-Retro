@@ -245,7 +245,7 @@ TEST_CASE("Corrupt truncated oversized incompatible and structurally invalid sav
     for(std::size_t size:{std::size_t{0},std::size_t{8},std::size_t{31},valid.size()-1}) {
         CHECK_THROWS_AS(deserialize_game(std::span(valid).first(size)),SaveError);
     }
-    auto bad=valid;bad[8]=6;CHECK_THROWS_AS(deserialize_game(bad),SaveError);
+    auto bad=valid;bad[8]=7;CHECK_THROWS_AS(deserialize_game(bad),SaveError);
     bad=valid;bad.back()^=1U;CHECK_THROWS_AS(deserialize_game(bad),SaveError);
     bad=valid;bad.push_back(0);CHECK_THROWS_AS(deserialize_game(bad),SaveError);
     // Recompute checksum for a bad profile string length; parser must still reject.
@@ -382,4 +382,11 @@ TEST_CASE("Version-four saves migrate with speed die disabled and independent se
     CHECK_FALSE(restored.rules().speed_die_enabled);
     CHECK(restored.rules().speed_die_extra_cash==1000);
     CHECK(serialize_game(restored)==current);
+}
+
+TEST_CASE("Version-five sessions migrate to version six without changing the saved state","[save][rule_changes]") {
+    const auto current=serialize_game(started());
+    auto old=current;
+    old[8]=5; // v6 adds an audit kind without changing payload layout
+    CHECK(serialize_game(deserialize_game(old))==current);
 }

@@ -4,6 +4,7 @@
 #include <array>
 #include <functional>
 #include <stdexcept>
+#include <type_traits>
 
 namespace property_game {
 namespace {
@@ -25,11 +26,49 @@ void validate_deck_options(const DeckSetup& deck) {
 struct Entry {
     RuleDescriptor descriptor;
     bool (*changed)(const SetupRules&, const SetupRules&);
+    std::string (*describe)(const SetupRules&);
 };
 template<auto Member> bool differs(const SetupRules& a, const SetupRules& b) {
     return a.*Member != b.*Member;
 }
-#define RULE(name, policy) Entry{{RuleId::name, #name, RuleChangePolicy::policy}, &differs<&SetupRules::name>}
+std::string describe(bool x) { return x ? "true" : "false"; }
+template<class T> std::string describe(T x) {
+    if constexpr (std::is_enum_v<T>) return std::to_string(static_cast<unsigned>(x));
+    else return std::to_string(x);
+}
+std::string describe(IncomeTaxMode x) {
+    switch (x) {
+    case IncomeTaxMode::choice: return "choice";
+    case IncomeTaxMode::flat: return "flat";
+    case IncomeTaxMode::percentage: return "percentage";
+    case IncomeTaxMode::lower: return "lower";
+    }
+    return describe<IncomeTaxMode>(x);
+}
+std::string describe(UtilityRollMode x) { return x == UtilityRollMode::fresh ? "fresh" : "movement"; }
+std::string describe(MortgageTransferMode x) {
+    switch (x) {
+    case MortgageTransferMode::historical_choice: return "historical_choice";
+    case MortgageTransferMode::immediate_redemption: return "immediate_redemption";
+    case MortgageTransferMode::defer: return "defer";
+    }
+    return describe<MortgageTransferMode>(x);
+}
+std::string describe(VictoryMode x) {
+    switch (x) {
+    case VictoryMode::last_survivor: return "last_survivor";
+    case VictoryMode::first_bankruptcy: return "first_bankruptcy";
+    case VictoryMode::timed: return "timed";
+    }
+    return describe<VictoryMode>(x);
+}
+template<class T> std::string describe(const std::optional<T>& x) { return x ? describe(*x) : "none"; }
+std::string describe(const DeckSetup& x) {
+    return "edition=" + describe(x.edition) + ", shuffle=" + describe(x.shuffle) +
+        ", custom cards=" + std::to_string(x.custom_cards.size());
+}
+template<auto Member> std::string describe_member(const SetupRules& r) { return describe(r.*Member); }
+#define RULE(name, policy) Entry{{RuleId::name, #name, RuleChangePolicy::policy}, &differs<&SetupRules::name>, &describe_member<&SetupRules::name>}
 constexpr auto entries = std::array{
     RULE(starting_cash, setup_only),
     RULE(go_salary, prospective),
@@ -226,6 +265,13 @@ std::vector<RuleId> changed_rules(const SetupRules& before, const SetupRules& af
     std::vector<RuleId> result;
     for (const auto& entry : entries)
         if (entry.changed(before, after)) result.push_back(entry.descriptor.id);
+    return result;
+}
+std::vector<RuleValueChange> describe_rule_changes(const SetupRules& before, const SetupRules& after) {
+    std::vector<RuleValueChange> result;
+    for (const auto& entry : entries)
+        if (entry.changed(before, after))
+            result.push_back({entry.descriptor.id,entry.describe(before),entry.describe(after)});
     return result;
 }
 } // namespace property_game

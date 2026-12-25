@@ -279,6 +279,19 @@ struct BankState {
     Money parking_escrow{};
     std::optional<std::uint32_t> houses_available;
     std::optional<std::uint32_t> hotels_available;
+    bool operator==(const BankState&) const = default;
+};
+
+// Preview contains actual rule differences and resulting balances/inventory.
+// A later apply re-stages and compares the preview before committing.
+struct RuleChangePreview {
+    std::vector<RuleValueChange> changes;
+    BankState bank_after;
+    std::uint64_t completed_moves{};
+    std::optional<PlayerId> turn_player;
+    std::uint32_t consecutive_doubles{};
+    bool ends_game{};
+    bool operator==(const RuleChangePreview&) const = default;
 };
 
 class GameState {
@@ -294,6 +307,8 @@ public:
 
     [[nodiscard]] const BoardDefinition& board() const noexcept { return board_; }
     [[nodiscard]] const SetupRules& rules() const noexcept { return rules_; }
+    [[nodiscard]] RuleChangePreview preview_rule_changes(const SetupRules& desired) const;
+    void apply_rule_changes(const SetupRules& desired, const RuleChangePreview& confirmed);
     [[nodiscard]] const std::vector<PlayerState>& players() const noexcept { return players_; }
     [[nodiscard]] const PlayerState& player(PlayerId id) const;
     [[nodiscard]] const PropertyState& property(SpaceId id) const;
@@ -452,6 +467,7 @@ private:
     StalemateCounters stalemate_counters_;
     std::optional<StalemateNotice> pending_stalemate_;
     std::uint64_t last_stalemate_id_{};
+    RuleChangePreview stage_rule_changes(const SetupRules& desired);
     void require_advanced_boundary(bool allow_finished = false) const;
     void audit(AuditKind kind, std::optional<PlayerId> id, std::string field,
                std::string before, std::string after);

@@ -31,7 +31,7 @@ struct AdvancedPlayerSettings {
     bool operator==(const AdvancedPlayerSettings&) const = default;
 };
 
-enum class AuditKind { advanced_edit, manual_intervention, automatic_intervention };
+enum class AuditKind { advanced_edit, manual_intervention, automatic_intervention, rule_change };
 struct AuditEntry {
     std::uint64_t sequence{};
     std::uint64_t completed_moves{};
