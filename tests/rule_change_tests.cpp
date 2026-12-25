@@ -33,14 +33,14 @@ TEST_CASE("Prospective rule changes are atomic individually audited and persiste
     const auto before=serialize_game(g);
     const auto preview=g.preview_rule_changes(desired);
     CHECK(serialize_game(g)==before);
-    REQUIRE(preview.changes.size()==3);
+    REQUIRE(preview.changes.size()==3U);
     CHECK(preview.changes[0].id==RuleId::go_salary);
     CHECK(preview.changes[0].before=="200");
     CHECK(preview.changes[0].after=="350");
     g.apply_rule_changes(desired,preview);
     CHECK(changed_rules(g.rules(),desired).empty());
     CHECK_FALSE(g.rules().advanced_controls_enabled);
-    REQUIRE(g.audit_history().size()==3);
+    REQUIRE(g.audit_history().size()==3U);
     for(const auto& e:g.audit_history()) {CHECK(e.kind==AuditKind::rule_change);CHECK(e.turn_player==a);}
     const auto after=serialize_game(g);
     const auto restored=deserialize_game(after);
@@ -72,7 +72,7 @@ TEST_CASE("Setup locks and advanced-only rules cannot be bypassed by a multi-fie
     auto advanced=start(advanced_rules);r=advanced.rules();r.diagnostic_log_enabled=true;
     commit(advanced,r);
     CHECK(advanced.rules().diagnostic_log_enabled);
-    CHECK(advanced.audit_history().size()==1);
+    CHECK(advanced.audit_history().size()==1U);
 }
 
 TEST_CASE("Rule edits never interrupt pending actions and reject stale previews","[rule_changes]") {
@@ -122,17 +122,17 @@ TEST_CASE("Building limit and group policy changes reject incompatible existing 
     desired=g.rules();desired.require_complete_group=true;reject(g,desired);
     desired=g.rules();desired.require_even_building=true;reject(g,desired);
     desired=g.rules();desired.house_limit=2;commit(g,desired);
-    CHECK(g.bank().houses_available==0);
+    CHECK(g.bank().houses_available==0U);
     desired.house_limit=0;commit(g,desired);
     CHECK_FALSE(g.bank().houses_available);
-    CHECK(g.property(at(6)).development_costs.size()==2);
+    CHECK(g.property(at(6)).development_costs.size()==2U);
     build(g,at(6),3);build(g,at(8),5);
-    CHECK(g.bank().hotels_available==10);
+    CHECK(g.bank().hotels_available==10U);
     desired=g.rules();desired.hotel_limit=1;reject(g,desired);
     desired.hotel_limit=2;commit(g,desired);
-    CHECK(g.bank().hotels_available==0);
+    CHECK(g.bank().hotels_available==0U);
     desired.house_limit=1;commit(g,desired); // two hotels use no houses
-    CHECK(g.bank().houses_available==1);
+    CHECK(g.bank().houses_available==1U);
     CHECK(serialize_game(deserialize_game(serialize_game(g)))==serialize_game(g));
 }
 
@@ -167,12 +167,12 @@ TEST_CASE("Dice edits enforce completed turns queued overrides and speed-die com
 TEST_CASE("Anti-stalemate switches reset counters and ordinary solo continuation can be ended","[rule_changes]") {
     SetupRules r;r.first_stalemate_enabled=true;r.second_stalemate_enabled=true;r.continue_with_sole_survivor=true;
     auto g=start(r);buy(g,a,{1,2});
-    CHECK(g.stalemate_counters().first_moves==1);
-    CHECK(g.stalemate_counters().second_moves==1);
+    CHECK(g.stalemate_counters().first_moves==1U);
+    CHECK(g.stalemate_counters().second_moves==1U);
     auto desired=g.rules();desired.first_stalemate_enabled=false;desired.second_stalemate_enabled=false;
     commit(g,desired);
-    CHECK(g.stalemate_counters().first_moves==0);
-    CHECK(g.stalemate_counters().second_moves==0);
+    CHECK(g.stalemate_counters().first_moves==0U);
+    CHECK(g.stalemate_counters().second_moves==0U);
     // B owns no deeds, so resignation has no remaining auction.
     g.resign(b,true);
     REQUIRE(g.current_player()==a);

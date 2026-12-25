@@ -14,7 +14,7 @@ struct Temp {
 }
 
 TEST_CASE("Built-in rule presets are independent validated snapshots","[configuration]") {
-    REQUIRE(rule_presets().size()==7);
+    REQUIRE(rule_presets().size()==7U);
     for (const auto& descriptor : rule_presets()) {
         auto config=make_rule_preset(descriptor.id);
         CHECK(config.name==descriptor.name);
@@ -51,15 +51,15 @@ TEST_CASE("Built-in rule presets are independent validated snapshots","[configur
     CHECK(popular.jailed_can_trade);
     CHECK(popular.first_circuit_required);
     const auto short_rules=make_rule_preset(RulePreset::short_game).rules;
-    CHECK(short_rules.starting_deeds_per_player==3);
+    CHECK(short_rules.starting_deeds_per_player==3U);
     CHECK_FALSE(short_rules.starting_deeds_paid);
-    CHECK(short_rules.houses_before_hotel==3);
-    CHECK(short_rules.jail_attempt_limit==1);
+    CHECK(short_rules.houses_before_hotel==3U);
+    CHECK(short_rules.jail_attempt_limit==1U);
     CHECK(short_rules.victory_mode==VictoryMode::first_bankruptcy);
     auto timed=make_rule_preset(RulePreset::timed_game,12345).rules;
-    CHECK(timed.time_limit_ms==12345);
+    CHECK(timed.time_limit_ms==12345U);
     CHECK(timed.starting_deeds_paid);
-    CHECK(timed.starting_deeds_per_player==2);
+    CHECK(timed.starting_deeds_per_player==2U);
     CHECK_THROWS(make_rule_preset(RulePreset::timed_game,0));
     auto speed=make_rule_preset(RulePreset::speed_die).rules;
     CHECK(speed.speed_die_enabled);
