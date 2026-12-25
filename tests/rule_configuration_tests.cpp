@@ -17,7 +17,7 @@ TEST_CASE("Built-in rule presets are independent validated snapshots","[configur
     REQUIRE(rule_presets().size()==7U);
     for (const auto& descriptor : rule_presets()) {
         auto config=make_rule_preset(descriptor.id);
-        CHECK(config.name==descriptor.name);
+        CHECK(config.name==std::string(descriptor.name));
         CHECK_NOTHROW(validate_new_game_rules(make_us_board(),config.rules,6));
         CHECK_FALSE(config.rules.advanced_controls_enabled);
         CHECK_FALSE(config.rules.diagnostic_log_enabled);
