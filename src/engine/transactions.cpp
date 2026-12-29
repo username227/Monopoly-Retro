@@ -216,6 +216,10 @@ void GameState::pass_auction(PlayerId id) {
     *this = std::move(next);
 }
 
+Money GameState::quote_ordinary_rent(SpaceId space, std::uint32_t dice_total) const {
+    return calculate_rent(space,dice_total);
+}
+
 Money GameState::calculate_rent(SpaceId space, std::uint32_t dice_total) const {
     const auto& definition = board_.by_id(space).deed.value();
     const auto& state = property(space);

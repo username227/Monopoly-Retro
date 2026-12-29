@@ -1,0 +1,255 @@
+#include "property_game/acquisition_ai.hpp"
+
+#include <algorithm>
+#include <limits>
+#include <stdexcept>
+
+namespace property_game {
+namespace {
+constexpr Money money_max=std::numeric_limits<Money>::max();
+
+// Valuation is advisory, not an accounting transaction. Saturate heuristic
+// quantities for extreme custom boards; real transactions use checked engine math.
+Money sat_add(Money a,Money b) noexcept {
+    return a>money_max-b?money_max:a+b;
+}
+Money sat_multiply(Money amount,std::uint32_t factor) noexcept {
+    return factor!=0U && amount>money_max/factor?money_max:amount*factor;
+}
+Money percentage(Money amount,std::uint32_t percent) noexcept {
+    return sat_add(sat_multiply(amount/100,percent),
+        (amount%100)*percent/100);
+}
+Money positive_difference(Money a,Money b) noexcept { return a>b?a-b:0; }
+
+Money standalone_rent(const DeedDefinition& deed,std::uint32_t mean_dice) {
+    if(const auto* s=std::get_if<StreetRents>(&deed.rents)) return s->by_level[0];
+    if(const auto* r=std::get_if<RailroadRents>(&deed.rents)) return r->by_count[0];
+    return sat_multiply(static_cast<Money>(mean_dice),std::get<UtilityRents>(deed.rents).dice_multiplier[0]);
+}
+
+Money opposing_rent(const GameState& game,PlayerId actor,const SpaceDefinition& space,std::uint32_t dice) {
+    if(!space.deed) return 0;
+    const auto& property=game.property(space.id);
+    if(!property.owner || *property.owner==actor) return 0;
+    try {return game.quote_ordinary_rent(space.id,dice);}
+    catch(const std::overflow_error&) {return money_max;}
+}
+
+void risk_facts(const GameState& game,PlayerId actor,AcquisitionOpportunity& facts) {
+    const auto sides=game.rules().dice_sides;
+    const auto speed_bonus=game.speed_die_active(actor)?3U:0U;
+    for(const auto& space:game.board().spaces()) {
+        const auto utility_bonus=game.rules().utility_roll_mode==UtilityRollMode::fresh?0U:speed_bonus;
+        facts.peak_opponent_rent=std::max(facts.peak_opponent_rent,
+            opposing_rent(game,actor,space,2U*sides+utility_bonus));
+    }
+    // Exact ordered-pair weights for a hypothetical next regular roll from
+    // the actor's public square. No card chains, jail timing, Speed Die
+    // follow-ups or future development are simulated. Fresh utilities use
+    // mean dice separately, not a random supplementary roll.
+    const auto position=game.board().position_of(game.player(actor).location);
+    const auto count=game.board().spaces().size();
+    const auto denominator=static_cast<Money>(sides)*sides;
+    Money whole=0,remainder=0;
+    for(std::uint32_t total=2;total<=2U*sides;++total) {
+        const auto weight=static_cast<Money>(total<=sides+1U?total-1U:2U*sides+1U-total);
+        const auto& space=game.board().at_position((position+total)%count);
+        const auto dice=space.kind==SpaceKind::utility &&
+            game.rules().utility_roll_mode==UtilityRollMode::fresh?sides+1U:total;
+        const auto rent=opposing_rent(game,actor,space,dice);
+        whole=sat_add(whole,(rent/denominator)*weight);
+        remainder+=(rent%denominator)*weight;
+    }
+    facts.expected_next_roll_rent=sat_add(whole,remainder/denominator);
+}
+
+// Match development serials across all changed sites rather than charging for
+// moved units. Subtract actual capped refund before saturating remaining cost.
+Money redistribution_loss(const DevelopmentPlan& plan) {
+    Money refund=plan.refund_paid;
+    Money loss=0;
+    for(const auto& change:plan.changes) {
+        for(const auto& unit:change.before) {
+            const auto retained=std::any_of(plan.changes.begin(),plan.changes.end(),[&](const auto& candidate){
+                return std::any_of(candidate.after.begin(),candidate.after.end(),
+                    [&](const auto& after){return after.serial==unit.serial;});
+            });
+            if(retained) continue;
+            const auto covered=std::min(refund,unit.cost);
+            refund-=covered;
+            loss=sat_add(loss,unit.cost-covered);
+        }
+    }
+    return loss;
+}
+
+struct Weights {
+    std::uint32_t preferred_base, omitted_base, progress, complete, block, reserve, peak, expected, yield;
+};
+Weights weights(AiDifficulty difficulty) {
+    switch(difficulty) {
+    // Easy buys relatively freely, protects less liquidity and assigns less
+    // strategic value to completion/blocking. Hard reserves more and values
+    // exceptional opportunities, not generally every expensive deed.
+    case AiDifficulty::easy: return {105,85,5,25,10,25,25,50,100};
+    case AiDifficulty::normal: return {100,75,10,50,20,50,50,100,200};
+    case AiDifficulty::hard: return {100,70,15,70,35,75,75,150,300};
+    }
+    throw std::invalid_argument("Invalid AI difficulty");
+}
+
+void validate_facts(const AcquisitionOpportunity& f) {
+    const auto nonnegative=[](Money value){return value>=0;};
+    if(!nonnegative(f.list_price) || !nonnegative(f.cash) || !nonnegative(f.standalone_rent) ||
+        !nonnegative(f.go_salary) || !nonnegative(f.tax_and_jail_buffer) ||
+        !nonnegative(f.peak_opponent_rent) || !nonnegative(f.expected_next_roll_rent) ||
+        !nonnegative(f.redistribution_loss) ||
+        (f.offered_price && !nonnegative(*f.offered_price)) ||
+        (f.cash_after && (!f.offered_price || !nonnegative(*f.cash_after))) ||
+        f.group_size==0U || f.group_size>BoardDefinition::space_count ||
+        f.own_group_count>=f.group_size || f.largest_opponent_group_count>=f.group_size ||
+        f.own_group_count+f.largest_opponent_group_count>=f.group_size)
+        throw std::invalid_argument("Invalid AI acquisition facts");
+}
+}
+
+std::optional<AcquisitionOpportunity> acquisition_opportunity(const GameState& game) {
+    const auto context=decision_context(game);
+    if(!context) return std::nullopt;
+    const auto actor=context->actor;
+    std::optional<SpaceId> target;
+    std::optional<Money> price;
+    if(context->phase==TurnPhase::awaiting_landing) {
+        const auto& space=game.board().by_id(game.pending_landing()->space);
+        if(!space.deed || game.property(space.id).owner) return std::nullopt;
+        target=space.id;
+        price=space.deed->price;
+    } else if(context->phase==TurnPhase::awaiting_auction) {
+        target=game.auction()->space;
+        price=game.minimum_bid();
+    } else return std::nullopt;
+    const auto& deed=game.board().by_id(*target).deed.value();
+    AcquisitionOpportunity facts{};
+    facts.space=*target;
+    facts.group=deed.group;
+    facts.list_price=deed.price;
+    facts.cash=game.player(actor).cash;
+    facts.standalone_rent=standalone_rent(deed,game.rules().dice_sides+1U);
+    facts.go_salary=game.rules().go_salary;
+    const auto tax=effective_tax_rules(game.rules(),game.board().taxes());
+    // Percentage-only tax depends on wealth; this is deliberately a simple
+    // fixed-expense reserve proxy, not a tax bill or debt calculation.
+    facts.tax_and_jail_buffer=std::max(tax.luxury_tax,game.rules().jail_fine);
+    if(game.rules().income_tax_mode!=IncomeTaxMode::percentage)
+        facts.tax_and_jail_buffer=std::max(facts.tax_and_jail_buffer,tax.income_flat);
+    for(const auto& space:game.board().spaces()) {
+        if(space.deed && space.deed->group==deed.group) {
+            ++facts.group_size;
+            if(game.property(space.id).owner==actor) ++facts.own_group_count;
+        }
+    }
+    for(const auto& p:game.players()) {
+        if(!p.active || p.id==actor) continue;
+        std::uint32_t owned=0;
+        for(const auto& space:game.board().spaces()) {
+            if(space.deed && space.deed->group==deed.group && game.property(space.id).owner==p.id) ++owned;
+        }
+        facts.largest_opponent_group_count=std::max(facts.largest_opponent_group_count,owned);
+    }
+    risk_facts(game,actor,facts);
+    facts.offered_price=price;
+    if(price) {
+        try {
+            const auto preview=context->phase==TurnPhase::awaiting_landing?
+                game.preview_purchase(actor):game.preview_bid(actor,*price);
+            facts.cash_after=preview.cash_after;
+            facts.redistribution_loss=redistribution_loss(preview.development);
+        } catch(const std::logic_error&) {
+            // Not a legal/funded acquisition. Pass/decline remains available.
+        } catch(const std::overflow_error&) {
+            // A real engine transaction cannot represent this quote.
+        }
+    }
+    return facts;
+}
+
+AcquisitionEvaluation evaluate_acquisition(const AcquisitionOpportunity& f,
+    const AiPersonality& personality,const AdvancedPlayerSettings& settings) {
+    validate_facts(f);
+    const auto w=weights(personality.difficulty);
+    const auto preference=settings.stupid?personality.preferences.end():
+        std::find(personality.preferences.begin(),personality.preferences.end(),f.group);
+    const auto preferred=preference!=personality.preferences.end();
+    const auto rank=preferred?static_cast<std::uint32_t>(preference-personality.preferences.begin()):0U;
+    // An omitted group receives no preference premium and is an opportunistic
+    // bargain/defensive target, not something the AI actively pursues.
+    std::uint32_t factor=settings.stupid?w.preferred_base:
+        preferred?w.preferred_base+20U-2U*std::min(rank,9U):w.omitted_base;
+    factor+=w.progress*std::min(f.own_group_count,3U);
+    if(f.own_group_count!=0U && f.own_group_count+1U==f.group_size) factor+=w.complete;
+    if(f.largest_opponent_group_count!=0U && f.largest_opponent_group_count+1U==f.group_size) factor+=w.block;
+    const auto yield=std::min(percentage(f.list_price,20U),percentage(f.standalone_rent,w.yield));
+    const auto value=sat_add(percentage(f.list_price,factor),yield);
+    const auto reserve=std::max({percentage(f.go_salary,w.reserve),
+        percentage(f.tax_and_jail_buffer,w.reserve),percentage(f.peak_opponent_rent,w.peak),
+        percentage(f.expected_next_roll_rent,w.expected)});
+    // Do not pledge future development refunds or speculative mortgages to
+    // finance a bid. Actual preview needs to preserve the reserve as well.
+    const auto ceiling=std::min(positive_difference(value,f.redistribution_loss),
+        positive_difference(f.cash,reserve));
+    const bool acceptable=f.offered_price && f.cash_after && value>=f.redistribution_loss &&
+        *f.offered_price<=ceiling && *f.offered_price<=f.cash &&
+        (*f.cash_after>=reserve || (*f.offered_price==0 && *f.cash_after>=f.cash));
+    return {value,reserve,ceiling,acceptable};
+}
+
+std::optional<DecisionAction> RuleBasedAcquisitionPolicy::choose(
+    const AiPersonality&,const AdvancedPlayerSettings&,const DecisionContext&,
+    const std::vector<DecisionAction>&) const {
+    return std::nullopt; // No strategic policy outside acquisition in 4.2.
+}
+
+std::optional<DecisionAction> RuleBasedAcquisitionPolicy::choose_with_acquisition(
+    const AiPersonality& personality,const AdvancedPlayerSettings& settings,const DecisionContext& context,
+    const std::vector<DecisionAction>& actions,const std::optional<AcquisitionOpportunity>& opportunity) const {
+    if(!opportunity) return std::nullopt;
+    const auto e=evaluate_acquisition(*opportunity,personality,settings);
+    const auto find=[&](DecisionKind kind)->std::optional<DecisionAction> {
+        const auto action=std::find_if(actions.begin(),actions.end(),[kind](const auto& a){return a.kind==kind;});
+        if(action==actions.end()) return std::nullopt;
+        return *action;
+    };
+    if(context.phase==TurnPhase::awaiting_auction) {
+        if(e.acceptable) {
+            const auto bid=find(DecisionKind::auction_minimum_bid);
+            if(bid && bid->amount==opportunity->offered_price) return bid;
+        }
+        return find(DecisionKind::auction_pass);
+    }
+    if(context.phase==TurnPhase::awaiting_landing) {
+        if(e.acceptable) {
+            if(const auto purchase=find(DecisionKind::purchase)) return purchase;
+        }
+        return find(DecisionKind::decline_purchase);
+    }
+    return std::nullopt;
+}
+
+std::optional<DecisionAction> step_ai_acquisition(GameState& game) {
+    const auto context=decision_context(game);
+    if(!context || (context->phase!=TurnPhase::awaiting_landing && context->phase!=TurnPhase::awaiting_auction))
+        return std::nullopt;
+    const auto choice=choose_ai_action(game,RuleBasedAcquisitionPolicy{});
+    if(!choice) return std::nullopt;
+    const auto actor=context->actor;
+    switch(choice->kind) {
+    case DecisionKind::purchase: game.purchase_landing(actor,game.preview_purchase(actor)); break;
+    case DecisionKind::decline_purchase: game.decline_landing(actor); break;
+    case DecisionKind::auction_minimum_bid: game.bid(actor,*choice->amount,game.preview_bid(actor,*choice->amount)); break;
+    case DecisionKind::auction_pass: game.pass_auction(actor); break;
+    default: throw std::logic_error("Non-acquisition action selected");
+    }
+    return choice;
+}
+} // namespace property_game

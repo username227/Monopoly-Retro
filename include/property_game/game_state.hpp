@@ -316,6 +316,10 @@ public:
     [[nodiscard]] const std::vector<PlayerState>& players() const noexcept { return players_; }
     [[nodiscard]] const PlayerState& player(PlayerId id) const;
     [[nodiscard]] const PropertyState& property(SpaceId id) const;
+    // Ordinary hypothetical rent on an owned deed for an explicit dice total.
+    // No card multiplier, random draw, payment or state mutation; returns zero
+    // for unowned/mortgaged/non-rent-eligible deeds. Caller excludes own rent.
+    [[nodiscard]] Money quote_ordinary_rent(SpaceId id, std::uint32_t dice_total) const;
     [[nodiscard]] const SquareStatistics& square_statistics(SpaceId id) const;
     [[nodiscard]] const PlayerFinanceStatistics& player_statistics(PlayerId id) const;
     [[nodiscard]] WealthSnapshot wealth(PlayerId id) const;

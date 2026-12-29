@@ -93,13 +93,20 @@ std::vector<DecisionAction> decision_actions(const GameState& g) {
     }
     return result;
 }
+std::optional<DecisionAction> AiPolicy::choose_with_acquisition(
+    const AiPersonality& personality, const AdvancedPlayerSettings& settings,
+    const DecisionContext& context, const std::vector<DecisionAction>& actions,
+    const std::optional<AcquisitionOpportunity>&) const {
+    return choose(personality,settings,context,actions);
+}
+
 std::optional<DecisionAction> choose_ai_action(const GameState& g,const AiPolicy& policy) {
     const auto context=decision_context(g);
     if(!context || g.player(context->actor).setup.controller==ControllerKind::human) return std::nullopt;
     const auto& p=g.player(context->actor);
     if(!p.personality) throw std::logic_error("AI seat has no personality");
     const auto actions=decision_actions(g);
-    const auto selected=policy.choose(*p.personality,p.advanced,*context,actions);
+    const auto selected=policy.choose_with_acquisition(*p.personality,p.advanced,*context,actions,acquisition_opportunity(g));
     if(selected && std::find(actions.begin(),actions.end(),*selected)==actions.end())
         throw std::logic_error("AI policy selected an unavailable action");
     return selected;

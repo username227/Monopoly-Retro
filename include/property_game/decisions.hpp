@@ -28,6 +28,29 @@ struct DecisionAction {
     bool operator==(const DecisionAction&) const = default;
 };
 
+// Public, read-only acquisition facts. A missing offered price means no
+// representable bid; a missing cash_after means that quote is not legal.
+// No complete GameState/player settings of opponents or hidden RNG are passed.
+struct AcquisitionOpportunity {
+    SpaceId space{};
+    GroupId group{};
+    Money list_price{};
+    Money cash{};
+    Money standalone_rent{};
+    Money go_salary{};
+    Money tax_and_jail_buffer{};
+    Money peak_opponent_rent{};
+    Money expected_next_roll_rent{};
+    std::uint32_t group_size{};
+    std::uint32_t own_group_count{};
+    std::uint32_t largest_opponent_group_count{};
+    std::optional<Money> offered_price{};
+    std::optional<Money> cash_after{};
+    Money redistribution_loss{};
+    bool operator==(const AcquisitionOpportunity&) const = default;
+};
+[[nodiscard]] std::optional<AcquisitionOpportunity> acquisition_opportunity(const GameState& game);
+
 // The initial finite action set includes mandatory decisions and confirmed
 // minimum bids. Optional financing, strategic bid sizes, individual mortgage
 // choices, construction and negotiation are expanded in subsequent checkpoints.
@@ -42,6 +65,12 @@ public:
     [[nodiscard]] virtual std::optional<DecisionAction> choose(
         const AiPersonality& personality, const AdvancedPlayerSettings& settings,
         const DecisionContext& context, const std::vector<DecisionAction>& actions) const = 0;
+    // Older simple policies remain valid. Strategic policies can inspect the
+    // sanitized acquisition facts rather than receiving the full game state.
+    [[nodiscard]] virtual std::optional<DecisionAction> choose_with_acquisition(
+        const AiPersonality& personality, const AdvancedPlayerSettings& settings,
+        const DecisionContext& context, const std::vector<DecisionAction>& actions,
+        const std::optional<AcquisitionOpportunity>& opportunity) const;
 };
 
 // Invoke only for a computer-controlled acting seat; reject a policy result

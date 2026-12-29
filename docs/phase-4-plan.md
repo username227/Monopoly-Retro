@@ -24,3 +24,29 @@ This phase implements the AI requirements in the [Phase 1 functional specificati
 Verification includes 10,000 fixed seeds for trial distribution and exact reproducibility, profile validation and custom interests, setup and lock behavior, ordinary RNG/deck isolation, versioned migration and erroneous preference rejection, actual actor routing and policy result validation. The Phase 2/3 integration cases remain intact. Complete production AI and balance/performance testing are not yet implemented.
 
 Local verification: all 250 CTest cases passed in Debug (17.77 s) and Release (2.19 s), with warnings treated as errors.
+
+## Checkpoint 4.2 — purchasing, auctions, risk and cash reserves
+
+The acquisition policy uses only public deed, ownership, development, location, cash and rule information plus the engine's legal acquisition preview. It neither inspects the next random outcome nor changes the rules, luck, or ordinary random streams. The same policy handles a direct purchase and the actual acting bidder in a property auction; humans are never dispatched automatically. `step_ai_acquisition` performs one synchronous decision through the existing confirmed purchase/bid, decline or pass commands. Other phases remain unautomated.
+
+The following trial weights are percentages, not probabilities or rule settings; calibration is deferred to the difficulty and full-game checkpoints.
+
+| Parameter | Easy | Normal | Hard |
+|---|---:|---:|---:|
+| Preferred deed base (% list price) | 105 | 100 | 100 |
+| Omitted group base (% list price) | 85 | 75 | 70 |
+| Per owned deed in group (up to three, % list) | 5 | 10 | 15 |
+| Complete own group (% list) | 25 | 50 | 70 |
+| Block opponent completion (% list) | 10 | 20 | 35 |
+| Salary and fixed expense reserve factor | 25 | 50 | 75 |
+| Peak opposing rent reserve factor | 25 | 50 | 75 |
+| Next-roll expected rent reserve factor | 50 | 100 | 150 |
+| Standalone rent valuation factor | 100 | 200 | 300 |
+
+- A listed preference adds 20 percentage points for first choice, decreasing by two per rank (minimum two). Omitted groups can still be valuable bargains or defensive acquisitions, not absolute prohibitions. The Stupid trait has no preference premium or omission discount in this checkpoint; its distinctive strategy is refined in 4.5. Ownership counts include mortgaged titles, railroads and utilities. Standalone rent uplift is capped at 20% of price.
+- Reserve the maximum of the weighted GO salary, the largest fixed expense (luxury tax, jail fine, and flat income tax when available), maximum public opposing rent and weighted expected next-roll opposing rent. For percentage-only income tax the reserve is a proxy rather than a wealth-based tax prediction. A read-only ordinary rent quote uses the actual engine rent rules, including mortgages, jail, grouped holdings and development. Peak utility rent accounts for eligible numeric Speed Die bonuses under the movement-dice setting. The expected rent uses exact regular-dice sum weights from the public current square, rounded down, with the mean fresh roll for fresh utility rent. This is not a multi-turn simulation: card movement, jail timing, Speed Die destination/follow-up choices and potential future improvements are not predicted.
+- Maximum acquisition price is the smaller of nonnegative strategic value less net forced development loss and cash above the reserve. Lost improvement cost counts only removed units (serial identity distinguishes redistribution), less any actual refund. The engine preview must be legal and its resulting cash must preserve the reserve; a free deed may be accepted without worsening an existing shortfall. The policy does not borrow, mortgage other property, or rely on speculative refunds to raise an acquisition budget. Valuation arithmetic saturates on extreme custom values; engine transactions retain their checked accounting.
+- Both purchase and auction use the same valuation and reserve model; a bid is the currently offered legal minimum only, otherwise pass. No automatic jump bids or speculative bidding are introduced. Engine settlement and confirmation remain unchanged. Existing AI policy implementations can use the original decision interface; the richer acquisition opportunity is optional. No save-format changes or card edits are needed.
+- Regression tests exercise priorities, strategic ownership, low cash, varying difficulty, auction actor routing, bank conservation, redistribution loss, developed/mortgaged/jailed rent, utility modes, extreme values, human handoff and deterministic save continuation. Full game integration and strategy balancing remain later checkpoints.
+
+Local verification: all 263 CTest cases passed in Debug (16.11 s) and Release (2.12 s), with warnings treated as errors. The 13 acquisition cases contain 523 assertions.
