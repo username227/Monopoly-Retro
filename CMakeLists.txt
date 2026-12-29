@@ -86,6 +86,7 @@ if(BUILD_TESTING)
         tests/acquisition_ai_tests.cpp
         tests/finance_ai_tests.cpp
         tests/trade_ai_tests.cpp
+        tests/strategy_ai_tests.cpp
         tests/rules_tests.cpp
         tests/rule_configuration_tests.cpp
         tests/rule_change_tests.cpp

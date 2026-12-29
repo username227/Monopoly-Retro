@@ -439,6 +439,9 @@ public:
     void advanced_set_cash(PlayerId id, Money cash);
     void advanced_relocate(PlayerId id, SpaceId space);
     void advanced_set_controller(PlayerId id, ControllerKind kind, std::optional<std::string> personality = {});
+    // Change strategy sophistication only; preserve resolved identity and all
+    // independent live player settings. Uses the normal audited safe boundary.
+    void advanced_set_ai_difficulty(PlayerId id, AiDifficulty difficulty);
     void advanced_set_next_throw(PlayerId id, std::optional<DiceRoll> roll);
     void advanced_set_player_settings(PlayerId id, const AdvancedPlayerSettings& settings);
     void advanced_eliminate(PlayerId id, bool confirmed);

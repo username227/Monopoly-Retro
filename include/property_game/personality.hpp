@@ -10,8 +10,9 @@ namespace property_game {
 
 enum class AiDifficulty { easy, normal, hard };
 
-// Immutable identity and ordered interests. Live policy values reside in the
-// existing player settings, so advanced edits cannot create a second policy.
+// Resolved identity and ordered interests. Difficulty can be edited independently
+// at an authorized safe boundary. Other live policy values reside in the existing
+// player settings, so advanced edits cannot create a second policy.
 struct AiPersonality {
     std::string name;
     AiDifficulty difficulty{AiDifficulty::normal};

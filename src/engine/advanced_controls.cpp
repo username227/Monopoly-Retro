@@ -20,6 +20,14 @@ std::string value(LuckDirection direction) {
     }
     throw std::invalid_argument("Invalid luck direction");
 }
+std::string value(AiDifficulty difficulty) {
+    switch(difficulty) {
+    case AiDifficulty::easy: return "Easy";
+    case AiDifficulty::normal: return "Normal";
+    case AiDifficulty::hard: return "Hard";
+    }
+    throw std::invalid_argument("Invalid AI difficulty");
+}
 template<class T> std::string value(T v) {
     if constexpr (std::is_enum_v<T>) return std::to_string(static_cast<std::uint32_t>(v));
     else return std::to_string(v);
@@ -148,6 +156,19 @@ void GameState::advanced_set_controller(PlayerId id, ControllerKind kind, std::o
     // audit as explicit advanced settings changes.
     next.advanced_set_player_settings(id,desired);
     *this = std::move(next);
+}
+void GameState::advanced_set_ai_difficulty(PlayerId id,AiDifficulty difficulty) {
+    require_advanced_boundary();
+    const auto& seat=player(id);
+    if(!seat.active || seat.setup.controller==ControllerKind::human || !seat.personality)
+        throw std::invalid_argument("AI difficulty requires an active computer player");
+    const auto desired=value(difficulty);
+    if(seat.personality->difficulty==difficulty) return;
+    auto next=*this;
+    auto& p=next.mutable_player(id);
+    next.audit(AuditKind::advanced_edit,id,"ai_difficulty",value(p.personality->difficulty),desired);
+    p.personality->difficulty=difficulty;
+    *this=std::move(next);
 }
 void GameState::advanced_set_next_throw(PlayerId id, std::optional<DiceRoll> roll) {
     require_advanced_boundary();

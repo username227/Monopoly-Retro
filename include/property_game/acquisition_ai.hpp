@@ -18,9 +18,10 @@ struct AcquisitionEvaluation {
     const AcquisitionOpportunity& opportunity, const AiPersonality& personality,
     const AdvancedPlayerSettings& settings);
 
-// Shared public-risk reserve: same facts and difficulty weights as purchasing.
+// Shared public-risk reserve: same facts and strategic weights as purchasing.
+// Pass the actor's own live trait explicitly; public rival estimates leave it false.
 [[nodiscard]] Money estimate_ai_cash_reserve(const GameState& game, PlayerId actor,
-    AiDifficulty difficulty);
+    AiDifficulty difficulty, bool stupid = false);
 
 class RuleBasedAcquisitionPolicy final : public AiPolicy {
 public:

@@ -256,7 +256,8 @@ TEST_CASE("Opponent developed rent affects AI risk and mortgage removes exposure
     CHECK(danger->peak_opponent_rent==600);
     CHECK(danger->expected_next_roll_rent==83); // 5/36 * 600
     CHECK(g.quote_ordinary_rent(at(9),7)==600);
-    CHECK(evaluate(*danger,"hard").cash_reserve==450);
+    CHECK(danger->reachable_peak_rent==600);
+    CHECK(evaluate(*danger,"hard").cash_reserve==600);
     REQUIRE(choose_ai_action(g,RuleBasedAcquisitionPolicy{}));
     CHECK(choose_ai_action(g,RuleBasedAcquisitionPolicy{})->kind==DecisionKind::decline_purchase);
     // Recreate a game where the same deed is mortgaged instead of developed.

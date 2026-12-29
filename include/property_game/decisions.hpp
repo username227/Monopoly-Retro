@@ -50,6 +50,7 @@ struct AcquisitionOpportunity {
     std::optional<Money> offered_price{};
     std::optional<Money> cash_after{};
     Money redistribution_loss{};
+    Money reachable_peak_rent{}; // largest immediate ordinary-roll rent
     bool operator==(const AcquisitionOpportunity&) const = default;
 };
 [[nodiscard]] std::optional<AcquisitionOpportunity> acquisition_opportunity(const GameState& game);

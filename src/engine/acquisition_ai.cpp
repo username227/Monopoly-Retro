@@ -1,4 +1,5 @@
 #include "property_game/acquisition_ai.hpp"
+#include "ai_strategy.hpp"
 
 #include <algorithm>
 #include <limits>
@@ -58,6 +59,12 @@ void risk_facts(const GameState& game,PlayerId actor,AcquisitionOpportunity& fac
         const auto dice=space.kind==SpaceKind::utility &&
             game.rules().utility_roll_mode==UtilityRollMode::fresh?sides+1U:total;
         const auto rent=opposing_rent(game,actor,space,dice);
+        // A fresh utility roll can reach its own full legal total. This is
+        // still public hypothetical exposure, not a sample of future dice.
+        const auto immediate=space.kind==SpaceKind::utility &&
+            game.rules().utility_roll_mode==UtilityRollMode::fresh?
+                opposing_rent(game,actor,space,2U*sides):rent;
+        facts.reachable_peak_rent=std::max(facts.reachable_peak_rent,immediate);
         whole=sat_add(whole,(rent/denominator)*weight);
         remainder+=(rent%denominator)*weight;
     }
@@ -84,25 +91,11 @@ Money redistribution_loss(const DevelopmentPlan& plan) {
     return loss;
 }
 
-struct Weights {
-    std::uint32_t preferred_base, omitted_base, progress, complete, block, reserve, peak, expected, yield;
-};
-Weights weights(AiDifficulty difficulty) {
-    switch(difficulty) {
-    // Easy buys relatively freely, protects less liquidity and assigns less
-    // strategic value to completion/blocking. Hard reserves more and values
-    // exceptional opportunities, not generally every expensive deed.
-    case AiDifficulty::easy: return {105,85,5,25,10,25,25,50,100};
-    case AiDifficulty::normal: return {100,75,10,50,20,50,50,100,200};
-    case AiDifficulty::hard: return {100,70,15,70,35,75,75,150,300};
-    }
-    throw std::invalid_argument("Invalid AI difficulty");
-}
-
-Money reserve_from_facts(const AcquisitionOpportunity& f, const Weights& w) {
+Money reserve_from_facts(const AcquisitionOpportunity& f, const detail::AcquisitionWeights& w) {
     return std::max({percentage(f.go_salary,w.reserve),
         percentage(f.tax_and_jail_buffer,w.reserve),percentage(f.peak_opponent_rent,w.peak),
-        percentage(f.expected_next_roll_rent,w.expected)});
+        percentage(f.expected_next_roll_rent,w.expected),
+        percentage(f.reachable_peak_rent,w.reachable_peak)});
 }
 
 void populate_risk_facts(const GameState& game, PlayerId actor, AcquisitionOpportunity& facts) {
@@ -121,7 +114,7 @@ void validate_facts(const AcquisitionOpportunity& f) {
     if(!nonnegative(f.list_price) || !nonnegative(f.cash) || !nonnegative(f.standalone_rent) ||
         !nonnegative(f.go_salary) || !nonnegative(f.tax_and_jail_buffer) ||
         !nonnegative(f.peak_opponent_rent) || !nonnegative(f.expected_next_roll_rent) ||
-        !nonnegative(f.redistribution_loss) ||
+        !nonnegative(f.redistribution_loss) || !nonnegative(f.reachable_peak_rent) ||
         (f.offered_price && !nonnegative(*f.offered_price)) ||
         (f.cash_after && (!f.offered_price || !nonnegative(*f.cash_after))) ||
         f.group_size==0U || f.group_size>BoardDefinition::space_count ||
@@ -187,7 +180,7 @@ std::optional<AcquisitionOpportunity> acquisition_opportunity(const GameState& g
 AcquisitionEvaluation evaluate_acquisition(const AcquisitionOpportunity& f,
     const AiPersonality& personality,const AdvancedPlayerSettings& settings) {
     validate_facts(f);
-    const auto w=weights(personality.difficulty);
+    const auto w=detail::strategy(personality.difficulty,settings.stupid).acquisition;
     const auto preference=settings.stupid?personality.preferences.end():
         std::find(personality.preferences.begin(),personality.preferences.end(),f.group);
     const auto preferred=preference!=personality.preferences.end();
@@ -212,10 +205,10 @@ AcquisitionEvaluation evaluate_acquisition(const AcquisitionOpportunity& f,
     return {value,reserve,ceiling,acceptable};
 }
 
-Money estimate_ai_cash_reserve(const GameState& game, PlayerId actor, AiDifficulty difficulty) {
+Money estimate_ai_cash_reserve(const GameState& game, PlayerId actor, AiDifficulty difficulty,bool stupid) {
     AcquisitionOpportunity facts{};
     populate_risk_facts(game,actor,facts);
-    return reserve_from_facts(facts,weights(difficulty));
+    return reserve_from_facts(facts,detail::strategy(difficulty,stupid).acquisition);
 }
 
 std::optional<DecisionAction> RuleBasedAcquisitionPolicy::choose(

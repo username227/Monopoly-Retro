@@ -13,6 +13,15 @@ struct FinancialRentChange {
     Money gain{};
     Money loss{};
 };
+// A single optional, legal follow-up after the first staged direct investment.
+// Advisory only: not an action the policy may dispatch in advance.
+struct FinanceContinuation {
+    DecisionAction action;
+    Money cash_after{};
+    Money investment_cost{};
+    std::vector<FinancialRentChange> rent_changes;
+    bool complete_group{};
+};
 struct FinanceQuote {
     DecisionAction action;
     Money cash_after{};
@@ -26,6 +35,7 @@ struct FinanceQuote {
     bool funding_complete{};
     std::size_t units_removed{};
     RecoveryStatus recovery{RecoveryStatus::unproven};
+    std::vector<FinanceContinuation> continuations;
 };
 struct FinancialOpportunity {
     DecisionContext context;

@@ -2,6 +2,7 @@
 #include "property_game/trade_ai.hpp"
 #include "property_game/acquisition_ai.hpp"
 #include "finance_math.hpp"
+#include "ai_strategy.hpp"
 
 #include <algorithm>
 #include <limits>
@@ -266,18 +267,56 @@ Money construction_price(const GameState& game,const SpaceDefinition& space) {
         rents.hotel_cost:rents.house_cost;
 }
 
+// At most four direct follow-up previews in the affected group, even on
+// custom boards with larger street groups. This is a local same-turn
+// portfolio plan, not a future-turn simulation.
+// Only Hard asks the adapter for these facts; no mutation escapes staging.
+void investment_continuations(const GameState& game,PlayerId actor,FinanceQuote& first) {
+    constexpr std::size_t preview_limit=4;
+    std::size_t attempts=0;
+    for(const auto& space:game.board().spaces()) {
+        if(attempts==preview_limit) break;
+        if(!space.deed || !first.group || space.deed->group!=*first.group || game.property(space.id).owner!=actor) continue;
+        const auto& property=game.property(space.id);
+        DecisionAction action{};
+        std::optional<GameState> after;
+        if(property.mortgage_principal) {
+            ++attempts;
+            action={D::redeem,space.id};
+            after=stage(game,[&](auto& next){next.redeem(actor,space.id);});
+        } else if(space.kind==SpaceKind::street &&
+                  property.development_costs.size()<=game.rules().houses_before_hotel) {
+            ++attempts;
+            action={D::build,space.id,construction_price(game,space)};
+            after=stage(game,[&](auto& next){next.build(actor,space.id,next.preview_build(actor,space.id));});
+        }
+        if(!after) continue;
+        auto quote=staged_quote(game,*after,actor,action);
+        first.continuations.push_back({quote.action,quote.cash_after,quote.investment_cost,
+            std::move(quote.rent_changes),quote.complete_group});
+    }
+}
+
 void investment_quotes(const GameState& game,PlayerId actor,FinancialOpportunity& facts) {
     facts.quotes.push_back(basic_quote({D::roll_movement},facts.cash));
     // Funding loans are probed only once; only use them for an immediately
     // executed construction which cannot be funded while preserving reserve.
     std::vector<FundingCandidate> funding;
     bool funding_generated=false;
+    const auto& seat=game.player(actor);
+    const bool plan=seat.personality &&
+        detail::strategy(seat.personality->difficulty,seat.advanced.stupid).style==detail::AiStyle::hard;
+    const auto direct=[&](const GameState& next,DecisionAction action) {
+        auto quote=staged_quote(game,next,actor,action);
+        if(plan) investment_continuations(next,actor,quote);
+        facts.quotes.push_back(std::move(quote));
+    };
     for(const auto& space:game.board().spaces()) {
         if(!space.deed || game.property(space.id).owner!=actor) continue;
         const auto& property=game.property(space.id);
         if(property.mortgage_principal) {
             if(const auto next=stage(game,[&](auto& copy){copy.redeem(actor,space.id);}))
-                facts.quotes.push_back(staged_quote(game,*next,actor,{D::redeem,space.id}));
+                direct(*next,{D::redeem,space.id});
             continue;
         }
         if(space.kind!=SpaceKind::street ||
@@ -285,7 +324,7 @@ void investment_quotes(const GameState& game,PlayerId actor,FinancialOpportunity
         const auto price=construction_price(game,space);
         const auto build=[&](auto& copy){copy.build(actor,space.id,copy.preview_build(actor,space.id));};
         const auto next=stage(game,build);
-        if(next) facts.quotes.push_back(staged_quote(game,*next,actor,{D::build,space.id,price}));
+        if(next) direct(*next,{D::build,space.id,price});
         if(price==0 || price<=difference(facts.cash,facts.reserve)) continue;
         if(!funding_generated) {
             funding=funding_candidates(game,actor,false);
@@ -336,22 +375,28 @@ std::uint32_t preference(GroupId group,const AiPersonality& personality,const Ad
     return 120U-2U*std::min(rank,9U);
 }
 
-Money weighted_rent(const FinanceQuote& q,const AiPersonality& p,const AdvancedPlayerSettings& s,bool gain) {
+template<class Quote> Money weighted_rent(const Quote& q,const AiPersonality& p,const AdvancedPlayerSettings& s,bool gain) {
     Money result=0;
     for(const auto& change:q.rent_changes) {
-        const auto factor=preference(change.group,p,s)+(change.complete_group?20U:0U);
+        const auto factor=preference(change.group,p,s)+(change.complete_group && !s.stupid?20U:0U);
         result=sat_add(result,percent(gain?change.gain:change.loss,factor));
     }
     return result;
 }
 
-Money disposal_loss(const FinanceQuote& q,const AiPersonality& p,const AdvancedPlayerSettings& s) {
-    auto value=sat_add(q.financing_cost,percent(weighted_rent(q,p,s,false),400));
+Money disposal_loss(const FinanceQuote& q,const AiPersonality& p,const AdvancedPlayerSettings& s,Money raised) {
+    const auto tuning=detail::strategy(p.difficulty,s.stupid);
+    auto value=sat_add(q.financing_cost,percent(weighted_rent(q,p,s,false),tuning.debt_rent_weight));
     // Preserve improvements and important income-bearing sets when cash and
     // rent are otherwise tied; zero-value sales remain possible in emergencies.
     value=sat_add(value,static_cast<Money>(q.units_removed));
-    if(q.action.kind==D::debt_mortgage && q.group)
+    if(q.action.kind==D::debt_mortgage && q.group) {
         value=sat_add(value,static_cast<Money>(preference(*q.group,p,s)+(q.complete_group?20U:0U))/10);
+        // Mortgaging a completed set also loses its future construction
+        // option; Hard assigns a modest cost independently of current rent.
+        if(tuning.style==detail::AiStyle::hard && q.complete_group)
+            value=sat_add(value,percent(raised,10));
+    }
     return value;
 }
 
@@ -371,15 +416,24 @@ std::optional<DecisionAction> choose_debt(const FinancialOpportunity& f,const Ai
     }
     if(highest==RecoveryStatus::impossible && bankruptcy) return bankruptcy;
     const auto need=difference(*f.debt,f.cash);
-    const auto useful=[&](const FinanceQuote& q){return std::max(Money{1},std::min(need,difference(q.cash_after,f.cash)));};
+    const auto tuning=detail::strategy(p.difficulty,s.stupid);
+    const auto raised=[&](const FinanceQuote& q){return difference(q.cash_after,f.cash);};
+    const auto useful=[&](const FinanceQuote& q){return std::max(Money{1},std::min(need,raised(q)));};
     for(const auto& q:f.quotes) {
         if(q.action.kind==D::bankruptcy || q.recovery!=highest) continue;
         if(q.action.kind==D::debt_liquidate) {
             full=&q;
             continue;
         }
-        if(!best || greater_ratio(disposal_loss(*best,p,s),useful(*best),disposal_loss(q,p,s),useful(q)))
-            best=&q;
+        if(!best) { best=&q; continue; }
+        // Every personality first preserves proven solvency. Easy chooses
+        // immediate liquidity; Stupid takes the first monotonic alternative.
+        // Normal and Hard compare strategic loss per useful amount raised.
+        if(tuning.style==detail::AiStyle::stupid) continue;
+        if(tuning.style==detail::AiStyle::easy) {
+            if(raised(q)>raised(*best)) best=&q;
+        } else if(greater_ratio(disposal_loss(*best,p,s,raised(*best)),useful(*best),
+                               disposal_loss(q,p,s,raised(q)),useful(q))) best=&q;
     }
     // Keep partial transactions when they preserve a known solution;
     // aggregate liquidation is needed for some odd-cost/shortage cases.
@@ -388,44 +442,67 @@ std::optional<DecisionAction> choose_debt(const FinancialOpportunity& f,const Ai
     return bankruptcy;
 }
 
-std::uint32_t investment_threshold(AiDifficulty difficulty,bool redeem) {
-    switch(difficulty) {
-    case AiDifficulty::easy: return redeem?5U:8U;
-    case AiDifficulty::normal: return redeem?7U:10U;
-    case AiDifficulty::hard: return redeem?9U:12U;
-    }
-    throw std::invalid_argument("Invalid AI difficulty");
+bool preserves_reserve(Money before,Money after,Money cost,Money reserve) {
+    return after>=reserve || (after>=before && cost==0);
 }
 
 std::optional<DecisionAction> choose_investment(const FinancialOpportunity& f,const AiPersonality& p,
                                                const AdvancedPlayerSettings& s) {
+    const auto tuning=detail::strategy(p.difficulty,s.stupid);
+    const bool hard=tuning.style==detail::AiStyle::hard;
+    const bool simple=tuning.style==detail::AiStyle::easy || tuning.style==detail::AiStyle::stupid;
+    const auto threshold=[&](bool redeem){return redeem?tuning.redeem_threshold:tuning.build_threshold;};
     const FinanceQuote* best=nullptr;
-    Money best_value=0;
+    Money best_value=0,best_cost=1;
     std::optional<DecisionAction> pass;
     for(const auto& q:f.quotes) {
         if(q.action.kind==D::roll_movement || q.action.kind==D::building_pass) {
             pass=q.action;
             continue;
         }
-        if(!q.group || (q.cash_after<f.reserve && (q.cash_after<f.cash || q.investment_cost!=0))) continue;
+        if(!q.group || !preserves_reserve(f.cash,q.cash_after,q.investment_cost,f.reserve)) continue;
         const bool redeem=q.action.kind==D::redeem;
         if(redeem && !s.unmortgage && !q.complete_group) continue;
-        if(q.funding_group && ((q.funding_complete && !q.complete_group) ||
+        if(q.funding_group && (simple || (q.funding_complete && !q.complete_group) ||
             (q.funding_complete==q.complete_group &&
                 preference(*q.funding_group,p,s)>=preference(*q.group,p,s)))) continue;
-        auto benefit=difference(weighted_rent(q,p,s,true),weighted_rent(q,p,s,false));
-        if(redeem && q.unlocks_construction)
+
+        const auto gains=weighted_rent(q,p,s,true);
+        const auto losses=weighted_rent(q,p,s,false);
+        auto benefit=difference(gains,losses);
+        // Retain the Normal/Easy abstract option premium. Hard instead
+        // values a concrete executable same-group continuation; Stupid
+        // sees immediate rent only.
+        if(redeem && q.unlocks_construction && !hard && !s.stupid)
             benefit=sat_add(benefit,percent(q.investment_cost,10));
-        if(benefit==0 || benefit<percent(q.investment_cost,investment_threshold(p.difficulty,redeem))) continue;
-        // Complete-group redemption has first claim on surplus cash if it
-        // meets the minimum value test. Other investments maximize yield.
-        const bool priority=redeem && q.complete_group;
-        const bool best_priority=best && best->action.kind==D::redeem && best->complete_group;
-        if(!best || (priority && !best_priority) ||
-            (priority==best_priority && greater_ratio(benefit,std::max(Money{1},q.investment_cost),
-                best_value,std::max(Money{1},best->investment_cost)))) {
-            best=&q;
-            best_value=benefit;
+        Money cost=q.investment_cost;
+        bool qualifies=benefit>0 && benefit>=percent(cost,threshold(redeem));
+        if(hard) {
+            for(const auto& follow:q.continuations) {
+                const bool next_redeem=follow.action.kind==D::redeem;
+                if(next_redeem && !s.unmortgage && !follow.complete_group) continue;
+                if(!preserves_reserve(q.cash_after,follow.cash_after,follow.investment_cost,f.reserve)) continue;
+                const auto combined_gain=difference(sat_add(gains,weighted_rent(follow,p,s,true)),
+                    sat_add(losses,weighted_rent(follow,p,s,false)));
+                const auto combined_cost=sat_add(q.investment_cost,follow.investment_cost);
+                const auto required=sat_add(percent(q.investment_cost,threshold(redeem)),
+                    percent(follow.investment_cost,threshold(next_redeem)));
+                if(combined_gain==0 || combined_gain<required) continue;
+                if(!qualifies || greater_ratio(combined_gain,std::max(Money{1},combined_cost),
+                                               benefit,std::max(Money{1},cost))) {
+                    benefit=combined_gain;cost=combined_cost;qualifies=true;
+                }
+            }
+        }
+        if(!qualifies) continue;
+        // Respect live redemption settings at every level. Stupid does not
+        // recognize completed-group priority, but cannot violate the setting.
+        const bool priority=redeem && q.complete_group && !s.stupid;
+        const bool best_priority=best && best->action.kind==D::redeem && best->complete_group && !s.stupid;
+        const bool better= simple ? benefit>best_value :
+            greater_ratio(benefit,std::max(Money{1},cost),best_value,best_cost);
+        if(!best || (priority && !best_priority) || (priority==best_priority && better)) {
+            best=&q;best_value=benefit;best_cost=std::max(Money{1},cost);
         }
     }
     if(best) return best->action;
@@ -447,11 +524,11 @@ std::optional<FinancialOpportunity> financial_opportunity(const GameState& game)
     const auto difficulty=player.personality?player.personality->difficulty:AiDifficulty::normal;
     switch(context->phase) {
     case P::awaiting_roll:
-        facts.reserve=estimate_ai_cash_reserve(game,actor,difficulty);
+        facts.reserve=estimate_ai_cash_reserve(game,actor,difficulty,player.personality && player.advanced.stupid);
         investment_quotes(game,actor,facts);
         break;
     case P::awaiting_building_auction:
-        facts.reserve=estimate_ai_cash_reserve(game,actor,difficulty);
+        facts.reserve=estimate_ai_cash_reserve(game,actor,difficulty,player.personality && player.advanced.stupid);
         building_bid_quotes(game,actor,facts);
         break;
     case P::awaiting_debt: case P::awaiting_jail_fine:

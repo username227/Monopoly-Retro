@@ -1,5 +1,6 @@
 #include "property_game/trade_ai.hpp"
 #include "property_game/acquisition_ai.hpp"
+#include "ai_strategy.hpp"
 
 #include <algorithm>
 #include <limits>
@@ -16,7 +17,13 @@ constexpr Money minimum=std::numeric_limits<Money>::min();
 const AiPersonality neutral{"Public estimate",AiDifficulty::normal,default_ai_preferences()};
 const AdvancedPlayerSettings neutral_settings{};
 
-std::size_t index(GroupId g) { return static_cast<std::size_t>(g)-1U; }
+bool supported_group(GroupId group) {
+    return group>=GroupId::brown && group<=GroupId::utility;
+}
+std::size_t index(GroupId g) {
+    if(!supported_group(g)) throw std::invalid_argument("Unsupported trade valuation group");
+    return static_cast<std::size_t>(g)-1U;
+}
 Money percent(Money value,Money rate) {
     if(value<0 || rate<0) throw std::logic_error("Negative trade valuation input");
     if(rate==0) return 0;
@@ -45,14 +52,13 @@ Money weight(GroupId g,const AiPersonality& p,const AdvancedPlayerSettings& s,bo
 Money group_value(const TradeGroupFacts& g,const AiPersonality& p,const AdvancedPlayerSettings& s,bool public_estimate) {
     const auto w=weight(g.group,p,s,public_estimate);
     Money base=percent(g.price,w);
+    const auto tuning=detail::strategy(p.difficulty,s.stupid);
     Money premium=0;
-    if(complete(g)) {
-        const Money ratio=p.difficulty==AiDifficulty::easy?35:p.difficulty==AiDifficulty::hard?65:50;
-        premium=percent(base,ratio+(g.group==GroupId::railroad?15:0));
-    } else if(g.owned>1) premium=percent(base,10);
+    if(complete(g)) premium=percent(base,tuning.trade_complete+(g.group==GroupId::railroad?tuning.trade_railroad:0U));
+    else if(g.owned>1) premium=percent(base,tuning.trade_partial);
     // Actual group-wide potential rent plus tracked capital basis. In
     // particular, do not conceal a redistribution rent loss behind a face cap.
-    const Money rent=add(g.rent,g.rent);
+    const Money rent=percent(g.rent,tuning.trade_rent);
     return sub(add(add(add(base,premium),percent(rent,w)),g.development_basis),g.mortgage_debt);
 }
 Money portfolio_delta(const TradeSideFacts& f,const AiPersonality& p,const AdvancedPlayerSettings& s,bool public_estimate) {
@@ -80,6 +86,7 @@ TradeEvaluation score(const TradeQuote& q,const AiPersonality& p,const AdvancedP
     const auto& incoming=takes(q.preview.terms,us.player);
     TradeEvaluation e{};
     try {
+        const auto tuning=detail::strategy(p.difficulty,s.stupid);
         const auto assets=portfolio_delta(us,p,s,peer);
         const auto cash=sub(us.after.cash,us.before.cash);
         e.gain=add(cash,assets);
@@ -107,9 +114,16 @@ TradeEvaluation score(const TradeQuote& q,const AiPersonality& p,const AdvancedP
         if(!s.stupid && rival_new>own_new && has_assets(outgoing) && !emergency) {
             const auto rival_assets=portfolio_delta(them,neutral,neutral_settings,true);
             if(rival_assets>0) {
-                const Money rate=p.difficulty==AiDifficulty::easy?5:p.difficulty==AiDifficulty::hard?20:10;
-                e.margin=sub(e.margin,percent(rival_assets,rate));
+                e.margin=sub(e.margin,percent(rival_assets,tuning.rival_completion));
             }
+        }
+        // Hard compares its own gain with the rival's estimated total net
+        // gain even when no set changes hands. No private strategy is used.
+        if(!peer && !emergency && tuning.rival_gain!=0U &&
+            (has_assets(outgoing) || outgoing.cash>0)) {
+            const auto rival_net=add(portfolio_delta(them,neutral,neutral_settings,true),
+                sub(them.after.cash,them.before.cash));
+            if(rival_net>0) e.margin=sub(e.margin,percent(rival_net,tuning.rival_gain));
         }
         if(emergency) {
             // A funded escape from otherwise imminent insolvency can justify a
@@ -120,8 +134,18 @@ TradeEvaluation score(const TradeQuote& q,const AiPersonality& p,const AdvancedP
         } else {
             const auto before_short=shortfall(us.before.cash,us.before.reserve);
             const auto after_short=shortfall(us.after.cash,us.after.reserve);
-            e.acceptable=!hard_refusal && after_short<=before_short && e.margin>=0 &&
-                (e.gain>0 || own_new>0 || cash>0);
+            // Stupid can accept a modestly bad incoming asset deal. This is
+            // bounded by its simplified net portfolio change and never
+            // licenses pure cash demands, gifts of its own assets for nothing,
+            // speculative emergency sales, or reserve/engine violations.
+            Money allowance=0;
+            if(!peer && q.action.kind==D::trade_accept && tuning.adverse_trade_allowance!=0U &&
+                (has_assets(outgoing) || has_assets(incoming)) &&
+                (cash>0 || has_assets(incoming))) {
+                allowance=percent(assets<0?sub(0,assets):assets,tuning.adverse_trade_allowance);
+            }
+            e.acceptable=!hard_refusal && after_short<=before_short && e.margin>=-allowance &&
+                (e.gain>0 || own_new>0 || cash>0 || (allowance>0 && has_assets(incoming)));
         }
     } catch(const std::overflow_error&) {
         return {};
@@ -133,11 +157,11 @@ std::optional<Money> debt_for(const GameState& g,PlayerId id) {
     if(g.pending_debt() && g.pending_debt()->payer==id) return g.pending_debt()->amount;
     return std::nullopt;
 }
-TradePortfolio portfolio(const GameState& g,PlayerId id,AiDifficulty difficulty) {
+TradePortfolio portfolio(const GameState& g,PlayerId id,AiDifficulty difficulty,bool stupid=false) {
     TradePortfolio result{};
     const auto& seat=g.player(id);
     result.cash=seat.cash;
-    result.reserve=estimate_ai_cash_reserve(g,id,difficulty);
+    result.reserve=estimate_ai_cash_reserve(g,id,difficulty,stupid);
     const Money fine=g.rules().jail_fine;
     if(!seat.jail_cards.empty()) result.jail_card_value=fine;
     if(seat.jail_cards.size()>1U) result.jail_card_value=add(result.jail_card_value,fine/2);
@@ -289,7 +313,7 @@ struct TradeQuoteAdapter {
             result.action={kind};
             if(kind!=D::trade_accept) result.action.trade_terms=terms;
             result.preview=preview;
-            result.actor={actor,before,portfolio(next,actor,difficulty),debt_for(g,actor)};
+            result.actor={actor,before,portfolio(next,actor,difficulty,g.player(actor).advanced.stupid),debt_for(g,actor)};
             result.peer={peer,peer_before,portfolio(next,peer,AiDifficulty::normal),debt_for(g,peer)};
             return result;
         } catch(const std::logic_error&) { return std::nullopt; }
@@ -316,8 +340,18 @@ struct Search {
     std::size_t attempts{};
     std::vector<TradeTerms> seen;
 
+    detail::Strategy tuning() const {
+        const auto& player=game.player(actor);
+        return detail::strategy(player.personality->difficulty,player.advanced.stupid);
+    }
+    std::size_t limit() const {
+        // Do not reduce the established rescue search for weaker personalities.
+        if(game.pending_debt()) return ai_trade_preview_limit_per_peer;
+        return std::min(ai_trade_preview_limit_per_peer,tuning().voluntary_trade_previews);
+    }
+
     std::optional<TradeEvaluation> try_quote(TradeTerms terms,D kind) {
-        if(attempts>=ai_trade_preview_limit_per_peer ||
+        if(attempts>=limit() ||
             std::find(seen.begin(),seen.end(),terms)!=seen.end()) return std::nullopt;
         if(kind==D::trade_counter && same_economics(terms,game.pending_trade()->preview.terms)) return std::nullopt;
         seen.push_back(terms);++attempts;
@@ -345,9 +379,10 @@ struct Search {
             if(fair<=maximum-spread) prices.push_back(fair+spread);
             if(fair>=minimum+spread && fair-spread!=minimum) prices.push_back(fair-spread);
             for(const auto cash:prices) {
-                if(cash==minimum || attempts>=ai_trade_preview_limit_per_peer) continue;
+                if(cash==minimum || attempts>=limit()) continue;
                 const auto e=try_quote(priced(t,cash),kind);
-                if(e) {
+                if(e && (game.pending_debt() || tuning().style==detail::AiStyle::normal ||
+                         tuning().style==detail::AiStyle::hard)) {
                     // Derive a mutually plausible cash interval from the real
                     // settlement. Reserve shortfalls and transfer costs are
                     // reflected in the quote, not debited a second time.
@@ -393,12 +428,12 @@ void generate(Search& s,bool debt) {
     for(std::size_t i=0;i<count && i<16U;++i) {
         if(i<give.size()) quote(give[i],empty);
         if(!debt && i<take.size()) quote(empty,take[i]);
-        if(s.attempts>=ai_trade_preview_limit_per_peer/2U) break;
+        if(s.attempts>=s.limit()/2U) break;
     }
     // Diagonal traversal favors high-ranked bundles on both sides without
     // spending the entire bound on the first seller asset.
-    for(std::size_t diagonal=0;diagonal<give.size()+take.size() && s.attempts<ai_trade_preview_limit_per_peer;++diagonal)
-        for(std::size_t i=0;i<give.size() && i<=diagonal && s.attempts<ai_trade_preview_limit_per_peer;++i) {
+    for(std::size_t diagonal=0;diagonal<give.size()+take.size() && s.attempts<s.limit();++diagonal)
+        for(std::size_t i=0;i<give.size() && i<=diagonal && s.attempts<s.limit();++i) {
             const auto j=diagonal-i;
             if(j<take.size()) quote(give[i],take[j]);
         }
@@ -415,8 +450,14 @@ std::optional<TradeOpportunity> trade_opportunity(const GameState& g) {
     if(phase!=P::awaiting_roll && phase!=P::awaiting_debt && phase!=P::awaiting_jail_fine &&
        phase!=P::awaiting_trade) return std::nullopt;
     TradeOpportunity result{*context,{}};
+    // The public quote schema has ten canonical group slots. Some custom
+    // board definitions admit different numeric group IDs; conservatively
+    // decline automated trades there instead of indexing outside that schema.
+    if(std::any_of(g.board().spaces().begin(),g.board().spaces().end(),[](const auto& space){
+        return space.deed && !supported_group(space.deed->group);
+    })) return result;
     try {
-        const auto before=portfolio(g,actor,seat.personality->difficulty);
+        const auto before=portfolio(g,actor,seat.personality->difficulty,seat.advanced.stupid);
         if(phase==P::awaiting_trade) {
             const auto& incoming=g.pending_trade()->preview.terms;
             const auto peer=incoming.proposer;
