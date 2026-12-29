@@ -34,6 +34,7 @@ add_library(property_game_engine STATIC
     src/engine/personality.cpp
     src/engine/decisions.cpp
     src/engine/acquisition_ai.cpp
+    src/engine/finance_ai.cpp
     src/engine/dice.cpp
     src/engine/turns.cpp
     src/engine/speed_die.cpp
@@ -82,6 +83,7 @@ if(BUILD_TESTING)
         tests/game_state_tests.cpp
         tests/personality_tests.cpp
         tests/acquisition_ai_tests.cpp
+        tests/finance_ai_tests.cpp
         tests/rules_tests.cpp
         tests/rule_configuration_tests.cpp
         tests/rule_change_tests.cpp

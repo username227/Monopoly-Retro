@@ -18,6 +18,10 @@ struct AcquisitionEvaluation {
     const AcquisitionOpportunity& opportunity, const AiPersonality& personality,
     const AdvancedPlayerSettings& settings);
 
+// Shared public-risk reserve: same facts and difficulty weights as purchasing.
+[[nodiscard]] Money estimate_ai_cash_reserve(const GameState& game, PlayerId actor,
+    AiDifficulty difficulty);
+
 class RuleBasedAcquisitionPolicy final : public AiPolicy {
 public:
     [[nodiscard]] std::optional<DecisionAction> choose(

@@ -19,12 +19,14 @@ enum class DecisionKind {
     tax_percentage, resolve_tax, card_pay, card_draw_chance,
     auction_pass, auction_minimum_bid, building_pass, building_minimum_bid,
     trade_accept, trade_reject, debt_pay, bankruptcy, debt_liquidate,
-    debt_mortgage, mortgage_retain_all, intervention_accept, intervention_cancel
+    debt_mortgage, mortgage_retain_all, intervention_accept, intervention_cancel,
+    build, redeem, funded_build, debt_sell
 };
 struct DecisionAction {
     DecisionKind kind{};
     std::optional<SpaceId> space{};
     std::optional<Money> amount{};
+    std::optional<SpaceId> funding_space{}; // compound mortgage + construction
     bool operator==(const DecisionAction&) const = default;
 };
 
@@ -51,14 +53,15 @@ struct AcquisitionOpportunity {
 };
 [[nodiscard]] std::optional<AcquisitionOpportunity> acquisition_opportunity(const GameState& game);
 
-// The initial finite action set includes mandatory decisions and confirmed
-// minimum bids. Optional financing, strategic bid sizes, individual mortgage
-// choices, construction and negotiation are expanded in subsequent checkpoints.
+// The finite action set includes mandatory decisions, confirmed minimum bids
+// and legal financial actions at their respective safe boundaries.
 [[nodiscard]] std::vector<DecisionAction> decision_actions(const GameState& game);
 
 // Policies select from the same engine-derived alternatives as human controls.
 // No random sampling, execution, deck inspection or hidden advantage is needed
 // by this interface. Rich strategic inputs will be added with those policies.
+struct FinancialOpportunity;
+
 class AiPolicy {
 public:
     virtual ~AiPolicy() = default;
@@ -71,6 +74,10 @@ public:
         const AiPersonality& personality, const AdvancedPlayerSettings& settings,
         const DecisionContext& context, const std::vector<DecisionAction>& actions,
         const std::optional<AcquisitionOpportunity>& opportunity) const;
+    [[nodiscard]] virtual std::optional<DecisionAction> choose_with_finance(
+        const AiPersonality& personality, const AdvancedPlayerSettings& settings,
+        const DecisionContext& context, const std::vector<DecisionAction>& actions,
+        const FinancialOpportunity& opportunity) const;
 };
 
 // Invoke only for a computer-controlled acting seat; reject a policy result

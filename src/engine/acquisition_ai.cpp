@@ -99,6 +99,23 @@ Weights weights(AiDifficulty difficulty) {
     throw std::invalid_argument("Invalid AI difficulty");
 }
 
+Money reserve_from_facts(const AcquisitionOpportunity& f, const Weights& w) {
+    return std::max({percentage(f.go_salary,w.reserve),
+        percentage(f.tax_and_jail_buffer,w.reserve),percentage(f.peak_opponent_rent,w.peak),
+        percentage(f.expected_next_roll_rent,w.expected)});
+}
+
+void populate_risk_facts(const GameState& game, PlayerId actor, AcquisitionOpportunity& facts) {
+    facts.go_salary=game.rules().go_salary;
+    const auto tax=effective_tax_rules(game.rules(),game.board().taxes());
+    // Percentage-only tax depends on wealth; this is deliberately a fixed-
+    // expense reserve proxy, not a tax bill or debt calculation.
+    facts.tax_and_jail_buffer=std::max(tax.luxury_tax,game.rules().jail_fine);
+    if(game.rules().income_tax_mode!=IncomeTaxMode::percentage)
+        facts.tax_and_jail_buffer=std::max(facts.tax_and_jail_buffer,tax.income_flat);
+    risk_facts(game,actor,facts);
+}
+
 void validate_facts(const AcquisitionOpportunity& f) {
     const auto nonnegative=[](Money value){return value>=0;};
     if(!nonnegative(f.list_price) || !nonnegative(f.cash) || !nonnegative(f.standalone_rent) ||
@@ -136,13 +153,7 @@ std::optional<AcquisitionOpportunity> acquisition_opportunity(const GameState& g
     facts.list_price=deed.price;
     facts.cash=game.player(actor).cash;
     facts.standalone_rent=standalone_rent(deed,game.rules().dice_sides+1U);
-    facts.go_salary=game.rules().go_salary;
-    const auto tax=effective_tax_rules(game.rules(),game.board().taxes());
-    // Percentage-only tax depends on wealth; this is deliberately a simple
-    // fixed-expense reserve proxy, not a tax bill or debt calculation.
-    facts.tax_and_jail_buffer=std::max(tax.luxury_tax,game.rules().jail_fine);
-    if(game.rules().income_tax_mode!=IncomeTaxMode::percentage)
-        facts.tax_and_jail_buffer=std::max(facts.tax_and_jail_buffer,tax.income_flat);
+    populate_risk_facts(game,actor,facts);
     for(const auto& space:game.board().spaces()) {
         if(space.deed && space.deed->group==deed.group) {
             ++facts.group_size;
@@ -157,7 +168,6 @@ std::optional<AcquisitionOpportunity> acquisition_opportunity(const GameState& g
         }
         facts.largest_opponent_group_count=std::max(facts.largest_opponent_group_count,owned);
     }
-    risk_facts(game,actor,facts);
     facts.offered_price=price;
     if(price) {
         try {
@@ -191,9 +201,7 @@ AcquisitionEvaluation evaluate_acquisition(const AcquisitionOpportunity& f,
     if(f.largest_opponent_group_count!=0U && f.largest_opponent_group_count+1U==f.group_size) factor+=w.block;
     const auto yield=std::min(percentage(f.list_price,20U),percentage(f.standalone_rent,w.yield));
     const auto value=sat_add(percentage(f.list_price,factor),yield);
-    const auto reserve=std::max({percentage(f.go_salary,w.reserve),
-        percentage(f.tax_and_jail_buffer,w.reserve),percentage(f.peak_opponent_rent,w.peak),
-        percentage(f.expected_next_roll_rent,w.expected)});
+    const auto reserve=reserve_from_facts(f,w);
     // Do not pledge future development refunds or speculative mortgages to
     // finance a bid. Actual preview needs to preserve the reserve as well.
     const auto ceiling=std::min(positive_difference(value,f.redistribution_loss),
@@ -202,6 +210,12 @@ AcquisitionEvaluation evaluate_acquisition(const AcquisitionOpportunity& f,
         *f.offered_price<=ceiling && *f.offered_price<=f.cash &&
         (*f.cash_after>=reserve || (*f.offered_price==0 && *f.cash_after>=f.cash));
     return {value,reserve,ceiling,acceptable};
+}
+
+Money estimate_ai_cash_reserve(const GameState& game, PlayerId actor, AiDifficulty difficulty) {
+    AcquisitionOpportunity facts{};
+    populate_risk_facts(game,actor,facts);
+    return reserve_from_facts(facts,weights(difficulty));
 }
 
 std::optional<DecisionAction> RuleBasedAcquisitionPolicy::choose(

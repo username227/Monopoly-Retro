@@ -1,4 +1,5 @@
 #include "property_game/decisions.hpp"
+#include "property_game/finance_ai.hpp"
 
 #include <algorithm>
 #include <stdexcept>
@@ -34,6 +35,7 @@ std::vector<DecisionAction> decision_actions(const GameState& g) {
     using D=DecisionKind;
     const auto ctx=decision_context(g);
     if(!ctx) return {};
+    if(const auto finance=financial_opportunity(g)) return financial_actions(*finance);
     const auto id=ctx->actor;
     std::vector<DecisionAction> result;
     const auto add=[&](D kind){result.push_back({kind});};
@@ -66,28 +68,13 @@ std::vector<DecisionAction> decision_actions(const GameState& g) {
             result.push_back({D::auction_minimum_bid,{},minimum});
         break;
     }
-    case P::awaiting_building_auction: {
-        add(D::building_pass);
-        const auto minimum=g.minimum_building_bid();
-        if(minimum && available([&]{(void)g.preview_building_bid(id,*minimum);}))
-            result.push_back({D::building_minimum_bid,{},minimum});
-        break;
-    }
+    case P::awaiting_building_auction: break; // handled by financial_opportunity
     case P::awaiting_trade:
         add(D::trade_reject);
         if(available([&]{(void)g.preview_trade(g.pending_trade()->preview.terms);})) add(D::trade_accept);
         break;
     case P::awaiting_debt: case P::awaiting_jail_fine:
-        if(g.player(id).cash>=g.pending_debt()->amount) add(D::debt_pay);
-        if(available([&]{if(g.preview_liquidate_all(id).changes.empty()) throw std::logic_error("No development");})) add(D::debt_liquidate);
-        for(const auto& space:g.board().spaces()) {
-            if(!space.deed || g.property(space.id).owner!=id || g.property(space.id).mortgage_principal) continue;
-            if(available([&]{auto copy=g;copy.mortgage(id,space.id);}))
-                result.push_back({D::debt_mortgage,space.id});
-        }
-        if(available([&]{(void)g.preview_bankruptcy(id);})) add(D::bankruptcy);
-        break;
-    case P::awaiting_bankruptcy_mortgages: add(D::mortgage_retain_all); break;
+    case P::awaiting_bankruptcy_mortgages: break; // handled by financial_opportunity
     case P::awaiting_stalemate_confirmation: add(D::intervention_cancel); add(D::intervention_accept); break;
     case P::finished: break;
     }
@@ -100,13 +87,22 @@ std::optional<DecisionAction> AiPolicy::choose_with_acquisition(
     return choose(personality,settings,context,actions);
 }
 
+std::optional<DecisionAction> AiPolicy::choose_with_finance(
+    const AiPersonality& personality, const AdvancedPlayerSettings& settings,
+    const DecisionContext& context, const std::vector<DecisionAction>& actions,
+    const FinancialOpportunity&) const {
+    return choose_with_acquisition(personality,settings,context,actions,std::nullopt);
+}
+
 std::optional<DecisionAction> choose_ai_action(const GameState& g,const AiPolicy& policy) {
     const auto context=decision_context(g);
     if(!context || g.player(context->actor).setup.controller==ControllerKind::human) return std::nullopt;
     const auto& p=g.player(context->actor);
     if(!p.personality) throw std::logic_error("AI seat has no personality");
-    const auto actions=decision_actions(g);
-    const auto selected=policy.choose_with_acquisition(*p.personality,p.advanced,*context,actions,acquisition_opportunity(g));
+    const auto finance=financial_opportunity(g);
+    const auto actions=finance?financial_actions(*finance):decision_actions(g);
+    const auto selected=finance?policy.choose_with_finance(*p.personality,p.advanced,*context,actions,*finance):
+        policy.choose_with_acquisition(*p.personality,p.advanced,*context,actions,acquisition_opportunity(g));
     if(selected && std::find(actions.begin(),actions.end(),*selected)==actions.end())
         throw std::logic_error("AI policy selected an unavailable action");
     return selected;
