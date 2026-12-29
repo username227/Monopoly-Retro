@@ -182,3 +182,39 @@ Native save format v10 appends the setup rules, dedicated RNG and optional pendi
 Checkpoint 4.8 remains responsible for full autonomous play, mixed-controller integration and broad statistical/performance validation; Phase 5 remains responsible for the silent human interface.
 
 Local verification: GCC C++20 Debug and Release, with first-party warnings treated as errors, each passed **345 Catch2 test cases (3,980,167 assertions)**, including new coverage for default-disabled mode, controller eligibility, human challenge timing and restore, instant AI observation, strategic propensity, exhaustion, debt and utility rent, timed pause, v9/v1 configuration migration, and invalid pending/audit saves.
+
+## Checkpoint 4.8 — autonomous controller and qualification
+
+`step_ai(GameState&)` dispatches one decision for the actual decision actor, not necessarily the player whose turn is in progress. It returns no action and leaves state unchanged at a human decision or finished game. It uses existing acquisition, finance and trade policies and confirmed engine transactions, including debt rescue, building auctions, bankruptcy mortgage decisions and rent settlement. It consumes no additional randomness beyond the underlying engine actions. It neither advances the host clock nor waits. A caller must supply elapsed time and any human rent-challenge actions. Jail cards are used before rolling, if available; income-tax choice selects the lower payable amount; Speed Die destination choice ranks public immediate cash/rent and an affordable unowned deed; discretionary pay-or-draw cards choose the draw without viewing the deck. AI-controlled stalemate confirmations accept. These are baseline dispatcher choices, not optimized strategic policies. No save-version change is required.
+
+Tests cover human turn/order, human auction and trade participants, silent human rent challenge, income-tax choice and whole games across historical, Speed Die and timed rules. Periodic save/reload continuations compare the next action and resulting serialized state exactly. The simulator is a separate CLI target, with seed, game count and external action cap, and outputs per-game completion, aggregate moves/actions, elapsed wall time, profile exposure/wins and intervention counts. Example:
+
+```sh
+property-game-simulate 42 101 30000 mixed
+property-game-simulate 24 1001 30000 natural
+property-game-simulate 40 2001 30000 timed
+property-game-simulate 8 3001 30000 marathon
+```
+
+Release observations (local Linux; timings include periodic save/reload and are not CI performance thresholds):
+
+| Preset/workload | Completed / attempted | Moves | Decisions | Elapsed |
+|---|---:|---:|---:|---:|
+| Mixed, 2–6 seats, seven presets, optional finite bank, luck and cheating | 42/42 | 4,549 | 58,689 | 33.1 s |
+| Historical, four seats, both anti-stalemate rules enabled | 24/24 | 3,313 | 41,280 | 26.6 s |
+| Timed, four seats, virtual 1 s per decision | 40/40 | 420 | 12,403 | 3.8 s |
+| Historical, four seats, first anti-stalemate rule disabled | 8/8 | 1,100 | 13,638 | 10.2 s |
+| Total | 114/114 | 9,382 | 126,010 | |
+
+No action caps were reached; mixed games recorded 109 cheating attempts, 57 caught, and 61 luck interventions. Timed results measure the imposed virtual clock, not a prediction of human elapsed game length. A finite sample does not certify arbitrary custom-rule combinations or the 10,000-move trigger end-to-end; its dedicated earlier engine tests remain applicable.
+
+### Strategic calibration remains open
+
+| Workload | Easy wins / seats | Normal | Hard | Stupid |
+|---|---:|---:|---:|---:|
+| Mixed | 11/41 | 11/42 | 4/41 | 16/41 |
+| Historical | 6/24 | 3/24 | 6/24 | 9/24 |
+| Timed | 4/40 | 8/40 | 8/40 | 20/40 |
+| Marathon | 1/8 | 4/8 | 1/8 | 2/8 |
+
+The dispatcher and legality qualification passed; the intended strategic difficulty ordering was **not established**. In particular, Stupid's aggressive purchasing and low liquidity reserve may confer a material advantage during acquisition, while Hard's cautious reserve may sacrifice opportunities. This is a hypothesis, not a demonstrated causal result. The timed workload is especially sensitive to the artificial duration per action. These are preliminary, seat-rotated samples and not formal confidence estimates. Do not treat Stupid as reliably easy to defeat or the existing trial weights as settled calibration. Substantial balancing requires separate controlled experiments and strategy review; no arbitrary profile weights, dice probabilities, or gameplay results were changed to force the desired ordering. Phase 4 strategic acceptance remains open.

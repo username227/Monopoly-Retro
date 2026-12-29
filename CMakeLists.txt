@@ -33,6 +33,7 @@ add_library(property_game_engine STATIC
     src/engine/game_state.cpp
     src/engine/personality.cpp
     src/engine/decisions.cpp
+    src/engine/ai_controller.cpp
     src/engine/acquisition_ai.cpp
     src/engine/finance_ai.cpp
     src/engine/trade_ai.cpp
@@ -65,6 +66,10 @@ add_executable(property-game src/cli/main.cpp)
 target_link_libraries(property-game PRIVATE property_game::engine)
 property_game_warnings(property-game)
 
+add_executable(property-game-simulate tools/ai_simulate.cpp)
+target_link_libraries(property-game-simulate PRIVATE property_game::engine)
+property_game_warnings(property-game-simulate)
+
 if(BUILD_TESTING)
     find_package(Catch2 3.8.1 CONFIG QUIET)
     if(NOT Catch2_FOUND)
@@ -89,6 +94,7 @@ if(BUILD_TESTING)
         tests/finance_ai_tests.cpp
         tests/trade_ai_tests.cpp
         tests/strategy_ai_tests.cpp
+        tests/ai_controller_tests.cpp
         tests/rules_tests.cpp
         tests/rule_configuration_tests.cpp
         tests/rule_change_tests.cpp
@@ -114,6 +120,8 @@ if(BUILD_TESTING)
     include(Catch)
     catch_discover_tests(property_game_tests)
 
+    add_test(NAME ai.simulator_smoke COMMAND property-game-simulate 1 42 1000 timed)
+    set_tests_properties(ai.simulator_smoke PROPERTIES PASS_REGULAR_EXPRESSION "completed=1 capped=0")
     add_test(NAME cli.version COMMAND property-game --version)
     set_tests_properties(cli.version PROPERTIES PASS_REGULAR_EXPRESSION "property-game ${PROJECT_VERSION}")
     add_test(NAME cli.help COMMAND property-game --help)
