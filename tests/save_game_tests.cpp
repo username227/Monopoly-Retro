@@ -297,7 +297,8 @@ TEST_CASE("Rechecksummed inconsistent finite bank and duplicate card state are r
 
 // The fixture uses one human and one neutral profile named "profile":
 // two optional flags, name length and bytes, difficulty, preference length and ten group IDs.
-constexpr std::size_t fixture_v7_v8_extension=2U+8U+7U+8U+8U+10U*8U+1U+8U;
+constexpr std::size_t fixture_v10_extension=18U;
+constexpr std::size_t fixture_v7_v8_extension=fixture_v10_extension+2U+8U+7U+8U+8U+10U*8U+1U+8U;
 
 TEST_CASE("Version-one portable fixture has identical length and checksum on both platforms","[save]") {
     SetupRules r; r.starting_cash=1234; r.bank_budget=3000;
@@ -388,7 +389,7 @@ TEST_CASE("Version-four saves migrate with speed die disabled and independent se
     CHECK(serialize_game(restored)==current);
 }
 
-TEST_CASE("Version-five sessions migrate to version nine without changing the saved state","[save][rule_changes]") {
+TEST_CASE("Version-five sessions migrate to version ten without changing the saved state","[save][rule_changes]") {
     const auto current=serialize_game(started());
     auto old=current;
     old.resize(old.size()-fixture_v7_v8_extension);
@@ -414,7 +415,7 @@ TEST_CASE("Version-six AI labels migrate and invalid saved preference IDs are re
     CHECK(restored.player(b).personality==g.player(b).personality);
     CHECK(serialize_game(restored)==current);
     auto corrupted=current;
-    corrupted[corrupted.size()-17U]=255U;
+    corrupted[corrupted.size()-17U-fixture_v10_extension]=255U;
     rechecksum(corrupted);
     CHECK_THROWS_AS(deserialize_game(corrupted),SaveError);
 }
@@ -422,7 +423,7 @@ TEST_CASE("Version-six AI labels migrate and invalid saved preference IDs are re
 TEST_CASE("Version-seven saves migrate with no automated trade attempt history","[save][ai][trade]") {
     const auto current=serialize_game(started());
     auto old=current;
-    old.resize(old.size()-8U); // v9 luck stream
+    old.resize(old.size()-8U-fixture_v10_extension); // v9 luck stream
     REQUIRE(old.back()==0);
     old.pop_back();
     old[8]=7;
@@ -431,7 +432,7 @@ TEST_CASE("Version-seven saves migrate with no automated trade attempt history",
     rechecksum(old);
     CHECK(serialize_game(deserialize_game(old))==current);
     auto corrupted=current;
-    corrupted[corrupted.size()-9U]=1; // a nonempty history flag with no payload
+    corrupted[corrupted.size()-9U-fixture_v10_extension]=1; // a nonempty history flag with no payload
     rechecksum(corrupted);
     CHECK_THROWS_AS(deserialize_game(corrupted),SaveError);
 }
@@ -447,12 +448,12 @@ TEST_CASE("Rechecksummed automated trade history rejects self or unknown peer ID
     CHECK_FALSE(deserialize_game(saved).can_ai_propose_trade(a,b));
     // Before the v9 stream, the final v8 field is the last (one) peer ID, encoded as eight bytes.
     auto bad=saved;
-    REQUIRE(bad[bad.size()-16U]==static_cast<std::uint8_t>(b));
-    bad[bad.size()-16U]=static_cast<std::uint8_t>(a);
+    REQUIRE(bad[bad.size()-16U-fixture_v10_extension]==static_cast<std::uint8_t>(b));
+    bad[bad.size()-16U-fixture_v10_extension]=static_cast<std::uint8_t>(a);
     rechecksum(bad);
     CHECK_THROWS_AS(deserialize_game(bad),SaveError);
     bad=saved;
-    bad[bad.size()-16U]=255U;
+    bad[bad.size()-16U-fixture_v10_extension]=255U;
     rechecksum(bad);
     CHECK_THROWS_AS(deserialize_game(bad),SaveError);
 }
@@ -460,7 +461,7 @@ TEST_CASE("Rechecksummed automated trade history rejects self or unknown peer ID
 TEST_CASE("Version-eight saves migrate with a fresh independent luck stream","[save][luck]") {
     const auto current=serialize_game(started());
     auto old=current;
-    old.resize(old.size()-8U);
+    old.resize(old.size()-8U-fixture_v10_extension);
     old[8]=8;
     const auto size=static_cast<std::uint64_t>(old.size()-32U);
     for(unsigned i=0;i<8U;++i) old[16U+i]=static_cast<std::uint8_t>(size>>(8U*i));
@@ -486,4 +487,41 @@ TEST_CASE("Luck audit records reject malformed settings and impossible recorded 
     bad[offset+marker.size()]=static_cast<std::uint8_t>('0');
     rechecksum(bad);
     CHECK_THROWS_AS(deserialize_game(bad),SaveError);
+}
+
+TEST_CASE("Version-nine sessions migrate with cheating disabled and a fresh independent stream","[save][cheating]") {
+    const auto current=serialize_game(started());
+    auto old=current;
+    old.resize(old.size()-fixture_v10_extension);
+    old[8]=9;
+    const auto size=static_cast<std::uint64_t>(old.size()-32U);
+    for(unsigned i=0;i<8U;++i) old[16U+i]=static_cast<std::uint8_t>(size>>(8U*i));
+    rechecksum(old);
+    CHECK(serialize_game(deserialize_game(old))==current);
+}
+
+TEST_CASE("Rechecksummed rent-challenge saves reject expired pending challenge and malformed audit","[save][cheating]") {
+    SetupRules r;r.cheating_enabled=true;r.advanced_controls_enabled=true;
+    auto g=started(r);
+    buy(g,a,{1,2});
+    auto settings=g.player(b).advanced;settings.cheat_probability=100;
+    g.advanced_set_player_settings(b,settings);
+    g.roll_movement(b,DiceRoll{1,2});
+    REQUIRE(g.resolve_owned_landing(b));
+    REQUIRE(g.pending_rent_challenge());
+    const auto current=serialize_game(g);
+    auto corrupt=current;
+    // The v10 pending challenge's final field is elapsed time.
+    corrupt[corrupt.size()-8U]=0x10U;
+    corrupt[corrupt.size()-7U]=0x27U; // 10000 ms, must already have resolved
+    rechecksum(corrupt);
+    CHECK_THROWS_AS(deserialize_game(corrupt),SaveError);
+    corrupt=current;
+    const std::string marker="rent_cheat.attempt";
+    const auto found=std::search(corrupt.begin(),corrupt.end(),marker.begin(),marker.end());
+    REQUIRE(found!=corrupt.end());
+    const auto index=static_cast<std::size_t>(found-corrupt.begin());
+    corrupt[index]='X';
+    rechecksum(corrupt);
+    CHECK_THROWS_AS(deserialize_game(corrupt),SaveError);
 }

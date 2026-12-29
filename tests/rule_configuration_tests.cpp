@@ -83,6 +83,7 @@ TEST_CASE("Named custom configuration preserves every edited field and custom de
     r.second_stalemate_enabled=true;r.diagnostic_log_enabled=true;r.free_parking_fixed_reward=0;
     r.free_parking_tax_jackpot=true;r.go_landing_bonus=true;r.snake_eyes_reward=11;
     r.speed_die_enabled=true;r.speed_die_extra_cash=15;
+    r.cheating_enabled=true;r.max_cheat_attempts=7;
     r.chance_deck={CardEdition::custom,ShuffleMode::reshuffle_after_draw,
         {{100,"Custom test receipt",CardAction::collect_bank,23,0,{}}}};
     r.community_chest_deck={CardEdition::revision_2008,ShuffleMode::reshuffle_after_draw,{}};
@@ -115,7 +116,7 @@ TEST_CASE("Configuration file replacement is validated and distinct from session
     CHECK_THROWS_AS(load_game(file),SaveError);
     auto corrupt=bytes;corrupt.back()^=1U;
     CHECK_THROWS_AS(deserialize_rule_configuration(corrupt),SaveError);
-    corrupt=bytes;corrupt[8]=2;
+    corrupt=bytes;corrupt[8]=3;
     CHECK_THROWS_AS(deserialize_rule_configuration(corrupt),SaveError);
     bytes.pop_back();
     CHECK_THROWS_AS(deserialize_rule_configuration(bytes),SaveError);
@@ -137,4 +138,22 @@ TEST_CASE("Configuration validation rejects malformed custom cards but defers bo
     config.rules.chance_deck.custom_cards.front().amount=0;
     config.rules.bank_budget=2999;
     CHECK_THROWS_AS(serialize_rule_configuration(config),SaveError);
+}
+
+TEST_CASE("Rule configuration version one migrates with cheating disabled and the default budget","[configuration][cheating]") {
+    const auto current=serialize_rule_configuration(make_rule_preset(RulePreset::historical));
+    auto old=current;
+    old.resize(old.size()-9U); // v2 appends one flag and an eight-byte cap
+    old[8]=1;
+    const auto size=static_cast<std::uint64_t>(old.size()-32U);
+    std::uint64_t checksum=UINT64_C(14695981039346656037);
+    for(std::size_t i=32;i<old.size();++i){checksum^=old[i];checksum*=UINT64_C(1099511628211);}
+    for(unsigned i=0;i<8U;++i){
+        old[16U+i]=static_cast<std::uint8_t>(size>>(8U*i));
+        old[24U+i]=static_cast<std::uint8_t>(checksum>>(8U*i));
+    }
+    const auto restored=deserialize_rule_configuration(old);
+    CHECK_FALSE(restored.rules.cheating_enabled);
+    CHECK(restored.rules.max_cheat_attempts==5U);
+    CHECK(serialize_rule_configuration(restored)==current);
 }

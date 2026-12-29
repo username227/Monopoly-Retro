@@ -65,6 +65,8 @@ struct SetupRules {
     std::uint64_t time_limit_ms{}; // positive only for timed mode
     bool speed_die_enabled{false};
     Money speed_die_extra_cash{1000};
+    bool cheating_enabled{false}; // setup-only opt-in, at most one human seat
+    std::uint64_t max_cheat_attempts{5}; // finite per-seat lifetime budget
 };
 
 // Compound setup helpers; their fields remain individually editable before start.
@@ -161,6 +163,8 @@ enum class RuleId {
     time_limit_ms,
     speed_die_enabled,
     speed_die_extra_cash,
+    cheating_enabled,
+    max_cheat_attempts,
     count
 };
 enum class RuleChangePolicy {

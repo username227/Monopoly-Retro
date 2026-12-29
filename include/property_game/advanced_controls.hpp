@@ -24,14 +24,14 @@ struct AdvancedPlayerSettings {
     std::uint32_t luck_candidates{3};
     std::uint32_t observant{};
     std::uint32_t cheat_probability{};
-    std::uint64_t cheats_left{3};
+    std::uint64_t cheats_left{3}; // legacy dormant value; enabled games use the configured setup budget
     std::uint32_t colour{}; // RGB 0xRRGGBB, presentation only
     bool stupid{};
     bool unmortgage{true};
     bool operator==(const AdvancedPlayerSettings&) const = default;
 };
 
-enum class AuditKind { advanced_edit, manual_intervention, automatic_intervention, rule_change, luck_intervention };
+enum class AuditKind { advanced_edit, manual_intervention, automatic_intervention, rule_change, luck_intervention, cheating };
 struct AuditEntry {
     std::uint64_t sequence{};
     std::uint64_t completed_moves{};

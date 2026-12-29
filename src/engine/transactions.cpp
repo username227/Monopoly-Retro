@@ -252,7 +252,9 @@ Money GameState::calculate_rent(SpaceId space, std::uint32_t dice_total) const {
 }
 
 std::optional<CashObligation> GameState::resolve_owned_landing(PlayerId id,
-                                                                std::optional<DiceRoll> forced_utility) {
+                                                                std::optional<DiceRoll> forced_utility, bool deliberate_human_cheat) {
+    if (deliberate_human_cheat && !can_attempt_rent_cheat(id))
+        throw std::logic_error("Human rent evasion is not available");
     const auto& space = landed_deed(id);
     const auto& deed = property(space.id);
     if (!deed.owner) {
@@ -281,9 +283,14 @@ std::optional<CashObligation> GameState::resolve_owned_landing(PlayerId id,
                      multiply_nonnegative(amount, multiplier);
         }
         if (amount > 0) {
+            if (auto attempted = next.try_rent_cheat(id, *deed.owner, amount, deliberate_human_cheat)) {
+                *this = std::move(next);
+                return attempted;
+            }
             result = next.charge_landing(id, deed.owner, amount, PaymentCause::rent);
         }
     }
+    if (deliberate_human_cheat && !result) throw std::logic_error("No positive rent to evade");
     if (!result) {
         next.finish_move(next.pending_landing_->extra_roll);
     }
@@ -317,15 +324,19 @@ Money GameState::gross_tax(PlayerId id, std::uint32_t percent) const {
 CashObligation GameState::charge_landing(PlayerId id, std::optional<PlayerId> recipient,
                                         Money amount, PaymentCause cause) {
     const auto obligation = new_obligation(id, recipient, amount, cause);
-    if (player(id).cash < amount) {
+    settle_landing_obligation(obligation);
+    return obligation;
+}
+
+void GameState::settle_landing_obligation(const CashObligation& obligation) {
+    if (player(obligation.payer).cash < obligation.amount) {
         pending_debt_ = obligation;
         phase_ = TurnPhase::awaiting_debt;
     } else {
-        transfer_cash(id, recipient, amount);
-        record_settlement(obligation, amount);
+        transfer_cash(obligation.payer, obligation.recipient, obligation.amount);
+        record_settlement(obligation, obligation.amount);
         finish_move(pending_landing_->extra_roll);
     }
-    return obligation;
 }
 
 CashObligation GameState::resolve_tax_landing(PlayerId id, std::optional<TaxChoice> choice) {

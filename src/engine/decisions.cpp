@@ -22,6 +22,7 @@ std::optional<DecisionContext> decision_context(const GameState& g) {
     case P::awaiting_start_order: actor=g.next_order_player(); break;
     case P::awaiting_auction: actor=g.auction()->next_bidder; break;
     case P::awaiting_building_auction: actor=g.building_auction()->next_bidder; break;
+    case P::awaiting_rent_challenge: actor=g.pending_rent_challenge()->obligation.recipient; break;
     case P::awaiting_trade: actor=g.pending_trade()->preview.terms.recipient; break;
     case P::awaiting_bankruptcy_mortgages: actor=g.bankruptcy_context()->mortgage_recipient; break;
     case P::awaiting_debt: case P::awaiting_jail_fine: actor=g.pending_debt()->payer; break;
@@ -49,7 +50,10 @@ std::vector<DecisionAction> decision_actions(const GameState& g) {
     case P::awaiting_landing: {
         const auto& space=g.board().by_id(g.pending_landing()->space);
         if(space.deed) {
-            if(g.property(space.id).owner) add(D::resolve_owned);
+            if(g.property(space.id).owner) {
+                add(D::resolve_owned);
+                if (g.can_attempt_rent_cheat(id)) add(D::attempt_rent_cheat);
+            }
             else {
                 add(D::decline_purchase);
                 if(g.can_purchase_landing(id)) add(D::purchase);
@@ -61,6 +65,9 @@ std::vector<DecisionAction> decision_actions(const GameState& g) {
         else add(D::resolve_space);
         break;
     }
+    case P::awaiting_rent_challenge:
+        if (g.can_challenge_rent_cheat(id)) add(D::challenge_rent_cheat);
+        break;
     case P::awaiting_card_choice: add(D::card_pay); add(D::card_draw_chance); break;
     case P::awaiting_auction: {
         add(D::auction_pass);

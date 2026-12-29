@@ -38,6 +38,7 @@ add_library(property_game_engine STATIC
     src/engine/trade_ai.cpp
     src/engine/dice.cpp
     src/engine/luck.cpp
+    src/engine/cheating.cpp
     src/engine/turns.cpp
     src/engine/speed_die.cpp
     src/engine/victory.cpp
@@ -95,6 +96,7 @@ if(BUILD_TESTING)
         tests/victory_tests.cpp
         tests/speed_die_tests.cpp
         tests/luck_tests.cpp
+        tests/cheating_tests.cpp
         tests/rewards_tests.cpp
         tests/turn_tests.cpp
         tests/transaction_tests.cpp

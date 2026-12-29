@@ -31,7 +31,7 @@ void validate_ai_personality(const AiPersonality& p) {
 void validate_ai_profile(const AiProfile& profile) {
     validate_ai_personality(profile.personality);
     const auto& s=profile.settings;
-    if(s.sell_willingness>100U || s.luck_probability>100U || s.observant>100U ||
+    if(s.sell_willingness>100U || s.luck_probability>100U || s.observant>99U ||
        s.cheat_probability>100U || s.colour>0xffffffU ||
        s.luck_candidates<1U || s.luck_candidates>20U ||
        (s.luck_direction!=LuckDirection::normal && s.luck_direction!=LuckDirection::lucky &&
@@ -69,7 +69,7 @@ AiProfile make_random_ai_profile(std::uint64_t seed,AiDifficulty difficulty) {
         p.personality.name="Stupid";
         p.personality.preferences.clear();
     } else {
-        s.observant=80U+static_cast<std::uint32_t>(rng.uniform_below(20U));
+        s.observant=25U+static_cast<std::uint32_t>(rng.uniform_below(51U));
         s.cheat_probability=static_cast<std::uint32_t>(rng.uniform_below(10U));
     }
     validate_ai_profile(p);

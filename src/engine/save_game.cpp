@@ -63,6 +63,7 @@ template<class A> void visit(A& a, OrderRoll& v) { a(v.player, v.dice); }
 template<class A> void visit(A& a, PendingLanding& v) { a(v.player, v.space, v.dice, v.extra_roll, v.card_rent_multiplier); }
 template<class A> void visit(A& a, PendingJailFine& v) { a(v.player, v.amount, v.movement_roll); }
 template<class A> void visit(A& a, CashObligation& v) { a(v.id, v.payer, v.recipient, v.amount, v.cause, v.rent_origin); }
+template<class A> void visit(A& a, PendingRentChallenge& v) { a(v.obligation,v.elapsed_ms); }
 template<class A> void visit(A& a, CardPaymentInstruction& v) { a(v.payer, v.recipient, v.amount); }
 template<class A> void visit(A& a, PendingCard& v) { a(v.drawer, v.identity, v.extra_roll, v.remaining); }
 template<class A> void visit(A& a, AuctionState& v) { a(v.space, v.remaining, v.next_bidder, v.leader, v.high_bid); }
@@ -94,7 +95,7 @@ template<class A> void visit(A& a, BankState& v) { a(v.cash_reserve, v.parking_e
 template<class E> constexpr auto enum_max() {
     if constexpr (std::is_same_v<E, ControllerKind>) return ControllerKind::predefined_ai;
     else if constexpr (std::is_same_v<E, AiDifficulty>) return AiDifficulty::hard;
-    else if constexpr (std::is_same_v<E, TurnPhase>) return TurnPhase::awaiting_speed_choice;
+    else if constexpr (std::is_same_v<E, TurnPhase>) return TurnPhase::awaiting_rent_challenge;
     else if constexpr (std::is_same_v<E, SpeedFace>) return SpeedFace::express;
     else if constexpr (std::is_same_v<E, SpaceKind>) return SpaceKind::luxury_tax;
     else if constexpr (std::is_same_v<E, DeckKind>) return DeckKind::community_chest;
@@ -111,7 +112,7 @@ template<class E> constexpr auto enum_max() {
     else if constexpr (std::is_same_v<E, VictoryMode>) return VictoryMode::timed;
     else if constexpr (std::is_same_v<E, VictoryReason>) return VictoryReason::time_limit;
     else if constexpr (std::is_same_v<E, LuckDirection>) return LuckDirection::unlucky;
-    else if constexpr (std::is_same_v<E, AuditKind>) return AuditKind::luck_intervention;
+    else if constexpr (std::is_same_v<E, AuditKind>) return AuditKind::cheating;
     else if constexpr (std::is_same_v<E, StalemateKind>) return StalemateKind::cash_and_buildings;
     else {
         static_assert(std::is_same_v<E, SpaceId> || std::is_same_v<E, PlayerId> || std::is_same_v<E, GroupId>);
@@ -289,6 +290,7 @@ SaveBytes SaveCodec::encode(const GameState& game) {
     for(auto& p:g.players_) ar(p.personality);
     ar(g.ai_trade_window_);
     ar(g.luck_rng_);
+    ar(g.rules_.cheating_enabled,g.rules_.max_cheat_attempts,g.cheating_rng_,g.pending_rent_challenge_);
     SaveBytes out(magic.begin(),magic.end());
     header_number(out,save_format_version);
     header_number(out,static_cast<std::uint64_t>(ar.output.size()));
@@ -374,6 +376,17 @@ GameState SaveCodec::decode(std::span<const std::uint8_t> bytes) {
             [](const auto& a){return a.kind == AuditKind::luck_intervention;}))
             invalid("Luck history requires save version nine");
     }
+    if (format>=10) ar(g.rules_.cheating_enabled,g.rules_.max_cheat_attempts,g.cheating_rng_,g.pending_rent_challenge_);
+    else {
+        g.cheating_rng_=DiceGenerator(g.initial_seed_ ^ UINT64_C(0xd5f0689ec3b2714a));
+        // Old sessions had dormant cheating data; do not enable it retroactively.
+        // Observation 100 was formerly accepted, but is now capped at 99.
+        for (auto& p:g.players_) if (p.advanced.observant==100U) p.advanced.observant=99U;
+        if (g.phase_==TurnPhase::awaiting_rent_challenge ||
+            std::any_of(g.audit_history_.begin(),g.audit_history_.end(),
+                [](const auto& a){return a.kind==AuditKind::cheating;}))
+            invalid("Cheating state requires save version ten");
+    }
     if (ar.remaining() != 0) invalid("Trailing data in save payload");
     validate(g);
     return g;
@@ -435,7 +448,7 @@ SaveBytes read_payload(const std::filesystem::path& file) {
     return bytes;
 }
 
-// Configuration v1 explicitly contains all 47 fields. It has its own
+// Configuration v1 explicitly contains the original 47 fields. It has its own
 // version and magic; session-specific fields and runtime audit are absent.
 template<class A> void configuration_fields(A& ar, RuleConfiguration& configuration) {
     auto& r=configuration.rules;
@@ -458,6 +471,7 @@ SaveBytes serialize_rule_configuration(const RuleConfiguration& configuration) {
         auto copy=configuration;
         Archive<false> ar;
         configuration_fields(ar,copy);
+        ar(copy.rules.cheating_enabled,copy.rules.max_cheat_attempts);
         SaveBytes bytes(configuration_magic.begin(),configuration_magic.end());
         header_number(bytes,rule_configuration_version);
         header_number(bytes,static_cast<std::uint64_t>(ar.output.size()));
@@ -472,13 +486,15 @@ RuleConfiguration deserialize_rule_configuration(std::span<const std::uint8_t> b
         if (bytes.size()<header_size || bytes.size()>maximum_save_bytes ||
             !std::equal(configuration_magic.begin(),configuration_magic.end(),bytes.begin()))
             invalid("Not a supported rule configuration");
-        if (header_number(bytes,8)!=rule_configuration_version) invalid("Unsupported configuration version");
+        const auto version=header_number(bytes,8);
+        if (version<1 || version>rule_configuration_version) invalid("Unsupported configuration version");
         const auto body=bytes.subspan(header_size);
         if (header_number(bytes,16)!=body.size() || header_number(bytes,24)!=checksum(body))
             invalid("Configuration length or checksum mismatch");
         RuleConfiguration configuration;
         Archive<true> ar(body);
         configuration_fields(ar,configuration);
+        if (version>=2) ar(configuration.rules.cheating_enabled,configuration.rules.max_cheat_attempts);
         if (ar.remaining()!=0) invalid("Trailing configuration data");
         validate_rule_configuration(configuration);
         return configuration;

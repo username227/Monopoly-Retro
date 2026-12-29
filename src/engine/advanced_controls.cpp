@@ -149,7 +149,13 @@ void GameState::advanced_set_controller(PlayerId id, ControllerKind kind, std::o
     if (before == after) return;
     const auto old_settings=p.advanced;
     next.initialize_personality(p);
-    const auto desired=kind==ControllerKind::human ? AdvancedPlayerSettings{} : p.advanced;
+    auto desired=kind==ControllerKind::human ? AdvancedPlayerSettings{} : p.advanced;
+    if (rules_.cheating_enabled) {
+        if (std::count_if(next.players_.begin(), next.players_.end(),
+            [](const auto& seat){ return seat.setup.controller == ControllerKind::human; }) > 1)
+            throw std::logic_error("Cheating requires at most one human seat");
+        desired.cheats_left=old_settings.cheats_left; // never replenish on controller switches
+    }
     p.advanced=old_settings;
     next.audit(AuditKind::advanced_edit, id, "controller", before, after);
     // Policy changes from switching profiles receive the same field-by-field
@@ -197,7 +203,8 @@ void GameState::advanced_set_luck(PlayerId id, int luck) {
 void GameState::advanced_set_player_settings(PlayerId id, const AdvancedPlayerSettings& settings) {
     require_advanced_boundary();
     if (!player(id).active || settings.sell_willingness > 100 || settings.luck_probability > 100 ||
-        settings.observant > 100 || settings.cheat_probability > 100 || settings.colour > 0xffffffU ||
+        settings.observant > 99 ||
+        (rules_.cheating_enabled && settings.cheats_left > player(id).advanced.cheats_left) || settings.cheat_probability > 100 || settings.colour > 0xffffffU ||
         settings.luck_candidates == 0 || settings.luck_candidates > 20 ||
         (settings.luck_direction != LuckDirection::normal && settings.luck_direction != LuckDirection::lucky &&
          settings.luck_direction != LuckDirection::unlucky))

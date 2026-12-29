@@ -101,7 +101,7 @@ TEST_CASE("Board-aware rule preflight validates card definitions without live RN
 TEST_CASE("Rule catalog identifies every existing setting and exactly the changed fields","[rules]") {
     const auto catalog=rule_catalog();
     REQUIRE(catalog.size()==static_cast<std::size_t>(RuleId::count));
-    REQUIRE(catalog.size()==47U);
+    REQUIRE(catalog.size()==49U);
     std::set<std::string_view> keys;
     for(std::size_t i=0;i<catalog.size();++i) {
         CHECK(static_cast<std::size_t>(catalog[i].id)==i);
@@ -162,6 +162,8 @@ TEST_CASE("Rule catalog identifies every existing setting and exactly the change
     FIELD_CHANGE(time_limit_ms,1000U);
     FIELD_CHANGE(speed_die_enabled,true);
     FIELD_CHANGE(speed_die_extra_cash,Money{0});
+    FIELD_CHANGE(cheating_enabled,true);
+    FIELD_CHANGE(max_cheat_attempts,12U);
 #undef FIELD_CHANGE
     auto edited=original;
     edited.go_salary=100;
@@ -173,6 +175,8 @@ TEST_CASE("Rule catalog identifies every existing setting and exactly the change
 TEST_CASE("Rule change policy distinguishes setup locks prospective settings and state validation","[rules]") {
     const auto catalog=rule_catalog();
     const auto policy=[&](RuleId id) {return catalog[static_cast<std::size_t>(id)].policy;};
+    CHECK(policy(RuleId::cheating_enabled)==RuleChangePolicy::setup_only);
+    CHECK(policy(RuleId::max_cheat_attempts)==RuleChangePolicy::setup_only);
     CHECK(policy(RuleId::starting_cash)==RuleChangePolicy::setup_only);
     CHECK(policy(RuleId::advanced_controls_enabled)==RuleChangePolicy::setup_only);
     CHECK(policy(RuleId::jail_attempt_limit)==RuleChangePolicy::setup_only);

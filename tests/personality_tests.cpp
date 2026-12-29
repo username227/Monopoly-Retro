@@ -27,8 +27,8 @@ TEST_CASE("Random profiles follow bounded trial distributions and reproduce exac
         } else {
             if(p.personality.preferences!=default_ai_preferences()) ++shuffled;
             CHECK(p.personality.preferences.size()==10U);
-            CHECK(s.observant>=80U);
-            CHECK(s.observant<=99U);
+            CHECK(s.observant>=25U);
+            CHECK(s.observant<=75U);
             CHECK(s.cheat_probability<=9U);
         }
         if(s.never_sell) ++never_sell;

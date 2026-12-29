@@ -18,7 +18,7 @@ namespace property_game {
 
 enum class ControllerKind { human, random_ai, predefined_ai };
 enum class TurnPhase {
-    awaiting_start_order, awaiting_roll, awaiting_landing, awaiting_jail_fine, awaiting_auction, awaiting_building_auction, awaiting_trade, awaiting_bankruptcy_mortgages, awaiting_debt, awaiting_card_choice, awaiting_stalemate_confirmation, finished, awaiting_speed_choice
+    awaiting_start_order, awaiting_roll, awaiting_landing, awaiting_jail_fine, awaiting_auction, awaiting_building_auction, awaiting_trade, awaiting_bankruptcy_mortgages, awaiting_debt, awaiting_card_choice, awaiting_stalemate_confirmation, finished, awaiting_speed_choice, awaiting_rent_challenge
 };
 
 struct OrderRoll {
@@ -76,6 +76,15 @@ struct CashObligation {
     PaymentCause cause{};
     std::optional<RentOrigin> rent_origin;
     bool operator==(const CashObligation&) const = default;
+};
+
+// Host-only pending challenge; do not announce its existence to the owner.
+inline constexpr std::uint64_t rent_notice_ms = 5000;
+inline constexpr std::uint64_t rent_challenge_deadline_ms = 10000;
+struct PendingRentChallenge {
+    CashObligation obligation;
+    std::uint64_t elapsed_ms{};
+    bool operator==(const PendingRentChallenge&) const = default;
 };
 
 struct CardPaymentInstruction {
@@ -381,7 +390,16 @@ public:
     // Resolves owned deeds only. A supplementary roll is permitted only if
     // fresh utility dice are actually required; it never affects movement.
     [[nodiscard]] std::optional<CashObligation> resolve_owned_landing(
-        PlayerId id, std::optional<DiceRoll> forced_utility = std::nullopt);
+        PlayerId id, std::optional<DiceRoll> forced_utility = std::nullopt,
+        bool deliberate_human_cheat = false);
+    // Human payer may explicitly attempt evasion instead of ordinary payment.
+    // AI payers automatically sample their configured probability.
+    [[nodiscard]] bool can_attempt_rent_cheat(PlayerId id) const;
+    [[nodiscard]] const std::optional<PendingRentChallenge>& pending_rent_challenge() const noexcept { return pending_rent_challenge_; }
+    [[nodiscard]] std::uint64_t luck_rng_state() const noexcept { return luck_rng_.state(); }
+    [[nodiscard]] std::uint64_t cheating_rng_state() const noexcept { return cheating_rng_.state(); }
+    [[nodiscard]] bool can_challenge_rent_cheat(PlayerId owner) const noexcept;
+    void challenge_rent_cheat(PlayerId owner, std::uint64_t obligation_id);
     [[nodiscard]] CashObligation resolve_tax_landing(
         PlayerId id, std::optional<TaxChoice> choice = std::nullopt);
     void pay_pending_debt(PlayerId id);
@@ -486,6 +504,8 @@ private:
     DiceGenerator intervention_rng_;
     DiceGenerator speed_rng_;
     DiceGenerator luck_rng_;
+    DiceGenerator cheating_rng_;
+    std::optional<PendingRentChallenge> pending_rent_challenge_;
     std::optional<SpeedRollState> speed_roll_;
     std::vector<AuditEntry> audit_history_;
     std::vector<DiagnosticEvent> diagnostic_events_;
@@ -588,6 +608,10 @@ private:
     void advance_auction(PlayerId after);
     [[nodiscard]] Money calculate_rent(SpaceId space, std::uint32_t dice_total) const;
     [[nodiscard]] Money gross_tax(PlayerId id, std::uint32_t percent) const;
+    void settle_landing_obligation(const CashObligation& obligation);
+    std::optional<CashObligation> try_rent_cheat(PlayerId payer, PlayerId owner, Money amount, bool deliberate);
+    void finish_rent_cheat(const CashObligation& obligation, bool caught);
+    void advance_rent_challenge(std::uint64_t elapsed_ms);
     CashObligation charge_landing(PlayerId id, std::optional<PlayerId> recipient,
                                   Money amount, PaymentCause cause);
 

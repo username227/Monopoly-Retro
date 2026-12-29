@@ -24,6 +24,13 @@ std::uint64_t add_counter(std::uint64_t a, std::uint64_t b) {
 }
 // Luck records are historical: dice-side rules may have changed since the
 // event. Validate against the maximum legal face range, not today's setting.
+std::optional<std::uint64_t> parse_unsigned(std::string_view value) {
+    if (value.empty()) return std::nullopt;
+    std::uint64_t number=0;
+    const auto result=std::from_chars(value.data(),value.data()+value.size(),number);
+    if (result.ec!=std::errc{} || result.ptr!=value.data()+value.size()) return std::nullopt;
+    return number;
+}
 bool parse_luck_number(std::string_view value,int low,int high) {
     if (value.empty()) return false;
     int number=0;
@@ -74,6 +81,9 @@ void SaveCodec::validate(const GameState& g) {
     const auto& r = g.rules_;
     validate_rule_values(r);
     const auto count = g.players_.size();
+    require(!r.cheating_enabled || std::count_if(g.players_.begin(),g.players_.end(),
+        [](const auto& p){return p.setup.controller==ControllerKind::human;})<=1,
+        "Cheating requires at most one human seat");
     const auto known = [&](PlayerId p) {
         const auto number = static_cast<std::size_t>(p);
         return number >= 1 && number <= count;
@@ -102,7 +112,7 @@ void SaveCodec::validate(const GameState& g) {
             check_dice(*p.next_throw);
         }
         const auto& a = p.advanced;
-        require(a.sell_willingness <= 100U && a.luck_probability <= 100U && a.observant <= 100U &&
+        require(a.sell_willingness <= 100U && a.luck_probability <= 100U && a.observant <= 99U &&
                 a.cheat_probability <= 100U && a.colour <= 0xffffffU &&
                 a.luck_candidates >= 1U && a.luck_candidates <= 20U,"Invalid saved player policy");
         const bool ai=p.setup.controller!=ControllerKind::human;
@@ -114,7 +124,12 @@ void SaveCodec::validate(const GameState& g) {
                 [](char ch){return std::isspace(static_cast<unsigned char>(ch))==0;}),
             "Empty profile ID");
         if(p.personality) validate_ai_profile({*p.personality,a});
-        if (!r.advanced_controls_enabled && !ai) require(a == AdvancedPlayerSettings{},"Advanced settings in locked human seat");
+        if (r.cheating_enabled) require(a.cheats_left<=r.max_cheat_attempts,"Invalid remaining cheat attempts");
+        if (!r.advanced_controls_enabled && !ai) {
+            auto expected=AdvancedPlayerSettings{};
+            if (r.cheating_enabled) expected.cheats_left=a.cheats_left;
+            require(a==expected,"Advanced settings in locked human seat");
+        }
         if (r.bank_budget) circulating = checked_add(circulating,p.cash);
         const auto& s = g.player_stats_[i];
         require(s.rent_paid >= 0 && s.rent_received >= 0 && s.taxes_paid >= 0 && s.jail_fines_paid >= 0 &&
@@ -323,7 +338,7 @@ void SaveCodec::validate(const GameState& g) {
                 (!s.express_pending || s.face == SpeedFace::express), "Invalid speed roll flags");
         require(phase == P::awaiting_speed_choice || phase == P::awaiting_landing ||
                 phase == P::awaiting_card_choice || phase == P::awaiting_debt ||
-                phase == P::awaiting_auction || phase == P::awaiting_bankruptcy_mortgages,
+                phase == P::awaiting_rent_challenge || phase == P::awaiting_auction || phase == P::awaiting_bankruptcy_mortgages,
                 "Unexpected speed roll phase");
         require(active(s.player) || g.bankruptcy_ || g.pending_card_, "Inactive speed roll player");
         if (phase == P::awaiting_speed_choice)
@@ -337,7 +352,7 @@ void SaveCodec::validate(const GameState& g) {
                 l.card_rent_multiplier <= 100U,"Invalid pending landing");
         (void)g.board_.by_id(l.space); check_dice(l.dice);
     }
-    if (phase == P::awaiting_landing || phase == P::awaiting_card_choice ||
+    if (phase == P::awaiting_landing || phase == P::awaiting_card_choice || phase == P::awaiting_rent_challenge ||
         (phase == P::awaiting_auction && !g.bankruptcy_)) require(g.pending_landing_.has_value(),"Missing landing");
     if (phase == P::awaiting_roll || phase == P::awaiting_start_order || phase == P::finished ||
         phase == P::awaiting_building_auction || phase == P::awaiting_stalemate_confirmation ||
@@ -357,6 +372,23 @@ void SaveCodec::validate(const GameState& g) {
         if (d.cause != PaymentCause::rent && d.cause != PaymentCause::card)
             require(!d.recipient,"Unexpected non-bank creditor");
     };
+    require((phase==P::awaiting_rent_challenge)==g.pending_rent_challenge_.has_value(),
+        "Rent challenge phase mismatch");
+    if (g.pending_rent_challenge_) {
+        const auto& c=*g.pending_rent_challenge_;
+        const auto& d=c.obligation;
+        obligation(d);
+        require(r.cheating_enabled && c.elapsed_ms<rent_challenge_deadline_ms && d.id==g.last_obligation_id_ &&
+            d.cause==PaymentCause::rent && d.amount>0 && active(d.payer) && d.recipient && active(*d.recipient) &&
+            g.player(d.payer).setup.controller!=ControllerKind::human &&
+            g.player(*d.recipient).setup.controller==ControllerKind::human && g.current_player_==d.payer &&
+            g.pending_landing_ && g.pending_landing_->space==d.rent_origin->space &&
+            g.property(d.rent_origin->space).owner==d.recipient &&
+            !g.property(d.rent_origin->space).mortgage_principal &&
+            (r.jailed_receive_rent || !g.player(*d.recipient).jailed) &&
+            (!g.last_debt_settlement_ || g.last_debt_settlement_->obligation.id<d.id),
+            "Invalid pending rent challenge");
+    }
     if (g.last_debt_settlement_) {
         const auto& settlement = *g.last_debt_settlement_;
         obligation(settlement.obligation);
@@ -469,13 +501,38 @@ void SaveCodec::validate(const GameState& g) {
                 b.liquidation.refund_paid >= 0,"Invalid historical liquidation");
     }
 
+    std::optional<AuditEntry> open_cheat;
+    std::vector<std::uint64_t> cheat_counts(count,0);
+    std::uint64_t last_cheat_id=0;
     for (std::size_t i=0;i<g.audit_history_.size();++i) {
         const auto& a = g.audit_history_[i];
         require(a.sequence == i+1 && a.completed_moves <= g.completed_moves_ &&
                 (i == 0 || a.completed_moves >= g.audit_history_[i-1].completed_moves) &&
                 known_optional(a.turn_player) && known_optional(a.affected_player) && !a.field.empty() &&
                 (r.advanced_controls_enabled || a.kind == AuditKind::automatic_intervention ||
-                 a.kind == AuditKind::rule_change),"Invalid embedded audit history");
+                 a.kind == AuditKind::rule_change || a.kind == AuditKind::cheating),"Invalid embedded audit history");
+        if (a.kind==AuditKind::cheating) {
+            require(r.cheating_enabled && a.affected_player && a.turn_player==a.affected_player,
+                "Invalid cheating audit actor");
+            if (a.field=="rent_cheat.attempt") {
+                require(!open_cheat,"Overlapping cheating audit attempts");
+                const auto id=parse_unsigned(a.before), remaining=parse_unsigned(a.after);
+                require(id && *id>last_cheat_id && *id<=g.last_obligation_id_ && remaining,
+                    "Invalid cheating attempt audit values");
+                last_cheat_id=*id;
+                auto& attempts=cheat_counts[static_cast<std::size_t>(*a.affected_player)-1U];
+                require(attempts<r.max_cheat_attempts,"Cheating audit exceeds attempt budget");
+                ++attempts;
+                require(*remaining<=r.max_cheat_attempts-attempts,"Invalid audited remaining attempts");
+                open_cheat=a;
+            } else {
+                require(a.field=="rent_cheat.outcome" && open_cheat &&
+                    open_cheat->affected_player==a.affected_player && open_cheat->completed_moves==a.completed_moves &&
+                    open_cheat->before==a.before && (a.after=="caught" || a.after=="evaded"),
+                    "Cheating audit outcome without matching attempt");
+                open_cheat.reset();
+            }
+        }
         if (a.kind == AuditKind::luck_intervention) {
             require(r.advanced_controls_enabled && a.turn_player && a.turn_player == a.affected_player &&
                     (a.field == "luck.movement" || a.field == "luck.jail" || a.field == "luck.utility") &&
@@ -489,6 +546,14 @@ void SaveCodec::validate(const GameState& g) {
                     !a.affected_player && a.turn_player && a.before != a.after, "Invalid rule-change audit entry");
         }
     }
+    require(open_cheat.has_value()==g.pending_rent_challenge_.has_value(),"Unmatched cheating audit");
+    if (open_cheat) require(open_cheat->affected_player==g.pending_rent_challenge_->obligation.payer &&
+        open_cheat->before==std::to_string(g.pending_rent_challenge_->obligation.id) &&
+        open_cheat->after==std::to_string(g.player(*open_cheat->affected_player).advanced.cheats_left),
+        "Pending challenge audit mismatch");
+    if (r.cheating_enabled) for (std::size_t i=0;i<count;++i)
+        require(g.players_[i].advanced.cheats_left<=r.max_cheat_attempts-cheat_counts[i],
+            "Remaining attempts conflict with audit history");
     std::uint64_t last_event = 0;
     for (const auto& event : g.diagnostic_events_) {
         require(event.completed_moves >= last_event && event.completed_moves <= g.completed_moves_,"Invalid diagnostic history");

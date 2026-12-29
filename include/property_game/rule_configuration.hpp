@@ -13,7 +13,7 @@ struct RuleConfiguration {
     std::string name;
     SetupRules rules;
 };
-inline constexpr std::uint64_t rule_configuration_version = 1;
+inline constexpr std::uint64_t rule_configuration_version = 2;
 inline constexpr std::uint64_t default_timed_game_ms = 60U * 60U * 1000U;
 [[nodiscard]] std::span<const RulePresetDescriptor> rule_presets() noexcept;
 [[nodiscard]] RuleConfiguration make_rule_preset(RulePreset preset,

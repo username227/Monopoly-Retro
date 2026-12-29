@@ -50,11 +50,15 @@ GameState::GameState(BoardDefinition board, SetupRules rules, std::vector<Player
       intervention_rng_(seed ^ UINT64_C(0x87a142648b947ee3)),
       speed_rng_(seed ^ UINT64_C(0xe9c7b149d62a830f)),
       luck_rng_(seed ^ UINT64_C(0x57b349ac8e1d620f)),
+      cheating_rng_(seed ^ UINT64_C(0xd5f0689ec3b2714a)),
       chance_(make_deck(board_, DeckKind::chance, rules_.chance_deck, seed ^ UINT64_C(0xb83e7c4d1aa92035))),
       chest_(make_deck(board_, DeckKind::community_chest, rules_.community_chest_deck, seed ^ UINT64_C(0x7c035f18a4e2d96b))) {
     const auto funding = initial_funding(rules_, players.size());
     validate_starting_distribution(board_, rules_, players.size());
     for (const auto& setup : players) validate_controller(setup);
+    if (rules_.cheating_enabled && std::count_if(players.begin(), players.end(),
+        [](const auto& p){ return p.controller == ControllerKind::human; }) > 1)
+        throw std::invalid_argument("Cheating requires at most one human seat");
     bank_.cash_reserve = funding.bank_reserve;
     bank_.houses_available = inventory_limit(rules_.house_limit);
     bank_.hotels_available = inventory_limit(rules_.hotel_limit);
@@ -68,6 +72,7 @@ GameState::GameState(BoardDefinition board, SetupRules rules, std::vector<Player
         players_.push_back(PlayerState{id, std::move(setup), board_.at_position(0).id,
                                       effective_starting_cash(rules_)});
         initialize_personality(players_.back());
+        if (rules_.cheating_enabled) players_.back().advanced.cheats_left = rules_.max_cheat_attempts;
         order_candidates_.push_back(id);
     }
     for (std::size_t pos = 0; pos < board_.spaces().size(); ++pos) {

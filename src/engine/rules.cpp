@@ -117,6 +117,8 @@ constexpr auto entries = std::array{
     RULE(time_limit_ms, setup_only),
     RULE(speed_die_enabled, setup_only),
     RULE(speed_die_extra_cash, setup_only),
+    RULE(cheating_enabled, setup_only),
+    RULE(max_cheat_attempts, setup_only),
 };
 #undef RULE
 constexpr auto descriptors = [] {
