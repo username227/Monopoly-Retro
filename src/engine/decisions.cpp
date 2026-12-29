@@ -1,5 +1,6 @@
 #include "property_game/decisions.hpp"
 #include "property_game/finance_ai.hpp"
+#include "property_game/trade_ai.hpp"
 
 #include <algorithm>
 #include <stdexcept>
@@ -94,11 +95,27 @@ std::optional<DecisionAction> AiPolicy::choose_with_finance(
     return choose_with_acquisition(personality,settings,context,actions,std::nullopt);
 }
 
+std::optional<DecisionAction> AiPolicy::choose_with_trade(
+    const AiPersonality& personality,const AdvancedPlayerSettings& settings,
+    const DecisionContext& context,const std::vector<DecisionAction>& actions,
+    const TradeOpportunity&) const {
+    return choose(personality,settings,context,actions);
+}
+
 std::optional<DecisionAction> choose_ai_action(const GameState& g,const AiPolicy& policy) {
     const auto context=decision_context(g);
     if(!context || g.player(context->actor).setup.controller==ControllerKind::human) return std::nullopt;
     const auto& p=g.player(context->actor);
     if(!p.personality) throw std::logic_error("AI seat has no personality");
+    if(policy.considers_trades()) {
+        const auto opportunity=trade_opportunity(g);
+        if(!opportunity) return std::nullopt;
+        const auto actions=trade_actions(*opportunity);
+        const auto selected=policy.choose_with_trade(*p.personality,p.advanced,*context,actions,*opportunity);
+        if(selected && std::find(actions.begin(),actions.end(),*selected)==actions.end())
+            throw std::logic_error("AI policy selected an unavailable trade action");
+        return selected;
+    }
     const auto finance=financial_opportunity(g);
     const auto actions=finance?financial_actions(*finance):decision_actions(g);
     const auto selected=finance?policy.choose_with_finance(*p.personality,p.advanced,*context,actions,*finance):

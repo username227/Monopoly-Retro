@@ -20,13 +20,14 @@ enum class DecisionKind {
     auction_pass, auction_minimum_bid, building_pass, building_minimum_bid,
     trade_accept, trade_reject, debt_pay, bankruptcy, debt_liquidate,
     debt_mortgage, mortgage_retain_all, intervention_accept, intervention_cancel,
-    build, redeem, funded_build, debt_sell
+    build, redeem, funded_build, debt_sell, trade_propose, trade_counter
 };
 struct DecisionAction {
     DecisionKind kind{};
     std::optional<SpaceId> space{};
     std::optional<Money> amount{};
     std::optional<SpaceId> funding_space{}; // compound mortgage + construction
+    std::optional<TradeTerms> trade_terms{};
     bool operator==(const DecisionAction&) const = default;
 };
 
@@ -61,6 +62,7 @@ struct AcquisitionOpportunity {
 // No random sampling, execution, deck inspection or hidden advantage is needed
 // by this interface. Rich strategic inputs will be added with those policies.
 struct FinancialOpportunity;
+struct TradeOpportunity;
 
 class AiPolicy {
 public:
@@ -74,6 +76,12 @@ public:
         const AiPersonality& personality, const AdvancedPlayerSettings& settings,
         const DecisionContext& context, const std::vector<DecisionAction>& actions,
         const std::optional<AcquisitionOpportunity>& opportunity) const;
+    // Optional, bounded trade candidate set; basic and financial policies do
+    // not pay the cost of generating proposals.
+    [[nodiscard]] virtual bool considers_trades() const noexcept { return false; }
+    [[nodiscard]] virtual std::optional<DecisionAction> choose_with_trade(
+        const AiPersonality&, const AdvancedPlayerSettings&, const DecisionContext&,
+        const std::vector<DecisionAction>&, const TradeOpportunity&) const;
     [[nodiscard]] virtual std::optional<DecisionAction> choose_with_finance(
         const AiPersonality& personality, const AdvancedPlayerSettings& settings,
         const DecisionContext& context, const std::vector<DecisionAction>& actions,

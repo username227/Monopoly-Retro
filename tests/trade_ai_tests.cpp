@@ -1,0 +1,443 @@
+#include "property_game/trade_ai.hpp"
+#include "property_game/finance_ai.hpp"
+#include "property_game/save_game.hpp"
+
+#include <catch2/catch_test_macros.hpp>
+#include <algorithm>
+#include <limits>
+#include <stdexcept>
+
+using namespace property_game;
+namespace {
+constexpr auto a=static_cast<PlayerId>(1);
+constexpr auto b=static_cast<PlayerId>(2);
+constexpr auto c=static_cast<PlayerId>(3);
+constexpr auto at(unsigned n){return static_cast<SpaceId>(n);}
+using D=DecisionKind;
+using P=TurnPhase;
+GameState start(SetupRules r={},bool ai_a=true,bool ai_b=true,bool third=false,
+                BoardDefinition board=make_us_board()) {
+    r.advanced_controls_enabled=true;r.go_salary=0;
+    std::vector<PlayerSetup> setup{{"A",ai_a?ControllerKind::predefined_ai:ControllerKind::human,
+        ai_a?std::optional<std::string>{"normal"}:std::nullopt},
+        {"B",ai_b?ControllerKind::predefined_ai:ControllerKind::human,
+        ai_b?std::optional<std::string>{"normal"}:std::nullopt}};
+    if(third) setup.push_back({"C",ControllerKind::human,{}});
+    GameState g(std::move(board),r,std::move(setup),913);
+    g.roll_for_order(a,DiceRoll{5,6});g.roll_for_order(b,DiceRoll{3,4});
+    if(third) g.roll_for_order(c,DiceRoll{1,2});
+    REQUIRE(g.current_player()==a);
+    return g;
+}
+void land(GameState& g,PlayerId actor,unsigned n) {
+    REQUIRE(g.phase()==P::awaiting_roll);
+    REQUIRE(g.current_player()==actor);
+    g.advanced_relocate(actor,at((n+37U)%40U));
+    REQUIRE(g.roll_movement(actor,DiceRoll{1,2}).outcome==MoveOutcome::landed);
+    REQUIRE(g.pending_landing()->space==at(n));
+}
+void park(GameState& g,PlayerId actor){land(g,actor,20);g.resolve_no_action_landing(actor);}
+void buy(GameState& g,PlayerId actor,unsigned n){land(g,actor,n);g.purchase_landing(actor,g.preview_purchase(actor));}
+TradeTerms deal(TradeBundle give,TradeBundle take) {return {a,b,std::move(give),std::move(take),{}};}
+void propose(GameState& g,const TradeTerms& t){g.propose_trade(t,g.preview_trade(t));}
+DecisionAction step(GameState& g) {
+    const auto chosen=step_ai_trade(g);
+    REQUIRE(chosen);return *chosen;
+}
+GameState reciprocal(bool both_ai=true) {
+    auto g=start({},both_ai,true);
+    buy(g,a,16);buy(g,b,19);
+    buy(g,a,18);buy(g,b,11);
+    buy(g,a,13);buy(g,b,14);
+    return g;
+}
+const TradeQuote& accept_quote(const TradeOpportunity& op) {
+    const auto it=std::find_if(op.quotes.begin(),op.quotes.end(),[](const auto& q){return q.action.kind==D::trade_accept;});
+    REQUIRE(it!=op.quotes.end());return *it;
+}
+void set_never(GameState& g,PlayerId actor,bool never=true,std::uint32_t willingness=100) {
+    auto s=g.player(actor).advanced;s.never_sell=never;s.sell_willingness=willingness;
+    g.advanced_set_player_settings(actor,s);
+}
+void check_conservation(const GameState& g) {
+    if(g.bank().cash_reserve) {
+        auto sum=checked_add(*g.bank().cash_reserve,g.bank().parking_escrow);
+        for(const auto& p:g.players()) sum=checked_add(sum,p.cash);
+        CHECK(sum==*g.rules().bank_budget);
+    }
+}
+}
+
+TEST_CASE("Trade AI values reciprocal completion and confirms the ordinary atomic transaction","[ai][trade]") {
+    auto g=reciprocal(false);
+    const auto rng=g.rng_state(),speed=g.speed_rng_state();
+    const auto terms=deal({0,{at(13)},{}},{0,{at(19)},{}});
+    propose(g,terms);
+    const auto bytes=serialize_game(g);
+    const auto op=trade_opportunity(g);REQUIRE(op);
+    CHECK(serialize_game(g)==bytes);
+    const auto& q=accept_quote(*op);
+    CHECK(q.actor.player==b);
+    CHECK(q.actor.after.groups[2].owned==3U);
+    CHECK(q.peer.after.groups[3].owned==3U);
+    CHECK(q.preview==g.pending_trade()->preview);
+    // B receives a cheaper deed, but a full developable group in exchange.
+    CHECK(evaluate_trade(q,*g.player(b).personality,g.player(b).advanced).acceptable);
+    auto restored=deserialize_game(bytes);
+    CHECK(step(g).kind==D::trade_accept);
+    CHECK(step(restored).kind==D::trade_accept);
+    CHECK(serialize_game(g)==serialize_game(restored));
+    CHECK(g.property(at(13)).owner==b);
+    CHECK(g.property(at(19)).owner==a);
+    CHECK(g.rng_state()==rng);CHECK(g.speed_rng_state()==speed);
+    CHECK(g.phase()==P::awaiting_roll);
+}
+
+TEST_CASE("Automated offers include multi-deed bundles and legal cash adjustments deterministically","[ai][trade]") {
+    auto g=reciprocal();
+    auto op=trade_opportunity(g);REQUIRE(op);
+    CHECK(op->quotes.size()<=ai_trade_preview_limit_per_peer);
+    CHECK(std::any_of(op->quotes.begin(),op->quotes.end(),[](const auto& q){
+        const auto& t=q.preview.terms;
+        return (t.offered.deeds.size()>1U && t.requested.deeds.size()==1U) ||
+               (t.requested.deeds.size()>1U && t.offered.deeds.size()==1U);
+    }));
+    CHECK(std::any_of(op->quotes.begin(),op->quotes.end(),[](const auto& q){
+        return q.preview.terms.offered.cash!=q.preview.terms.requested.cash &&
+            !q.preview.terms.offered.deeds.empty() && !q.preview.terms.requested.deeds.empty();
+    }));
+    const auto bytes=serialize_game(g);const auto actions=trade_actions(*op);
+    CHECK(serialize_game(g)==bytes);
+    auto restored=deserialize_game(bytes);
+    CHECK(trade_actions(*trade_opportunity(restored))==actions);
+    const auto selected=step(g);REQUIRE(selected.kind==D::trade_propose);
+    CHECK(step(restored)==selected);
+    CHECK(serialize_game(g)==serialize_game(restored));
+    REQUIRE(g.pending_trade());
+    CHECK(g.pending_trade()->preview.terms==*selected.trade_terms);
+    CHECK(g.pending_trade()->preview==g.preview_trade(*selected.trade_terms));
+}
+
+TEST_CASE("Never Sell rejects even a rich cash sale but still permits property exchanges","[ai][trade]") {
+    auto g=start({},false,true);
+    buy(g,a,13);buy(g,b,16);
+    set_never(g,b);
+    const auto cash=g.player(b).cash;
+    propose(g,deal({1000,{},{}},{0,{at(16)},{}}));
+    CHECK(step(g).kind==D::trade_reject);
+    CHECK(g.property(at(16)).owner==b);CHECK(g.player(b).cash==cash);
+    auto swap=deal({300,{at(13)},{}},{0,{at(16)},{}});
+    propose(g,swap);
+    CHECK(step(g).kind==D::trade_accept);
+    CHECK(g.property(at(16)).owner==a);CHECK(g.property(at(13)).owner==b);
+}
+
+TEST_CASE("Zero live sell willingness refuses outright property sales and Stupid is exempt","[ai][trade]") {
+    auto g=start({},false,true);
+    park(g,a);buy(g,b,16);
+    set_never(g,b,false,0);
+    const auto terms=deal({1000,{},{}},{0,{at(16)},{}});
+    propose(g,terms);CHECK(step(g).kind==D::trade_reject);
+    auto settings=g.player(b).advanced;settings.stupid=true;g.advanced_set_player_settings(b,settings);
+    propose(g,terms);CHECK(step(g).kind==D::trade_accept);
+}
+
+TEST_CASE("Trade AI protects its sole finished group against sale","[ai][trade]") {
+    auto g=start({},false,true);
+    park(g,a);buy(g,b,1);park(g,a);buy(g,b,3);
+    propose(g,deal({1000,{},{}},{0,{at(1)},{}}));
+    CHECK(step(g).kind==D::trade_reject);
+    CHECK(g.property(at(1)).owner==b);CHECK(g.property(at(3)).owner==b);
+}
+
+TEST_CASE("Lowball offer receives a revised cash counter and expired automated negotiation rejects","[ai][trade]") {
+    auto g=start({},false,true);
+    buy(g,a,16);buy(g,b,18);
+    const auto cheap=deal({1,{},{}},{0,{at(18)},{}});propose(g,cheap);
+    const auto offer=g.pending_trade()->id;
+    auto saved=serialize_game(g);
+    auto copy=deserialize_game(saved);
+    const auto move=step(g);REQUIRE(move.kind==D::trade_counter);
+    CHECK(step(copy)==move);
+    REQUIRE(g.pending_trade());
+    CHECK(g.pending_trade()->id>offer);CHECK(g.pending_trade()->round==2U);
+    CHECK(g.pending_trade()->preview.terms.proposer==b);
+    CHECK(g.pending_trade()->preview.terms.requested.cash>1);
+    CHECK(g.property(at(18)).owner==b);
+    CHECK_FALSE(step_ai_trade(g)); // only human A can now act
+    // Force legal human-written unreasonable counteroffers to the automation cap.
+    g.counter_trade(a,g.pending_trade()->id,cheap,g.preview_trade(cheap));
+    REQUIRE(g.pending_trade()->round==3U);
+    const auto reversed=g.pending_trade()->preview.terms;
+    // At round three the AI may negotiate once more.
+    CHECK(step(g).kind==D::trade_counter);
+    CHECK(g.pending_trade()->round==ai_trade_round_limit);
+    // A separate round-four incoming AI offer, using an ordinary manual
+    // counter to simulate an AI recipient who has reached the cap.
+    auto capped=deserialize_game(saved);
+    auto t=TradeTerms{b,a,{0,{at(18)},{}},{300,{},{}},{}};
+    capped.counter_trade(b,capped.pending_trade()->id,t,capped.preview_trade(t));
+    capped.counter_trade(a,capped.pending_trade()->id,cheap,capped.preview_trade(cheap));
+    capped.counter_trade(b,capped.pending_trade()->id,t,capped.preview_trade(t));
+    // round four recipient human; round five is allowed by the human engine
+    capped.counter_trade(a,capped.pending_trade()->id,reversed,capped.preview_trade(reversed));
+    CHECK(step(capped).kind==D::trade_reject);
+    CHECK_FALSE(capped.pending_trade());
+}
+
+TEST_CASE("AI proposal window persists through reject restore and new movement, independently for each peer","[ai][trade][save]") {
+    auto g=start({},true,false,true);
+    buy(g,a,16);park(g,b);park(g,c);
+    CHECK(g.can_ai_propose_trade(a,b));CHECK(g.can_ai_propose_trade(a,c));
+    const auto first=deal({0,{at(16)},{}},{200,{},{}});
+    g.propose_ai_trade(first,g.preview_trade(first));
+    auto pending=deserialize_game(serialize_game(g));
+    pending.reject_trade(b,pending.pending_trade()->id);
+    g.reject_trade(b,g.pending_trade()->id);
+    CHECK(serialize_game(pending)==serialize_game(g));
+    CHECK_FALSE(g.can_ai_propose_trade(a,b));CHECK(g.can_ai_propose_trade(a,c));
+    CHECK_THROWS_AS(g.propose_ai_trade(first,g.preview_trade(first)),std::logic_error);
+    auto second=first;second.recipient=c;
+    g.propose_ai_trade(second,g.preview_trade(second));g.reject_trade(c,g.pending_trade()->id);
+    auto restored=deserialize_game(serialize_game(g));
+    CHECK_FALSE(restored.can_ai_propose_trade(a,b));CHECK_FALSE(restored.can_ai_propose_trade(a,c));
+    CHECK_FALSE(step_ai_trade(restored));
+    park(restored,a);park(restored,b);park(restored,c);
+    CHECK(restored.can_ai_propose_trade(a,b));CHECK(restored.can_ai_propose_trade(a,c));
+}
+
+TEST_CASE("Trade-assisted debt recovery precedes bankruptcy and uses actual net cash","[ai][trade][debt]") {
+    SetupRules r;r.income_tax_mode=IncomeTaxMode::flat;r.income_flat=160;r.bank_budget=5000;
+    auto g=start(r,true,true);
+    buy(g,a,16);park(g,b);
+    g.advanced_set_cash(a,0);land(g,a,4);(void)g.resolve_tax_landing(a);
+    REQUIRE(g.pending_debt());
+    const auto decision=step_ai_finance(g);REQUIRE(decision);
+    CHECK(decision->kind==D::trade_propose);
+    REQUIRE(g.pending_trade());
+    const auto& p=g.pending_trade()->preview;
+    CHECK(p.accounts[0].cash_after>=160);
+    CHECK(g.player(a).cash==0);CHECK(g.property(at(16)).owner==a);
+    auto restored=deserialize_game(serialize_game(g));
+    // Genuine negotiation remains a decision for B, not an imposed sale.
+    const auto response=step(restored);
+    CHECK(response.kind==D::trade_accept);
+    CHECK(restored.phase()==P::awaiting_debt);
+    REQUIRE(restored.pending_debt());
+    CHECK(restored.property(at(16)).owner==b);
+    CHECK(step_ai_finance(restored)->kind==D::debt_pay);
+    CHECK_FALSE(restored.pending_debt());
+    check_conservation(restored);
+}
+
+TEST_CASE("Unfundable or refused debt trade falls through to normal bankruptcy","[ai][trade][debt]") {
+    SetupRules r;r.income_tax_mode=IncomeTaxMode::flat;r.income_flat=160;r.bankruptcy_auctions_enabled=false;
+    auto g=start(r,true,false);
+    buy(g,a,16);park(g,b);
+    set_never(g,a);
+    g.advanced_set_cash(a,0);land(g,a,4);(void)g.resolve_tax_landing(a);
+    REQUIRE(g.pending_debt());
+    CHECK(step_ai_finance(g)->kind==D::bankruptcy);
+    CHECK_FALSE(g.player(a).active);
+}
+
+TEST_CASE("Historical mortgage fee and retained debt are visible in trade valuation","[ai][trade][mortgage]") {
+    SetupRules r;r.bank_budget=5000;r.mortgage_transfer_mode=MortgageTransferMode::historical_choice;
+    auto g=start(r,false,true);
+    buy(g,a,16);park(g,b);g.mortgage(a,at(16));
+    auto terms=deal({0,{at(16)},{}},{10,{},{}});
+    terms.mortgage_choices={{at(16),MortgageTransferChoice::retain}};
+    propose(g,terms);
+    const auto op=trade_opportunity(g);REQUIRE(op);
+    const auto& quote=accept_quote(*op);
+    CHECK(quote.preview.accounts[1].mortgage_fees==9);
+    CHECK(quote.actor.before.cash-quote.actor.after.cash==19);
+    CHECK(quote.actor.after.groups[3].mortgage_debt==99);
+    CHECK(quote.actor.after.groups[3].rent==0);
+    CHECK(step(g).kind==D::trade_accept);
+    CHECK(g.property(at(16)).mortgage_principal==90);
+    check_conservation(g);
+}
+
+TEST_CASE("Opponent's private controls cannot influence proposed actions and a human never dispatches","[ai][trade]") {
+    auto g=reciprocal();
+    const auto decision=choose_ai_action(g,RuleBasedTradePolicy{});
+    const auto actions=trade_actions(*trade_opportunity(g));
+    auto settings=g.player(b).advanced;settings.never_sell=true;settings.stupid=true;
+    settings.sell_willingness=0;settings.cheat_probability=100;
+    g.advanced_set_player_settings(b,settings);
+    CHECK(choose_ai_action(g,RuleBasedTradePolicy{})==decision);
+    CHECK(trade_actions(*trade_opportunity(g))==actions);
+    g.advanced_set_controller(a,ControllerKind::human);
+    CHECK_FALSE(trade_opportunity(g));CHECK_FALSE(step_ai_trade(g));
+}
+
+TEST_CASE("Cash-only incoming gifts can be accepted while demands and reserve breaches are rejected","[ai][trade]") {
+    auto g=start({},false,true);
+    propose(g,deal({100,{},{}},{0,{},{}}));
+    CHECK(step(g).kind==D::trade_accept);
+    propose(g,deal({0,{},{}},{50,{},{}}));
+    CHECK(step(g).kind==D::trade_reject);
+    buy(g,a,16);park(g,b);g.advanced_set_cash(b,50);
+    propose(g,deal({0,{at(16)},{}},{49,{},{}}));
+    CHECK(step(g).kind!=D::trade_accept);
+}
+
+TEST_CASE("AI trade selection never consumes movement or deck random streams","[ai][trade]") {
+    auto g=reciprocal();
+    const auto bytes=serialize_game(g);
+    auto copy=g;
+    const auto before=choose_ai_action(g,RuleBasedTradePolicy{});
+    const auto after=choose_ai_action(copy,RuleBasedTradePolicy{});
+    CHECK(before==after);CHECK(serialize_game(g)==bytes);CHECK(serialize_game(copy)==bytes);
+}
+
+TEST_CASE("Jail cards participate in valuation and do not disguise an outright deed sale","[ai][trade][cards]") {
+    SetupRules r;r.chance_deck={CardEdition::custom,ShuffleMode::cycle,{{1,"Test release",CardAction::release_card,0,0,{}}}};
+    auto g=start(r,false,true);
+    land(g,a,7);(void)g.draw_card(a);buy(g,b,16);
+    REQUIRE(g.player(a).jail_cards.size()==1U);
+    const auto card=g.player(a).jail_cards.front();
+    set_never(g,b);
+    propose(g,deal({500,{}, {card}},{0,{at(16)},{}}));
+    CHECK(step(g).kind==D::trade_reject);
+    CHECK(g.player(a).jail_cards.size()==1U);
+    CHECK(g.property(at(16)).owner==b);
+    // Giving a card plus cash is a valid multi-asset transaction, not a loan.
+    propose(g,deal({5,{}, {card}},{0,{},{}}));
+    const auto op=trade_opportunity(g);REQUIRE(op);
+    const auto& q=accept_quote(*op);
+    CHECK(q.actor.after.jail_card_value==r.jail_fine);
+    CHECK(q.peer.after.jail_card_value==0);
+    CHECK(step(g).kind==D::trade_accept);
+    CHECK(g.player(b).jail_cards==std::vector<JailReleaseCard>{card});
+    CHECK(g.player(a).jail_cards.empty());
+    CHECK(serialize_game(deserialize_game(serialize_game(g)))==serialize_game(g));
+}
+
+TEST_CASE("Off-turn debtor can offer a rescue to the current human without usurping their response","[ai][trade][debt]") {
+    SetupRules r;r.chance_deck={CardEdition::custom,ShuffleMode::cycle,{{1,"Test collection",CardAction::collect_each,160,0,{}}}};
+    auto g=start(r,false,true);
+    park(g,a);buy(g,b,16);
+    g.advanced_set_cash(b,0);land(g,a,7);(void)g.draw_card(a);
+    REQUIRE(g.pending_debt()->payer==b);
+    CHECK(g.current_player()==a);
+    REQUIRE(step_ai_finance(g)->kind==D::trade_propose);
+    REQUIRE(g.pending_trade());
+    CHECK(g.pending_trade()->preview.terms.proposer==b);
+    CHECK(g.pending_trade()->preview.terms.recipient==a);
+    CHECK_FALSE(step_ai_trade(g));
+    const auto preview=g.pending_trade()->preview;
+    g.accept_trade(a,g.pending_trade()->id,preview);
+    CHECK(g.phase()==P::awaiting_debt);
+    CHECK(step_ai_finance(g)->kind==D::debt_pay);
+    CHECK_FALSE(g.pending_debt());
+}
+
+TEST_CASE("Rejected rescue proposal cannot repeat after save and falls back to bankruptcy","[ai][trade][debt][save]") {
+    SetupRules r;r.income_tax_mode=IncomeTaxMode::flat;r.income_flat=160;r.bankruptcy_auctions_enabled=false;
+    auto g=start(r,true,false);
+    buy(g,a,16);park(g,b);g.advanced_set_cash(a,0);land(g,a,4);(void)g.resolve_tax_landing(a);
+    REQUIRE(step_ai_finance(g)->kind==D::trade_propose);
+    g.reject_trade(b,g.pending_trade()->id);
+    auto copy=deserialize_game(serialize_game(g));
+    CHECK_FALSE(copy.can_ai_propose_trade(a,b));
+    CHECK(step_ai_finance(copy)->kind==D::bankruptcy);
+    CHECK_FALSE(copy.player(a).active);
+}
+
+TEST_CASE("Trade quotes reflect group redistribution and retained cost basis exactly","[ai][trade][redistribution]") {
+    SetupRules r;r.require_complete_group=false;r.bank_budget=5000;
+    auto g=start(r,false,true);
+    buy(g,a,1);buy(g,b,3);
+    park(g,a);
+    for(unsigned i=0;i<3U;++i) g.build(b,at(3),g.preview_build(b,at(3)));
+    park(g,b);
+    auto terms=deal({0,{at(1)},{}},{10,{},{}});
+    propose(g,terms);
+    const auto op=trade_opportunity(g);REQUIRE(op);
+    const auto& q=accept_quote(*op);
+    REQUIRE(q.preview.development.size()==2U);
+    CHECK(q.actor.before.groups[0].development_basis==q.actor.after.groups[0].development_basis);
+    CHECK(q.actor.before.groups[0].owned==1U);CHECK(q.actor.after.groups[0].owned==2U);
+    CHECK(q.actor.after.groups[0].rent<q.actor.before.groups[0].rent);
+    CHECK_FALSE(evaluate_trade(q,*g.player(b).personality,g.player(b).advanced).acceptable);
+    CHECK(step(g).kind==D::trade_reject);
+    CHECK(g.property(at(1)).owner==a);
+    terms.offered.cash=300;terms.requested.cash=0;
+    propose(g,terms);
+    CHECK(step(g).kind==D::trade_accept);
+    CHECK(g.property(at(1)).development_costs.size()+g.property(at(3)).development_costs.size()==3U);
+    check_conservation(g);
+}
+
+TEST_CASE("Unrepresentable strategic utility conservatively declines rather than wrapping","[ai][trade]") {
+    TradeQuote q{};
+    q.action={D::trade_accept};
+    q.actor.player=b;q.peer.player=a;q.preview.terms=deal({0,{at(16)},{}},{0,{},{}});
+    auto& group=q.actor.after.groups[3];
+    group.group=GroupId::orange;group.owned=1;group.total=3;
+    group.price=std::numeric_limits<Money>::max();group.rent=std::numeric_limits<Money>::max();
+    const auto p=make_predefined_ai_profile("normal");
+    CHECK_FALSE(evaluate_trade(q,p.personality,p.settings).acceptable);
+}
+
+TEST_CASE("Trade valuation increases willingness under liquidity pressure and rewards the fourth railroad","[ai][trade]") {
+    const AiPersonality personality{"Neutral",AiDifficulty::normal,{GroupId::orange,GroupId::railroad}};
+    AdvancedPlayerSettings settings{};settings.sell_willingness=20;
+    TradeQuote q{};q.action={D::trade_accept};q.actor.player=b;q.peer.player=a;
+    q.preview.terms=deal({175,{},{}},{0,{at(16)},{}});
+    q.actor.before.cash=1000;q.actor.after.cash=1175;
+    q.actor.before.reserve=q.actor.after.reserve=100;
+    q.actor.before.groups[3]={GroupId::orange,1,3,100,0,0,10};
+    q.actor.after.groups[3]={GroupId::orange,0,3,0,0,0,0};
+    CHECK_FALSE(evaluate_trade(q,personality,settings).acceptable);
+    q.actor.before.cash=0;q.actor.after.cash=175;
+    CHECK(evaluate_trade(q,personality,settings).acceptable);
+    q.actor.before.cash=1000;q.actor.after.cash=1175;
+    settings.sell_willingness=100;
+    CHECK(evaluate_trade(q,personality,settings).acceptable);
+
+    TradeQuote rail{};rail.actor.player=b;rail.peer.player=a;
+    rail.action={D::trade_accept};rail.preview.terms=deal({0,{at(5)},{}},{200,{},{}});
+    rail.actor.before.cash=1000;rail.actor.after.cash=800;
+    rail.actor.before.groups[8]={GroupId::railroad,2,4,400,0,0,100};
+    rail.actor.after.groups[8]={GroupId::railroad,3,4,600,0,0,300};
+    const auto third=evaluate_trade(rail,personality,settings).gain;
+    rail.actor.before.groups[8]=rail.actor.after.groups[8];
+    rail.actor.after.groups[8]={GroupId::railroad,4,4,800,0,0,800};
+    CHECK(evaluate_trade(rail,personality,settings).gain>third);
+}
+
+TEST_CASE("Omitted groups are not actively sought but a favorable unsolicited acquisition can be accepted","[ai][trade]") {
+    SetupRules r;r.advanced_controls_enabled=true;r.go_salary=0;
+    auto profile=make_predefined_ai_profile("normal");profile.personality.preferences={GroupId::orange};
+    GameState g(make_us_board(),r,{{"A",ControllerKind::predefined_ai,"custom",profile},
+        {"B",ControllerKind::human,{}}},913);
+    g.roll_for_order(a,DiceRoll{5,6});g.roll_for_order(b,DiceRoll{1,2});
+    buy(g,a,16);buy(g,b,1);
+    const auto op=trade_opportunity(g);REQUIRE(op);
+    CHECK(std::none_of(op->quotes.begin(),op->quotes.end(),[](const auto& q){
+        return !q.preview.terms.requested.deeds.empty();
+    }));
+    park(g,a);
+    TradeTerms gift{b,a,{0,{at(1)},{}},{0,{},{}},{}};
+    propose(g,gift);
+    CHECK(step(g).kind==D::trade_accept);
+    CHECK(g.property(at(1)).owner==a);
+}
+
+TEST_CASE("Automated round four recipient can accept or decline but never issue a fifth counter","[ai][trade]") {
+    auto g=start({},true,false);
+    buy(g,a,16);buy(g,b,18);
+    const auto first=deal({500,{},{}},{0,{at(18)},{}});
+    const TradeTerms low{b,a,{1,{},{}},{0,{at(16)},{}},{}};
+    propose(g,first);
+    g.counter_trade(b,g.pending_trade()->id,low,g.preview_trade(low));
+    g.counter_trade(a,g.pending_trade()->id,first,g.preview_trade(first));
+    g.counter_trade(b,g.pending_trade()->id,low,g.preview_trade(low));
+    REQUIRE(g.pending_trade()->round==ai_trade_round_limit);
+    const auto op=trade_opportunity(g);REQUIRE(op);
+    CHECK(std::none_of(op->quotes.begin(),op->quotes.end(),[](const auto& q){return q.action.kind==D::trade_counter;}));
+    CHECK(step(g).kind==D::trade_reject);
+}

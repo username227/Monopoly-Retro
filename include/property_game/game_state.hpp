@@ -236,6 +236,14 @@ struct TradeOffer {
     TradePreview preview;
 };
 
+// Automated proposals are bounded per pre-roll move or debt obligation.
+struct AiTradeWindow {
+    PlayerId actor{};
+    std::uint64_t completed_moves{};
+    std::optional<std::uint64_t> debt_id;
+    std::vector<PlayerId> approached;
+};
+
 struct DebtSettlement {
     CashObligation obligation;
     Money paid{};
@@ -414,6 +422,8 @@ public:
     [[nodiscard]] TradePreview preview_trade(const TradeTerms& terms) const;
     [[nodiscard]] const std::optional<TradeOffer>& pending_trade() const noexcept { return pending_trade_; }
     void propose_trade(const TradeTerms& terms, const TradePreview& confirmed);
+    [[nodiscard]] bool can_ai_propose_trade(PlayerId actor, PlayerId peer) const;
+    void propose_ai_trade(const TradeTerms& terms, const TradePreview& confirmed);
     void counter_trade(PlayerId id, std::uint64_t offer_id, const TradeTerms& terms,
                        const TradePreview& confirmed);
     void accept_trade(PlayerId id, std::uint64_t offer_id, const TradePreview& confirmed);
@@ -444,6 +454,7 @@ public:
 
 private:
     friend struct SaveCodec;
+    friend struct TradeQuoteAdapter;
     void initialize_personality(PlayerState& player);
     BoardDefinition board_;
     SetupRules rules_;
@@ -535,6 +546,7 @@ private:
     std::optional<BuildingAuction> building_auction_;
     std::optional<TradeOffer> pending_trade_;
     std::uint64_t last_trade_id_{};
+    std::optional<AiTradeWindow> ai_trade_window_;
     [[nodiscard]] TradePreview stage_trade(const TradeTerms& terms);
     void redistribute_trade_groups(const std::vector<std::pair<PlayerId, SpaceId>>& groups,
                                    TradePreview& preview);

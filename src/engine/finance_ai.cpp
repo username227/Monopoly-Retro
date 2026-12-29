@@ -1,4 +1,5 @@
 #include "property_game/finance_ai.hpp"
+#include "property_game/trade_ai.hpp"
 #include "property_game/acquisition_ai.hpp"
 #include "finance_math.hpp"
 
@@ -498,6 +499,11 @@ std::optional<DecisionAction> step_ai_finance(GameState& game) {
     const auto choice=choose_ai_action(game,RuleBasedFinancePolicy{});
     if(!choice || choice->kind==D::roll_movement) return std::nullopt;
     const auto id=context->actor;
+    // Exhaust safe engine funding first; before otherwise declaring bankruptcy,
+    // give a legal bounded, fully funded voluntary rescue offer a chance.
+    if(choice->kind==D::bankruptcy) {
+        if(const auto trade=step_ai_trade(game)) return trade;
+    }
     switch(choice->kind) {
     case D::build: game.build(id,*choice->space,game.preview_build(id,*choice->space));break;
     case D::redeem: game.redeem(id,*choice->space);break;

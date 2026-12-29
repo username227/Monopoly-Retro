@@ -194,6 +194,16 @@ void SaveCodec::validate(const GameState& g) {
     }
     require(g.card_chain_count_ <= 64U && g.consecutive_doubles_ <= 2U,"Invalid turn-chain counter");
 
+    if (g.ai_trade_window_) {
+        const auto& w = *g.ai_trade_window_;
+        require(known(w.actor) && w.completed_moves <= g.completed_moves_ &&
+                g.last_trade_id_ > 0 && !w.approached.empty() && w.approached.size() < count &&
+                w.approached.size() <= g.last_trade_id_ &&
+                unique(w.approached) && (!w.debt_id || (*w.debt_id > 0 && *w.debt_id <= g.last_obligation_id_)),
+                "Invalid automated trade window");
+        for (const auto peer : w.approached)
+            require(known(peer) && peer != w.actor, "Invalid automated trade peer");
+    }
     const auto& trade = g.pending_trade_;
     require((g.phase_ == P::awaiting_trade) == trade.has_value(),"Trade phase mismatch");
     const auto phase = trade ? trade->resume_phase : g.phase_;

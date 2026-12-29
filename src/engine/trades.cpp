@@ -376,6 +376,35 @@ void GameState::propose_trade(const TradeTerms& terms, const TradePreview& confi
     *this = std::move(next);
 }
 
+bool GameState::can_ai_propose_trade(PlayerId actor, PlayerId peer) const {
+    if (phase_ != TurnPhase::awaiting_roll && phase_ != TurnPhase::awaiting_debt &&
+        phase_ != TurnPhase::awaiting_jail_fine) return false;
+    if (financing_player() != actor || actor == peer || !player(actor).active ||
+        !player(peer).active || player(actor).setup.controller == ControllerKind::human ||
+        last_trade_id_ == std::numeric_limits<std::uint64_t>::max()) return false;
+    const auto debt = pending_debt_ ? pending_debt_->id : std::uint64_t{0};
+    if (pending_debt_ && player(actor).cash >= pending_debt_->amount) return false;
+    if (!ai_trade_window_ || ai_trade_window_->actor != actor ||
+        ai_trade_window_->completed_moves != completed_moves_ || ai_trade_window_->debt_id.value_or(0) != debt)
+        return true;
+    const auto& peers = ai_trade_window_->approached;
+    return std::find(peers.begin(), peers.end(), peer) == peers.end();
+}
+
+void GameState::propose_ai_trade(const TradeTerms& terms, const TradePreview& confirmed) {
+    if (!can_ai_propose_trade(terms.proposer, terms.recipient))
+        throw std::logic_error("Automated trade attempt unavailable");
+    auto next = *this;
+    const auto debt = pending_debt_ ? pending_debt_->id : std::uint64_t{0};
+    if (!next.ai_trade_window_ || next.ai_trade_window_->actor != terms.proposer ||
+        next.ai_trade_window_->completed_moves != completed_moves_ || next.ai_trade_window_->debt_id.value_or(0) != debt)
+        next.ai_trade_window_ = AiTradeWindow{terms.proposer, completed_moves_, {}, {}};
+    if (debt != 0) next.ai_trade_window_->debt_id = debt;
+    next.ai_trade_window_->approached.push_back(terms.recipient);
+    next.propose_trade(terms, confirmed);
+    *this = std::move(next);
+}
+
 void GameState::counter_trade(PlayerId id, std::uint64_t offer_id, const TradeTerms& terms,
                               const TradePreview& confirmed) {
     if (phase_ != TurnPhase::awaiting_trade || !pending_trade_ || pending_trade_->id != offer_id ||
