@@ -171,7 +171,7 @@ TEST_CASE("Passing or landing on GO pays once; finite reserve cannot mint money"
     CHECK(g.player(alice).cash == 1500 + expected);
 }
 
-TEST_CASE("Crossing GO into a deed pauses after salary; crossing into jail square suppresses it", "[turn]") {
+TEST_CASE("Crossing GO into a deed counts a circuit; direct jail suppresses salary and circuit", "[turn]") {
     SetupRules rules;
     rules.dice_sides = 20;
     auto spaces = make_us_board().spaces();
@@ -186,12 +186,13 @@ TEST_CASE("Crossing GO into a deed pauses after salary; crossing into jail squar
     land_and_resolve(g, alice, {19, 1});
     land_and_resolve(g, bob, {19, 1});
     const auto result = g.roll_movement(alice, DiceRoll{10, 11});
-    CHECK(g.player(alice).completed_circuits == 1U);
     if (moved_jail) {
+        CHECK(g.player(alice).completed_circuits == 0U);
         CHECK(result.outcome == MoveOutcome::sent_to_jail);
         CHECK(result.salary_paid == 0);
         CHECK(g.player(alice).cash == 1500);
     } else {
+        CHECK(g.player(alice).completed_circuits == 1U);
         CHECK(result.outcome == MoveOutcome::landed);
         CHECK(result.salary_paid == 200);
         CHECK(g.player(alice).cash == 1700);

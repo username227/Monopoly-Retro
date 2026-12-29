@@ -204,9 +204,10 @@ MovementResult GameState::move_forward(PlayerState& p, DiceRoll roll, bool extra
     Money salary_paid = 0;
     Money shortfall = 0;
     if (total_position >= board_.spaces().size()) {
-        increment(p.completed_circuits);
-        // Moving directly to the go-to-jail square does not award GO salary.
+        // Direct jail grants neither GO salary nor a qualifying first circuit.
+        // With configurable dice a roll can wrap and land on Go To Jail.
         if (destination.kind != SpaceKind::go_to_jail) {
+            increment(p.completed_circuits);
             salary_paid = bank_.cash_reserve ? std::min(*bank_.cash_reserve, rules_.go_salary)
                                             : rules_.go_salary;
             shortfall = checked_subtract(rules_.go_salary, salary_paid);

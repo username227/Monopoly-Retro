@@ -1,4 +1,4 @@
-#include "property_game/save_game.hpp"
+#include "property_game/rule_configuration.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 #include <algorithm>
@@ -14,6 +14,7 @@ constexpr auto c = static_cast<PlayerId>(3);
 
 struct Coverage {
     unsigned purchases{}, bids{}, draws{}, rents{}, taxes{}, builds{}, trades{}, mortgages{}, bankruptcies{}, restores{}, interventions{};
+    unsigned speed_choices{}, express_followups{}, rule_edits{}, timed_finishes{}, parking_payouts{};
     std::uint64_t moves{}, actions{};
 };
 
@@ -104,6 +105,12 @@ void step(GameState& g,Coverage& count,std::uint64_t action) {
         g.declare_bankruptcy(id,g.preview_bankruptcy(id)); ++count.bankruptcies; return;
     }
     const auto id=g.current_player().value();
+    if(g.phase()==P::awaiting_speed_choice) {
+        const auto choices=g.speed_destinations();
+        REQUIRE_FALSE(choices.empty());
+        g.choose_speed_destination(id,choices[action%choices.size()]);
+        ++count.speed_choices; return;
+    }
     if(g.phase()==P::awaiting_card_choice) {
         g.choose_card_action(id,CardChoice::draw_chance); return;
     }
@@ -155,19 +162,72 @@ void step(GameState& g,Coverage& count,std::uint64_t action) {
     } else g.resolve_no_action_landing(id);
 }
 
-bool exercise(GameState game,Coverage& coverage,std::uint64_t limit) {
+// Exercise optional setup rules in conjunction with host-driven time and live
+// edits, without using advanced controls or injecting outcomes into the RNG.
+void phase3_step(GameState& g,Coverage& count,std::uint64_t action,bool edit_rules) {
+    const auto phase=g.phase();
+    if(g.rules().victory_mode==VictoryMode::timed && phase!=TurnPhase::awaiting_start_order) {
+        if(action%37U==0U) {
+            const auto old=g.timer().elapsed_ms;
+            g.set_timer_paused(true);
+            g.advance_clock(100000U);
+            REQUIRE(g.timer().elapsed_ms==old);
+            const auto paused=serialize_game(g);
+            REQUIRE(serialize_game(deserialize_game(paused))==paused);
+            g.set_timer_paused(false);
+        }
+        g.advance_clock(1000U);
+        if(g.phase()==TurnPhase::finished) return;
+    }
+    if(edit_rules && g.phase()==TurnPhase::awaiting_roll && g.consecutive_doubles()==0U && action%7U==0U) {
+        auto desired=g.rules();
+        // Alter independent prospective fields, keeping setup locks intact.
+        desired.go_landing_bonus=!desired.go_landing_bonus;
+        desired.jailed_receive_rent=!desired.jailed_receive_rent;
+        desired.free_parking_fixed_reward=desired.free_parking_fixed_reward ? std::nullopt : std::optional<Money>{75};
+        const auto before=serialize_game(g);
+        const auto audit=g.audit_history().size();
+        const auto preview=g.preview_rule_changes(desired);
+        REQUIRE(serialize_game(g)==before);
+        auto locked=desired; locked.advanced_controls_enabled=true;
+        REQUIRE_THROWS(g.preview_rule_changes(locked));
+        REQUIRE(serialize_game(g)==before);
+        REQUIRE(preview.changes.size()==3U);
+        g.apply_rule_changes(desired,preview);
+        REQUIRE(g.audit_history().size()==audit+3U);
+        REQUIRE(changed_rules(g.rules(),desired).empty());
+        for(std::size_t i=audit;i<g.audit_history().size();++i)
+            REQUIRE(g.audit_history()[i].kind==AuditKind::rule_change);
+        count.rule_edits+=3U;
+    }
+    const auto was_express=g.speed_roll() && g.speed_roll()->express_pending;
+    const auto escrow=g.bank().parking_escrow;
+    if(g.phase()==TurnPhase::awaiting_speed_choice) {
+        auto desired=g.rules(); desired.go_landing_bonus=!desired.go_landing_bonus;
+        const auto before=serialize_game(g);
+        REQUIRE_THROWS(g.preview_rule_changes(desired));
+        REQUIRE(serialize_game(g)==before);
+    }
+    step(g,count,action);
+    if(was_express && g.speed_roll() && !g.speed_roll()->express_pending) ++count.express_followups;
+    if(escrow>0 && g.bank().parking_escrow==0) ++count.parking_payouts;
+}
+
+bool exercise(GameState game,Coverage& coverage,std::uint64_t limit,bool phase3=false,bool edit_rules=false) {
     auto replay=deserialize_game(serialize_game(game));
     Coverage ignored;
     const auto seed=game.initial_seed();
     for(std::uint64_t i=0;i<limit && game.phase()!=TurnPhase::finished;++i) {
         CAPTURE(seed,i,game.completed_moves(),static_cast<unsigned>(game.phase()));
-        step(game,coverage,i);
+        if(phase3) phase3_step(game,coverage,i,edit_rules); else step(game,coverage,i);
         ++coverage.actions;
-        step(replay,ignored,i);
+        if(phase3) phase3_step(replay,ignored,i,edit_rules); else step(replay,ignored,i);
         check_balances(game);
         REQUIRE(game.phase()==replay.phase());
         REQUIRE(game.rng_state()==replay.rng_state());
-        if(i%13U==0U || game.phase()==TurnPhase::finished) {
+        if(i%13U==0U || game.phase()==TurnPhase::finished ||
+           (phase3 && (game.phase()==TurnPhase::awaiting_speed_choice ||
+                      (game.speed_roll() && game.speed_roll()->express_pending)))) {
             const auto bytes=serialize_game(game);
             REQUIRE(serialize_game(replay)==bytes);
             replay=deserialize_game(bytes);
@@ -179,6 +239,7 @@ bool exercise(GameState game,Coverage& coverage,std::uint64_t limit) {
     coverage.moves+=game.completed_moves();
     if(game.phase()==TurnPhase::finished) {
         REQUIRE(game.victory().kind!=VictoryKind::none);
+        if(game.victory().reason==VictoryReason::time_limit) ++coverage.timed_finishes;
         return true;
     }
     return false; // ordinary games can genuinely stall; cap is not a victory
@@ -222,6 +283,98 @@ TEST_CASE("Seeded mixed-rule headless games preserve cash inventory and exact re
     CHECK(coverage.rents>0U); CHECK(coverage.taxes>0U); CHECK(coverage.builds>0U);
     CHECK(coverage.trades>0U); CHECK(coverage.mortgages>0U); CHECK(coverage.bankruptcies>0U);
     CHECK(coverage.restores>100U);
+}
+
+TEST_CASE("Every Phase 3 preset combines with other rules and resumes deterministically","[integration][phase3]") {
+    Coverage coverage;
+    unsigned preset_index=0;
+    for(const auto& preset:rule_presets()) {
+        CAPTURE(static_cast<unsigned>(preset.id));
+        for(unsigned variant=0;variant<3U;++variant) {
+            CAPTURE(variant);
+            auto config=make_rule_preset(preset.id,180000U);
+            if(variant!=0U) {
+                auto& r=config.rules;
+                r.bank_budget=30000;
+                r.free_parking_tax_jackpot=true;
+                r.free_parking_fixed_reward=100;
+                r.go_landing_bonus=true;
+                r.snake_eyes_reward=50;
+                r.house_limit=12;
+                r.hotel_limit=4;
+                r.require_complete_group=false;
+                r.require_even_building=false;
+                r.speed_die_enabled=true;
+                r.first_stalemate_enabled=true;
+                r.second_stalemate_enabled=true;
+                r.chance_deck.shuffle=ShuffleMode::reshuffle_after_draw;
+                r.income_tax_mode=IncomeTaxMode::lower;
+                r.utility_roll_mode=variant==1U?UtilityRollMode::movement:UtilityRollMode::fresh;
+                // Live edits exercise independently configurable amounts and
+                // permissions; every run still starts with advanced access off.
+            }
+            auto encoded=serialize_rule_configuration(config);
+            auto restored=deserialize_rule_configuration(encoded);
+            REQUIRE(serialize_rule_configuration(restored)==encoded);
+            REQUIRE_FALSE(restored.rules.advanced_controls_enabled);
+            REQUIRE(changed_rules(config.rules,restored.rules).empty());
+            const auto seed=9000U+10U*preset_index+variant;
+            (void)exercise(make_game(restored.rules,2U+2U*variant,seed),coverage,600U,true,variant!=0U);
+        }
+        ++preset_index;
+    }
+    CHECK(preset_index==7U);
+    INFO("moves: "<<coverage.moves<<"; edits: "<<coverage.rule_edits<<"; restores: "<<coverage.restores
+        <<"; speed choices: "<<coverage.speed_choices<<"; express follow-ups: "<<coverage.express_followups
+        <<"; parking payouts: "<<coverage.parking_payouts<<"; timed finishes: "<<coverage.timed_finishes);
+    CHECK(coverage.moves>1000U);
+    CHECK(coverage.rule_edits>100U);
+    CHECK(coverage.restores>100U);
+    CHECK(coverage.speed_choices>0U);
+    CHECK(coverage.express_followups>0U);
+    CHECK(coverage.parking_payouts>0U);
+    CHECK(coverage.timed_finishes==3U);
+    CHECK(coverage.purchases>0U);
+    CHECK(coverage.builds>0U);
+    CHECK(coverage.trades>0U);
+    CHECK(coverage.draws>0U);
+    CHECK(coverage.bids>0U);
+    CHECK(coverage.taxes>0U);
+}
+
+TEST_CASE("Wrapping directly to jail never unlocks first-circuit acquisition","[integration][phase3]") {
+    SetupRules r;
+    r.first_circuit_required=true;
+    r.dice_sides=20;
+    r.advanced_controls_enabled=true;
+    r.auctions_enabled=false;
+    r.bank_budget=5000;
+    auto g=make_game(r,2U,771U);
+    g.roll_for_order(a,DiceRoll{5,6}); g.roll_for_order(b,DiceRoll{1,2});
+    g.advanced_relocate(a,at(31));
+    const auto result=g.roll_movement(a,DiceRoll{19,20});
+    REQUIRE(result.outcome==MoveOutcome::sent_to_jail);
+    CHECK(result.salary_paid==0);
+    CHECK(g.player(a).cash==1500);
+    CHECK(g.player(a).completed_circuits==0U);
+    CHECK(g.player_statistics(a).salary_received==0);
+    g=deserialize_game(serialize_game(g));
+    REQUIRE(g.current_player()==b);
+    g.roll_movement(b,DiceRoll{1,2}); g.decline_landing(b);
+    g.advanced_relocate(a,at(0));
+    g.roll_movement(a,DiceRoll{1,2});
+    CHECK_FALSE(g.can_purchase_landing(a));
+    g.decline_landing(a);
+    g.roll_movement(b,DiceRoll{2,3}); g.decline_landing(b);
+    g.advanced_relocate(a,at(38));
+    g.roll_movement(a,DiceRoll{1,2});
+    CHECK(g.player(a).completed_circuits==1U);
+    CHECK(g.player(a).cash==1700);
+    REQUIRE(g.can_purchase_landing(a));
+    g.purchase_landing(a,g.preview_purchase(a));
+    CHECK(g.property(at(1)).owner==a);
+    check_balances(g);
+    CHECK(serialize_game(deserialize_game(serialize_game(g)))==serialize_game(g));
 }
 
 TEST_CASE("Queued collect-each debt survives two consecutive bankruptcies and saves without duplicate payment","[integration]") {
