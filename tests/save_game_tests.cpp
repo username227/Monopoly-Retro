@@ -297,7 +297,7 @@ TEST_CASE("Rechecksummed inconsistent finite bank and duplicate card state are r
 
 // The fixture uses one human and one neutral profile named "profile":
 // two optional flags, name length and bytes, difficulty, preference length and ten group IDs.
-constexpr std::size_t fixture_v7_v8_extension=2U+8U+7U+8U+8U+10U*8U+1U;
+constexpr std::size_t fixture_v7_v8_extension=2U+8U+7U+8U+8U+10U*8U+1U+8U;
 
 TEST_CASE("Version-one portable fixture has identical length and checksum on both platforms","[save]") {
     SetupRules r; r.starting_cash=1234; r.bank_budget=3000;
@@ -388,7 +388,7 @@ TEST_CASE("Version-four saves migrate with speed die disabled and independent se
     CHECK(serialize_game(restored)==current);
 }
 
-TEST_CASE("Version-five sessions migrate to version eight without changing the saved state","[save][rule_changes]") {
+TEST_CASE("Version-five sessions migrate to version nine without changing the saved state","[save][rule_changes]") {
     const auto current=serialize_game(started());
     auto old=current;
     old.resize(old.size()-fixture_v7_v8_extension);
@@ -414,7 +414,7 @@ TEST_CASE("Version-six AI labels migrate and invalid saved preference IDs are re
     CHECK(restored.player(b).personality==g.player(b).personality);
     CHECK(serialize_game(restored)==current);
     auto corrupted=current;
-    corrupted[corrupted.size()-9U]=255U;
+    corrupted[corrupted.size()-17U]=255U;
     rechecksum(corrupted);
     CHECK_THROWS_AS(deserialize_game(corrupted),SaveError);
 }
@@ -422,6 +422,7 @@ TEST_CASE("Version-six AI labels migrate and invalid saved preference IDs are re
 TEST_CASE("Version-seven saves migrate with no automated trade attempt history","[save][ai][trade]") {
     const auto current=serialize_game(started());
     auto old=current;
+    old.resize(old.size()-8U); // v9 luck stream
     REQUIRE(old.back()==0);
     old.pop_back();
     old[8]=7;
@@ -430,7 +431,7 @@ TEST_CASE("Version-seven saves migrate with no automated trade attempt history",
     rechecksum(old);
     CHECK(serialize_game(deserialize_game(old))==current);
     auto corrupted=current;
-    corrupted.back()=1; // a nonempty history flag with no payload
+    corrupted[corrupted.size()-9U]=1; // a nonempty history flag with no payload
     rechecksum(corrupted);
     CHECK_THROWS_AS(deserialize_game(corrupted),SaveError);
 }
@@ -444,14 +445,45 @@ TEST_CASE("Rechecksummed automated trade history rejects self or unknown peer ID
     g.reject_trade(b,g.pending_trade()->id);
     const auto saved=serialize_game(g);
     CHECK_FALSE(deserialize_game(saved).can_ai_propose_trade(a,b));
-    // Final v8 field is the last (one) peer ID, encoded as eight bytes.
+    // Before the v9 stream, the final v8 field is the last (one) peer ID, encoded as eight bytes.
     auto bad=saved;
-    REQUIRE(bad[bad.size()-8U]==static_cast<std::uint8_t>(b));
-    bad[bad.size()-8U]=static_cast<std::uint8_t>(a);
+    REQUIRE(bad[bad.size()-16U]==static_cast<std::uint8_t>(b));
+    bad[bad.size()-16U]=static_cast<std::uint8_t>(a);
     rechecksum(bad);
     CHECK_THROWS_AS(deserialize_game(bad),SaveError);
     bad=saved;
-    bad[bad.size()-8U]=255U;
+    bad[bad.size()-16U]=255U;
+    rechecksum(bad);
+    CHECK_THROWS_AS(deserialize_game(bad),SaveError);
+}
+
+TEST_CASE("Version-eight saves migrate with a fresh independent luck stream","[save][luck]") {
+    const auto current=serialize_game(started());
+    auto old=current;
+    old.resize(old.size()-8U);
+    old[8]=8;
+    const auto size=static_cast<std::uint64_t>(old.size()-32U);
+    for(unsigned i=0;i<8U;++i) old[16U+i]=static_cast<std::uint8_t>(size>>(8U*i));
+    rechecksum(old);
+    CHECK(serialize_game(deserialize_game(old))==current);
+}
+
+TEST_CASE("Luck audit records reject malformed settings and impossible recorded faces","[save][luck]") {
+    SetupRules r;r.advanced_controls_enabled=true;
+    auto g=started(r);
+    g.advanced_set_luck(a,100);
+    (void)g.roll_movement(a);
+    const auto saved=serialize_game(g);
+    const std::string marker="luck=100; ";
+    const auto found=std::search(saved.begin(),saved.end(),marker.begin(),marker.end());
+    REQUIRE(found!=saved.end());
+    const auto offset=static_cast<std::size_t>(found-saved.begin());
+    auto bad=saved;
+    bad[offset+5U]=static_cast<std::uint8_t>('9');
+    rechecksum(bad);
+    CHECK_THROWS_AS(deserialize_game(bad),SaveError);
+    bad=saved;
+    bad[offset+marker.size()]=static_cast<std::uint8_t>('0');
     rechecksum(bad);
     CHECK_THROWS_AS(deserialize_game(bad),SaveError);
 }

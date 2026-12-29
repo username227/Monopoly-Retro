@@ -13,8 +13,8 @@ namespace property_game {
 
 enum class LuckDirection { normal, lucky, unlucky };
 
-// Policy settings are stored now; AI, cheating and luck execution follow in
-// the policy checkpoint. The percentage is not a consumable quota.
+// Luck is exposed as one signed percentage. Direction/magnitude and the two
+// reserved legacy fields retain the existing native serialization layout.
 struct AdvancedPlayerSettings {
     bool never_sell{};
     std::uint32_t sell_willingness{100};
@@ -31,7 +31,7 @@ struct AdvancedPlayerSettings {
     bool operator==(const AdvancedPlayerSettings&) const = default;
 };
 
-enum class AuditKind { advanced_edit, manual_intervention, automatic_intervention, rule_change };
+enum class AuditKind { advanced_edit, manual_intervention, automatic_intervention, rule_change, luck_intervention };
 struct AuditEntry {
     std::uint64_t sequence{};
     std::uint64_t completed_moves{};

@@ -111,7 +111,7 @@ template<class E> constexpr auto enum_max() {
     else if constexpr (std::is_same_v<E, VictoryMode>) return VictoryMode::timed;
     else if constexpr (std::is_same_v<E, VictoryReason>) return VictoryReason::time_limit;
     else if constexpr (std::is_same_v<E, LuckDirection>) return LuckDirection::unlucky;
-    else if constexpr (std::is_same_v<E, AuditKind>) return AuditKind::rule_change;
+    else if constexpr (std::is_same_v<E, AuditKind>) return AuditKind::luck_intervention;
     else if constexpr (std::is_same_v<E, StalemateKind>) return StalemateKind::cash_and_buildings;
     else {
         static_assert(std::is_same_v<E, SpaceId> || std::is_same_v<E, PlayerId> || std::is_same_v<E, GroupId>);
@@ -288,6 +288,7 @@ SaveBytes SaveCodec::encode(const GameState& game) {
     fields_v5(ar,g);
     for(auto& p:g.players_) ar(p.personality);
     ar(g.ai_trade_window_);
+    ar(g.luck_rng_);
     SaveBytes out(magic.begin(),magic.end());
     header_number(out,save_format_version);
     header_number(out,static_cast<std::uint64_t>(ar.output.size()));
@@ -366,6 +367,13 @@ GameState SaveCodec::decode(std::span<const std::uint8_t> bytes) {
         }
     }
     if (format>=8) ar(g.ai_trade_window_);
+    if (format>=9) ar(g.luck_rng_);
+    else {
+        g.luck_rng_ = DiceGenerator(g.initial_seed_ ^ UINT64_C(0x57b349ac8e1d620f));
+        if (std::any_of(g.audit_history_.begin(),g.audit_history_.end(),
+            [](const auto& a){return a.kind == AuditKind::luck_intervention;}))
+            invalid("Luck history requires save version nine");
+    }
     if (ar.remaining() != 0) invalid("Trailing data in save payload");
     validate(g);
     return g;

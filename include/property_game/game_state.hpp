@@ -443,6 +443,7 @@ public:
     // independent live player settings. Uses the normal audited safe boundary.
     void advanced_set_ai_difficulty(PlayerId id, AiDifficulty difficulty);
     void advanced_set_next_throw(PlayerId id, std::optional<DiceRoll> roll);
+    void advanced_set_luck(PlayerId id, int luck);
     void advanced_set_player_settings(PlayerId id, const AdvancedPlayerSettings& settings);
     void advanced_eliminate(PlayerId id, bool confirmed);
     // A current player may resign at a safe pre-roll boundary in any game.
@@ -484,6 +485,7 @@ private:
     DiceGenerator dice_;
     DiceGenerator intervention_rng_;
     DiceGenerator speed_rng_;
+    DiceGenerator luck_rng_;
     std::optional<SpeedRollState> speed_roll_;
     std::vector<AuditEntry> audit_history_;
     std::vector<DiagnosticEvent> diagnostic_events_;
@@ -591,6 +593,9 @@ private:
 
     [[nodiscard]] PlayerState& mutable_player(PlayerId id);
     [[nodiscard]] DiceRoll take_roll(std::optional<DiceRoll> forced);
+    [[nodiscard]] bool activate_luck(PlayerId id);
+    void select_lucky_movement(PlayerId id, DiceRoll& roll, std::optional<SpeedFace>& speed);
+    [[nodiscard]] DiceRoll select_lucky_utility(PlayerId id, SpaceId space, std::uint32_t multiplier, DiceRoll roll);
     [[nodiscard]] SpaceId jail_space() const;
     void require_current(PlayerId id, TurnPhase expected) const;
     void finish_move(bool extra_roll);

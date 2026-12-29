@@ -251,12 +251,22 @@ MovementResult GameState::roll_movement(PlayerId id, std::optional<DiceRoll> for
     auto next = *this;
     auto& p = next.mutable_player(id);
     if (forced && p.next_throw) throw std::logic_error("Explicit test roll conflicts with queued throw");
-    const auto roll = next.take_roll(p.next_throw ? p.next_throw : forced);
+    const bool overridden = forced.has_value() || p.next_throw.has_value() || forced_speed.has_value();
+    auto roll = next.take_roll(p.next_throw ? p.next_throw : forced);
     if (p.next_throw) {
         next.audit(AuditKind::advanced_edit, id, "next_throw",
                    std::to_string(roll.first) + "+" + std::to_string(roll.second), "consumed");
         p.next_throw.reset();
     }
+    std::optional<SpeedFace> speed;
+    if (!p.jailed && next.speed_die_active(id)) {
+        if (forced_speed) speed = forced_speed;
+        else {
+            const auto face = next.speed_rng_.uniform_below(6) + 1U;
+            speed = static_cast<SpeedFace>(std::min(face, std::uint64_t{5}));
+        }
+    }
+    if (!overridden) next.select_lucky_movement(id, roll, speed);
     next.diagnose("Movement roll player=" + std::to_string(static_cast<unsigned>(id)) +
                   " dice=" + std::to_string(roll.first) + "+" + std::to_string(roll.second));
     MovementResult result{id, roll, p.location, p.location, MoveOutcome::stayed_in_jail, 0, 0};
@@ -283,13 +293,7 @@ MovementResult GameState::roll_movement(PlayerId id, std::optional<DiceRoll> for
             }
         }
     } else {
-        std::optional<SpeedFace> speed;
-        if (next.speed_die_active(id)) {
-            if (forced_speed) speed = forced_speed;
-            else {
-                const auto face = next.speed_rng_.uniform_below(6) + 1U;
-                speed = static_cast<SpeedFace>(std::min(face, std::uint64_t{5}));
-            }
+        if (speed) {
             next.diagnose("Speed die player=" + std::to_string(static_cast<unsigned>(id)) +
                           " face=" + std::to_string(static_cast<unsigned>(*speed)));
         }

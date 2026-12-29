@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
+#include <string_view>
 #include <limits>
 #include <set>
 
@@ -19,6 +21,40 @@ template<class T> bool unique(const std::vector<T>& items) {
 std::uint64_t add_counter(std::uint64_t a, std::uint64_t b) {
     require(b <= std::numeric_limits<std::uint64_t>::max()-a,"Saved counter overflow");
     return a+b;
+}
+// Luck records are historical: dice-side rules may have changed since the
+// event. Validate against the maximum legal face range, not today's setting.
+bool parse_luck_number(std::string_view value,int low,int high) {
+    if (value.empty()) return false;
+    int number=0;
+    const auto result=std::from_chars(value.data(),value.data()+value.size(),number);
+    return result.ec==std::errc{} && result.ptr==value.data()+value.size() &&
+           number>=low && number<=high;
+}
+bool parse_luck_roll(std::string_view value,bool& speed) {
+    const auto plus=value.find('+');
+    if (plus==std::string_view::npos || !parse_luck_number(value.substr(0,plus),1,20)) return false;
+    const auto first=value.substr(0,plus);
+    value.remove_prefix(plus+1);
+    const auto slash=value.find('/');
+    speed=slash!=std::string_view::npos;
+    if (!parse_luck_number(value.substr(0,slash),1,speed?6:20)) return false;
+    if (!speed) return true;
+    return parse_luck_number(first,1,6) &&
+           value.substr(slash).starts_with("/speed=") &&
+           parse_luck_number(value.substr(slash+7),1,5);
+}
+bool valid_luck_audit(const AuditEntry& a) {
+    std::string_view after=a.after;
+    if (!after.starts_with("luck=")) return false;
+    after.remove_prefix(5);
+    const auto split=after.find("; ");
+    if (split==std::string_view::npos) return false;
+    const auto setting=after.substr(0,split);
+    if (!parse_luck_number(setting,-100,-1) && !parse_luck_number(setting,1,100)) return false;
+    bool natural_speed=false,selected_speed=false;
+    return parse_luck_roll(a.before,natural_speed) && parse_luck_roll(after.substr(split+2),selected_speed) &&
+           natural_speed==selected_speed && (!natural_speed || a.field=="luck.movement");
 }
 constexpr auto ledger_fields = std::array{
     &PropertyLedger::rent_received,&PropertyLedger::rent_written_off,&PropertyLedger::acquisition_cash,
@@ -440,6 +476,11 @@ void SaveCodec::validate(const GameState& g) {
                 known_optional(a.turn_player) && known_optional(a.affected_player) && !a.field.empty() &&
                 (r.advanced_controls_enabled || a.kind == AuditKind::automatic_intervention ||
                  a.kind == AuditKind::rule_change),"Invalid embedded audit history");
+        if (a.kind == AuditKind::luck_intervention) {
+            require(r.advanced_controls_enabled && a.turn_player && a.turn_player == a.affected_player &&
+                    (a.field == "luck.movement" || a.field == "luck.jail" || a.field == "luck.utility") &&
+                    valid_luck_audit(a), "Invalid luck audit entry");
+        }
         if (a.kind == AuditKind::rule_change) {
             const auto catalog = rule_catalog();
             const auto field = std::find_if(catalog.begin(),catalog.end(),[&](const auto& d){return d.key == a.field;});

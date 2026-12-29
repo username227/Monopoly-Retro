@@ -181,6 +181,19 @@ void GameState::advanced_set_next_throw(PlayerId id, std::optional<DiceRoll> rol
     p.next_throw = roll;
     *this = std::move(next);
 }
+void GameState::advanced_set_luck(PlayerId id, int luck) {
+    require_advanced_boundary();
+    if (luck < -100 || luck > 100 || !player(id).active)
+        throw std::invalid_argument("Luck must be between -100 and 100 for an active player");
+    auto next = *this;
+    auto& settings = next.mutable_player(id).advanced;
+    const auto before = signed_luck(settings);
+    if (before == luck) return;
+    settings.luck_direction = luck > 0 ? LuckDirection::lucky : luck < 0 ? LuckDirection::unlucky : LuckDirection::normal;
+    settings.luck_probability = static_cast<std::uint32_t>(luck < 0 ? -luck : luck);
+    next.audit(AuditKind::advanced_edit, id, "luck", value(before), value(luck));
+    *this = std::move(next);
+}
 void GameState::advanced_set_player_settings(PlayerId id, const AdvancedPlayerSettings& settings) {
     require_advanced_boundary();
     if (!player(id).active || settings.sell_willingness > 100 || settings.luck_probability > 100 ||
