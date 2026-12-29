@@ -28,7 +28,7 @@ void validate_controller(const PlayerSetup& player) {
     switch (player.controller) {
     case ControllerKind::human:
     case ControllerKind::random_ai:
-        if (player.personality_id) {
+        if (player.personality_id || player.profile) {
             throw std::invalid_argument("Only predefined AI accepts a personality ID");
         }
         break;
@@ -66,6 +66,7 @@ GameState::GameState(BoardDefinition board, SetupRules rules, std::vector<Player
         const auto id = static_cast<PlayerId>(players_.size() + 1);
         players_.push_back(PlayerState{id, std::move(setup), board_.at_position(0).id,
                                       effective_starting_cash(rules_)});
+        initialize_personality(players_.back());
         order_candidates_.push_back(id);
     }
     for (std::size_t pos = 0; pos < board_.spaces().size(); ++pos) {
@@ -90,6 +91,25 @@ GameState::GameState(BoardDefinition board, SetupRules rules, std::vector<Player
             }
         }
     }
+}
+
+void GameState::initialize_personality(PlayerState& p) {
+    if(p.setup.controller==ControllerKind::human) {
+        p.personality.reset();
+        return;
+    }
+    auto profile=p.setup.controller==ControllerKind::random_ai ?
+        make_random_ai_profile(initial_seed_ ^ UINT64_C(0x83b924fcd1a7e052) ^
+            (static_cast<std::uint64_t>(p.id)*UINT64_C(0x9e3779b97f4a7c15)),p.setup.random_difficulty) :
+        (p.setup.profile ? *p.setup.profile : make_predefined_ai_profile(*p.setup.personality_id));
+    validate_ai_profile(profile);
+    if(profile.settings.sell_willingness==0U) profile.settings.never_sell=true;
+    p.personality=std::move(profile.personality);
+    p.advanced=profile.settings;
+    // The setup-only input is consumed; resolved identity and live settings
+    // now constitute the authoritative snapshot.
+    p.setup.profile.reset();
+    p.setup.random_difficulty=AiDifficulty::normal;
 }
 
 const PlayerState& GameState::player(PlayerId id) const {

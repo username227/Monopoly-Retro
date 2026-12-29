@@ -31,6 +31,8 @@ add_library(property_game_engine STATIC
     src/engine/rule_configuration.cpp
     src/engine/rule_changes.cpp
     src/engine/game_state.cpp
+    src/engine/personality.cpp
+    src/engine/decisions.cpp
     src/engine/dice.cpp
     src/engine/turns.cpp
     src/engine/speed_die.cpp
@@ -77,6 +79,7 @@ if(BUILD_TESTING)
         tests/foundation_tests.cpp
         tests/board_tests.cpp
         tests/game_state_tests.cpp
+        tests/personality_tests.cpp
         tests/rules_tests.cpp
         tests/rule_configuration_tests.cpp
         tests/rule_change_tests.cpp

@@ -5,6 +5,7 @@
 #include "property_game/rules.hpp"
 #include "property_game/statistics.hpp"
 #include "property_game/advanced_controls.hpp"
+#include "property_game/personality.hpp"
 
 #include <array>
 #include <cstdint>
@@ -102,6 +103,8 @@ struct PlayerSetup {
     std::string name;
     ControllerKind controller{ControllerKind::human};
     std::optional<std::string> personality_id;
+    std::optional<AiProfile> profile{}; // explicit predefined/custom setup snapshot
+    AiDifficulty random_difficulty{AiDifficulty::normal};
 };
 
 struct PlayerState {
@@ -116,6 +119,7 @@ struct PlayerState {
     std::vector<JailReleaseCard> jail_cards{};
     AdvancedPlayerSettings advanced{};
     std::optional<DiceRoll> next_throw{};
+    std::optional<AiPersonality> personality{}; // persisted resolved identity
 };
 
 struct DevelopmentUnit {
@@ -436,6 +440,7 @@ public:
 
 private:
     friend struct SaveCodec;
+    void initialize_personality(PlayerState& player);
     BoardDefinition board_;
     SetupRules rules_;
     std::vector<PlayerState> players_;

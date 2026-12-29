@@ -132,12 +132,21 @@ void GameState::advanced_set_controller(PlayerId id, ControllerKind kind, std::o
         (kind == ControllerKind::predefined_ai ? (!personality || blank(*personality)) : personality.has_value()))
         throw std::invalid_argument("Invalid controller selection");
     auto next = *this;
-    auto& setup = next.mutable_player(id).setup;
+    auto& p = next.mutable_player(id);
+    auto& setup = p.setup;
     const auto before = controller_value(setup);
     setup.controller = kind;
     setup.personality_id = std::move(personality);
     const auto after = controller_value(setup);
-    if (before != after) next.audit(AuditKind::advanced_edit, id, "controller", before, after);
+    if (before == after) return;
+    const auto old_settings=p.advanced;
+    next.initialize_personality(p);
+    const auto desired=kind==ControllerKind::human ? AdvancedPlayerSettings{} : p.advanced;
+    p.advanced=old_settings;
+    next.audit(AuditKind::advanced_edit, id, "controller", before, after);
+    // Policy changes from switching profiles receive the same field-by-field
+    // audit as explicit advanced settings changes.
+    next.advanced_set_player_settings(id,desired);
     *this = std::move(next);
 }
 void GameState::advanced_set_next_throw(PlayerId id, std::optional<DiceRoll> roll) {

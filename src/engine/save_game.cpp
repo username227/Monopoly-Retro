@@ -66,6 +66,7 @@ template<class A> void visit(A& a, CashObligation& v) { a(v.id, v.payer, v.recip
 template<class A> void visit(A& a, CardPaymentInstruction& v) { a(v.payer, v.recipient, v.amount); }
 template<class A> void visit(A& a, PendingCard& v) { a(v.drawer, v.identity, v.extra_roll, v.remaining); }
 template<class A> void visit(A& a, AuctionState& v) { a(v.space, v.remaining, v.next_bidder, v.leader, v.high_bid); }
+template<class A> void visit(A& a, AiPersonality& v) { a(v.name, v.difficulty, v.preferences); }
 template<class A> void visit(A& a, PlayerSetup& v) { a(v.name, v.controller, v.personality_id); }
 template<class A> void visit(A& a, SetupRules& v) { a(v.starting_cash, v.go_salary, v.jail_fine, v.jail_attempt_limit, v.dice_sides, v.house_limit, v.hotel_limit, v.bank_budget, v.auctions_enabled, v.auction_opening, v.auction_increment, v.first_circuit_required, v.jailed_can_auction, v.jailed_receive_rent, v.group_bonus_includes_mortgages, v.utility_roll_mode, v.income_tax_mode, v.income_flat, v.income_percent, v.modern_luxury_tax, v.luxury_tax, v.require_complete_group, v.require_even_building, v.houses_before_hotel, v.jailed_can_build_sell, v.jailed_can_mortgage_redeem, v.mortgage_interest_percent, v.mortgage_transfer_mode, v.jailed_can_trade, v.bankruptcy_auctions_enabled, v.continue_with_sole_survivor, v.advanced_controls_enabled, v.first_stalemate_enabled, v.second_stalemate_enabled, v.diagnostic_log_enabled, v.chance_deck, v.community_chest_deck); }
 template<class A> void visit(A& a, PlayerState& v) { a(v.id, v.setup, v.location, v.cash, v.active, v.jailed, v.failed_jail_rolls, v.completed_circuits, v.jail_cards, v.advanced, v.next_throw); }
@@ -91,6 +92,7 @@ template<class A> void visit(A& a, BankState& v) { a(v.cash_reserve, v.parking_e
 
 template<class E> constexpr auto enum_max() {
     if constexpr (std::is_same_v<E, ControllerKind>) return ControllerKind::predefined_ai;
+    else if constexpr (std::is_same_v<E, AiDifficulty>) return AiDifficulty::hard;
     else if constexpr (std::is_same_v<E, TurnPhase>) return TurnPhase::awaiting_speed_choice;
     else if constexpr (std::is_same_v<E, SpeedFace>) return SpeedFace::express;
     else if constexpr (std::is_same_v<E, SpaceKind>) return SpaceKind::luxury_tax;
@@ -283,6 +285,7 @@ SaveBytes SaveCodec::encode(const GameState& game) {
     fields_v3(ar,g);
     fields_v4(ar,g);
     fields_v5(ar,g);
+    for(auto& p:g.players_) ar(p.personality);
     SaveBytes out(magic.begin(),magic.end());
     header_number(out,save_format_version);
     header_number(out,static_cast<std::uint64_t>(ar.output.size()));
@@ -320,7 +323,14 @@ GameState SaveCodec::decode(std::span<const std::uint8_t> bytes) {
     bootstrap.chance_deck = {CardEdition::custom,chance.shuffle,chance.definitions};
     bootstrap.community_chest_deck = {CardEdition::custom,chest.shuffle,chest.definitions};
     std::vector<PlayerSetup> setups;
-    for (const auto& p : players) setups.push_back(p.setup);
+    for (const auto& p : players) {
+        // Saved AI identity and current policy are hydrated below, not looked
+        // up afresh from a possibly different profile collection.
+        auto setup=p.setup;
+        setup.controller=ControllerKind::human;
+        setup.personality_id.reset();
+        setups.push_back(std::move(setup));
+    }
     GameState g(std::move(board),std::move(bootstrap),std::move(setups),0);
     g.rules_ = std::move(rules);
     g.players_ = std::move(players);
@@ -335,6 +345,24 @@ GameState SaveCodec::decode(std::span<const std::uint8_t> bytes) {
     if (format < 6 && std::any_of(g.audit_history_.begin(),g.audit_history_.end(),
         [](const auto& a){return a.kind == AuditKind::rule_change;}))
         invalid("Rule-change history requires save version six");
+    if (format>=7) {
+        for(auto& p:g.players_) ar(p.personality);
+    } else {
+        // Earlier formats captured current policy but had no resolved AI
+        // identity. Keep those policy values and derive metadata once.
+        for(auto& p:g.players_) {
+            const auto settings=p.advanced;
+            if(p.setup.controller==ControllerKind::predefined_ai && !p.setup.personality_id)
+                invalid("Missing predefined personality ID");
+            g.initialize_personality(p);
+            p.advanced=settings;
+            // The old random seats never had generated policy. Migration
+            // must not retroactively select Stupid or other traits.
+            if(p.setup.controller==ControllerKind::random_ai)
+                p.personality=AiPersonality{settings.stupid?"Stupid":"Random",AiDifficulty::normal,
+                    settings.stupid?std::vector<GroupId>{}:default_ai_preferences()};
+        }
+    }
     if (ar.remaining() != 0) invalid("Trailing data in save payload");
     validate(g);
     return g;

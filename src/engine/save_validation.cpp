@@ -1,6 +1,7 @@
 #include "save_codec.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <limits>
 #include <set>
 
@@ -68,7 +69,16 @@ void SaveCodec::validate(const GameState& g) {
         require(a.sell_willingness <= 100U && a.luck_probability <= 100U && a.observant <= 100U &&
                 a.cheat_probability <= 100U && a.colour <= 0xffffffU &&
                 a.luck_candidates >= 1U && a.luck_candidates <= 20U,"Invalid saved player policy");
-        if (!r.advanced_controls_enabled) require(a == AdvancedPlayerSettings{},"Advanced settings in locked game");
+        const bool ai=p.setup.controller!=ControllerKind::human;
+        require(ai==p.personality.has_value(),"AI personality/controller mismatch");
+        require((p.setup.controller==ControllerKind::predefined_ai)==p.setup.personality_id.has_value(),
+                "AI profile ID/controller mismatch");
+        if(p.setup.personality_id) require(!p.setup.personality_id->empty() &&
+            std::any_of(p.setup.personality_id->begin(),p.setup.personality_id->end(),
+                [](char ch){return std::isspace(static_cast<unsigned char>(ch))==0;}),
+            "Empty profile ID");
+        if(p.personality) validate_ai_profile({*p.personality,a});
+        if (!r.advanced_controls_enabled && !ai) require(a == AdvancedPlayerSettings{},"Advanced settings in locked human seat");
         if (r.bank_budget) circulating = checked_add(circulating,p.cash);
         const auto& s = g.player_stats_[i];
         require(s.rent_paid >= 0 && s.rent_received >= 0 && s.taxes_paid >= 0 && s.jail_fines_paid >= 0 &&

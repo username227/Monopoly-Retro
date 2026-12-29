@@ -245,7 +245,7 @@ TEST_CASE("Corrupt truncated oversized incompatible and structurally invalid sav
     for(std::size_t size:{std::size_t{0},std::size_t{8},std::size_t{31},valid.size()-1}) {
         CHECK_THROWS_AS(deserialize_game(std::span(valid).first(size)),SaveError);
     }
-    auto bad=valid;bad[8]=7;CHECK_THROWS_AS(deserialize_game(bad),SaveError);
+    auto bad=valid;bad[8]=8;CHECK_THROWS_AS(deserialize_game(bad),SaveError);
     bad=valid;bad.back()^=1U;CHECK_THROWS_AS(deserialize_game(bad),SaveError);
     bad=valid;bad.push_back(0);CHECK_THROWS_AS(deserialize_game(bad),SaveError);
     // Recompute checksum for a bad profile string length; parser must still reject.
@@ -295,6 +295,10 @@ TEST_CASE("Rechecksummed inconsistent finite bank and duplicate card state are r
     CHECK_THROWS_AS(deserialize_game(bytes),SaveError);
 }
 
+// The fixture uses one human and one neutral profile named "profile":
+// two optional flags, name length and bytes, difficulty, preference length and ten group IDs.
+constexpr std::size_t fixture_v7_extension=2U+8U+7U+8U+8U+10U*8U;
+
 TEST_CASE("Version-one portable fixture has identical length and checksum on both platforms","[save]") {
     SetupRules r; r.starting_cash=1234; r.bank_budget=3000;
     r.chance_deck={CardEdition::custom,ShuffleMode::cycle,{{3,"Test A",CardAction::collect_bank,1,0,{}}}};
@@ -303,7 +307,7 @@ TEST_CASE("Version-one portable fixture has identical length and checksum on bot
     // A game with no bankruptcy queue has an identical v2/v3 payload.
     auto v2=current;
     // v4 appends 50 bytes; disabled v5 adds 18 bytes.
-    v2.resize(v2.size()-68U);
+    v2.resize(v2.size()-68U-fixture_v7_extension);
     v2[8]=2;
     const auto v2_body=static_cast<std::uint64_t>(v2.size()-32U);
     for(unsigned i=0;i<8U;++i) v2[16U+i]=static_cast<std::uint8_t>(v2_body>>(8U*i));
@@ -333,7 +337,7 @@ TEST_CASE("Version-two pending advanced elimination migrates without changing th
     REQUIRE(g.bankruptcy_context()->advanced_elimination);
     const auto current=serialize_game(g);
     auto legacy=current;
-    legacy.resize(legacy.size()-68U);
+    legacy.resize(legacy.size()-68U-fixture_v7_extension);
     REQUIRE(legacy.back()==0); // v3 resignation flag, absent from v2
     legacy.pop_back();
     legacy[8]=2;
@@ -373,7 +377,7 @@ TEST_CASE("Version-four saves migrate with speed die disabled and independent se
     auto g=started();
     const auto current=serialize_game(g);
     auto old=current;
-    old.resize(old.size()-18U);
+    old.resize(old.size()-18U-fixture_v7_extension);
     old[8]=4;
     const auto size=static_cast<std::uint64_t>(old.size()-32U);
     for(unsigned i=0;i<8U;++i) old[16U+i]=static_cast<std::uint8_t>(size>>(8U*i));
@@ -384,9 +388,33 @@ TEST_CASE("Version-four saves migrate with speed die disabled and independent se
     CHECK(serialize_game(restored)==current);
 }
 
-TEST_CASE("Version-five sessions migrate to version six without changing the saved state","[save][rule_changes]") {
+TEST_CASE("Version-five sessions migrate to version seven without changing the saved state","[save][rule_changes]") {
     const auto current=serialize_game(started());
     auto old=current;
+    old.resize(old.size()-fixture_v7_extension);
     old[8]=5; // v6 adds an audit kind without changing payload layout
+    const auto size=static_cast<std::uint64_t>(old.size()-32U);
+    for(unsigned i=0;i<8U;++i) old[16U+i]=static_cast<std::uint8_t>(size>>(8U*i));
+    rechecksum(old);
     CHECK(serialize_game(deserialize_game(old))==current);
+}
+
+
+TEST_CASE("Version-six AI labels migrate and invalid saved preference IDs are rejected","[save][ai]") {
+    const auto g=started();
+    const auto current=serialize_game(g);
+    auto legacy=current;
+    legacy.resize(legacy.size()-fixture_v7_extension);
+    legacy[8]=6;
+    const auto size=static_cast<std::uint64_t>(legacy.size()-32U);
+    for(unsigned i=0;i<8U;++i) legacy[16U+i]=static_cast<std::uint8_t>(size>>(8U*i));
+    rechecksum(legacy);
+    auto restored=deserialize_game(legacy);
+    CHECK(restored.player(b).advanced==g.player(b).advanced);
+    CHECK(restored.player(b).personality==g.player(b).personality);
+    CHECK(serialize_game(restored)==current);
+    auto corrupted=current;
+    corrupted[corrupted.size()-8U]=255U;
+    rechecksum(corrupted);
+    CHECK_THROWS_AS(deserialize_game(corrupted),SaveError);
 }
