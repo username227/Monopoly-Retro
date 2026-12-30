@@ -252,7 +252,7 @@ vertically and side bands horizontally, with the shaded buildings inside the
 color area. Give all developable streets consistent band geometry even before
 construction, so names, prices and tokens do not jump as buildings are added.
 Contrast outlines and shading must distinguish green houses on green bands and
-red hotels on red bands. Railroads and utilities do not need building space.
+red hotels on red bands. Railroads and utilities use the same band thickness for visual consistency, retaining their existing colors without displaying buildings.
 Test actual building silhouettes together with the approved upright tokens,
 including several occupants on a fully developed property, and retain readable
 property names, ownership fills, mortgage indicators and clear development

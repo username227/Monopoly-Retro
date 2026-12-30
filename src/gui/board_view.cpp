@@ -384,14 +384,14 @@ std::optional<SpaceId> draw_board(Ui& ui,const BoardLayout& layout,const GameSta
             tokens(ui,{r.x+r.w*0.45F,r.y+3,r.w*0.53F,half-4},game,space.id,true,moving,appearance);
             tokens(ui,{r.x+r.w*0.45F,r.y+half+2,r.w*0.53F,half-4},game,space.id,false,moving,appearance);
         } else if(side) {
-            const float band=space.kind==SpaceKind::street?std::clamp(r.h*0.60F,18.0F,27.0F):space.deed?5.0F:0.0F;
+            const float band=space.deed?std::clamp(r.h*0.60F,18.0F,27.0F):0.0F;
             if(space.deed) ui.fill({r.x+2,r.y+2,band,r.h-4},group_color(space.deed->group));
             if(property&&!property->development_costs.empty()) buildings(ui,{r.x+3,r.y+3,band-2,r.h-6},game,*property);
             const float token_width=31;
             fit_text(ui,{r.x+4+band,r.y+2,r.w-token_width-band-8,r.h-4},space.name,text_color);
             tokens(ui,{r.x+r.w-token_width-2,r.y+2,token_width,r.h-4},game,space.id,{},moving,appearance);
         } else {
-            const float band=space.kind==SpaceKind::street?std::clamp(r.h*0.18F,13.0F,19.0F):space.deed?5.0F:0.0F;
+            const float band=space.deed?std::clamp(r.h*0.18F,13.0F,19.0F):0.0F;
             if(space.deed) ui.fill({r.x+2,r.y+2,r.w-4,band},group_color(space.deed->group));
             if(property&&!property->development_costs.empty()) buildings(ui,{r.x+3,r.y+3,r.w-6,band-2},game,*property);
             const float reserved=property?13.0F:0.0F;
