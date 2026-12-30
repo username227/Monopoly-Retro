@@ -23,6 +23,41 @@ void append(std::vector<float>& out,Part p,float volume) {
         out.push_back(volume*edge*(p.noise?0.65F*noise+0.35F*wave:0.8F*wave+0.2F*std::sin(phase*3.0F)));
     }
 }
+
+// Small hard objects hitting a tabletop: sparse, short resonances rather
+// than bands of sustained noise. Irregular gaps lengthen as the dice settle.
+struct Impact {unsigned time_ms;float pitch,strength;};
+void dice_rattle(std::vector<float>& out,float level) {
+    constexpr unsigned duration_ms=650;
+    constexpr std::array impacts{
+        Impact{0,1080,0.78F},Impact{22,1510,0.54F},Impact{46,1220,0.73F},
+        Impact{79,1790,0.45F},Impact{112,960,0.82F},Impact{152,1420,0.57F},
+        Impact{196,1170,0.64F},Impact{249,1660,0.48F},Impact{309,1050,0.62F},
+        Impact{382,1400,0.44F},Impact{465,920,0.54F},
+        Impact{592,760,0.90F},Impact{633,880,1.0F}
+    };
+    out.assign(static_cast<unsigned>(rate)*duration_ms/1000U,0.0F);
+    for(const auto& impact:impacts) {
+        const auto start=static_cast<unsigned>(rate)*impact.time_ms/1000U;
+        // A fast attack, two inharmonic resonances and a low tabletop knock.
+        // All components die away within a few milliseconds; the final hits
+        // are slightly heavier, not louder sustained noise.
+        constexpr unsigned hit_samples=static_cast<unsigned>(rate)*17U/1000U;
+        std::uint32_t seed=0x792a13U+impact.time_ms;
+        for(unsigned i=0;i<hit_samples&&start+i<out.size();++i) {
+            const float t=static_cast<float>(i)/static_cast<float>(rate);
+            const float attack=std::min(1.0F,t*4500.0F);
+            seed=seed*1664525U+1013904223U;
+            const float noise=static_cast<float>((seed>>16U)&65535U)/32768.0F-1.0F;
+            const float hard=std::exp(-t*340.0F)*(0.52F*std::cos(tau*impact.pitch*t)
+                +0.25F*std::cos(tau*impact.pitch*2.61F*t));
+            const float knock=0.18F*std::exp(-t*250.0F)*std::cos(tau*impact.pitch*0.39F*t);
+            const float click=0.12F*std::exp(-t*2100.0F)*noise;
+            const float tail=std::min(1.0F,static_cast<float>(hit_samples-i)/22.0F);
+            out[start+i]+=level*impact.strength*attack*tail*(hard+knock+click);
+        }
+    }
+}
 }
 Effects::~Effects() {if(stream_) SDL_DestroyAudioStream(stream_);}
 void Effects::configure(const property_game::app::Preferences& settings) {
@@ -47,7 +82,7 @@ void Effects::play(Cue cue,const property_game::app::Preferences& settings,bool 
     const float level=0.25F*static_cast<float>(std::min(volume_,100U))/100.0F;
     const auto part=[&](float a,float b,unsigned ms,bool noise=false){append(samples,{a,b,ms,noise},level);};
     switch(cue) {
-    case Cue::dice: for(unsigned i=0;i<7;++i) part(440,140,55,true);break;
+    case Cue::dice: dice_rattle(samples,level);break;
     case Cue::step: part(740,520,25);break;
     case Cue::go: part(420,620,85);part(660,1000,100);break;
     case Cue::purchase: part(220,650,60,true);part(1350,1250,105);break;
