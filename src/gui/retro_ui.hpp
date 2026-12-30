@@ -1,0 +1,61 @@
+#pragma once
+#include <SDL3/SDL.h>
+#include <cstddef>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace retro {
+inline constexpr SDL_Color background{0,0,0,255}, panel{12,17,23,255},
+    border{111,125,139,255}, ink{230,230,224,255}, muted{137,145,153,255},
+    accent{114,220,185,255}, focus_color{255,211,117,255};
+
+void require(bool ok);
+bool contains(SDL_FRect rect, float x, float y);
+struct Canvas { int width, height; };
+Canvas logical_canvas(int width, int height, int scale_percent);
+
+// Immediate-mode controls with stable IDs. One event is consumed at most once;
+// focus order is derived from the last rendered screen.
+class Ui {
+public:
+    explicit Ui(SDL_Renderer* renderer): renderer_(renderer) {}
+    void begin(const SDL_Event* event = nullptr);
+    void end();
+    void reset_focus();
+    void set_focus(std::string_view id) { focus_=id; }
+    void interactive(bool value) { interactive_=value; }
+    void clear();
+    void fill(SDL_FRect rect, SDL_Color color);
+    void outline(SDL_FRect rect, SDL_Color color=border);
+    void text(float x,float y,std::string_view value,SDL_Color color=ink,int max_chars=0);
+    void dialog(SDL_FRect rect,std::string_view title);
+    bool button(std::string_view id,SDL_FRect rect,std::string_view label,
+                bool enabled=true,std::string_view help={});
+    bool checkbox(std::string_view id,SDL_FRect rect,std::string_view label,bool& value);
+    bool list(std::string_view id,SDL_FRect rect,const std::vector<std::string>& items,
+              std::size_t& selected,std::size_t& offset);
+    bool dropdown(std::string_view id,SDL_FRect rect,const std::vector<std::string>& items,
+                  std::size_t& selected);
+    bool numeric(std::string_view id,SDL_FRect rect,int& value,int minimum,int maximum,int step=1);
+    void progress(SDL_FRect rect,float fraction);
+    void scroll_panel(std::string_view id,SDL_FRect rect,const std::vector<std::string>& lines,
+                      std::size_t& offset);
+    [[nodiscard]] std::string_view help() const { return help_; }
+    [[nodiscard]] bool consumed() const { return consumed_; }
+    [[nodiscard]] bool has_focus(std::string_view id) const { return focus_==id; }
+private:
+    bool target(std::string_view id,SDL_FRect rect,bool enabled,std::string_view help);
+    bool click(SDL_FRect rect);
+    bool key(SDL_Keycode code);
+    bool focused(std::string_view id) const { return interactive_ && focus_==id; }
+    void advance_focus(bool backwards);
+    void background_control(std::string_view id,SDL_FRect rect,bool enabled);
+    SDL_Renderer* renderer_;
+    const SDL_Event* event_{};
+    bool interactive_{true}, consumed_{};
+    float mouse_x_{-1},mouse_y_{-1};
+    std::string focus_, help_, dropdown_, numeric_id_, numeric_buffer_;
+    std::vector<std::string> previous_, current_;
+};
+} // namespace retro

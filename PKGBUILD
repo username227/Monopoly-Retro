@@ -1,6 +1,6 @@
 # Maintainer: Property Trading project
 # Override _branch in your local copy to test a development branch.
-_branch='phase-5/5.1-sdl3-foundation'
+_branch='phase-5/5.2-retro-toolkit'
 pkgname=monopoly-git
 pkgver=0.1.0
 pkgrel=1
