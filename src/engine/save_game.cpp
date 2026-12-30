@@ -84,6 +84,7 @@ template<class A> void visit(A& a, TradeAccount& v) { a(v.player, v.cash_before,
 template<class A> void visit(A& a, MortgageTransfer& v) { a(v.space, v.recipient, v.principal, v.locked_interest, v.payable_now, v.redeemed); }
 template<class A> void visit(A& a, TradePreview& v) { a(v.terms, v.accounts, v.development, v.mortgages, v.bank_after, v.houses_after, v.hotels_after); }
 template<class A> void visit(A& a, AiTradeWindow& v) { a(v.actor, v.completed_moves, v.debt_id, v.approached); }
+template<class A> void visit(A& a, AiTradeRebuff& v) { a(v.terms,v.group_signature,v.actor_cash,v.peer_cash); }
 template<class A> void visit(A& a, TradeOffer& v) { a(v.id, v.round, v.resume_phase, v.preview); }
 template<class A> void visit(A& a, DebtSettlement& v) { a(v.obligation, v.paid, v.written_off); }
 template<class A> void visit(A& a, BankruptcyPreview& v) { a(v.debt, v.liquidation, v.cash_to_creditor, v.written_off, v.deeds, v.jail_cards, v.redistribution, v.redistribution_refund_due, v.redistribution_refund_paid); }
@@ -293,6 +294,7 @@ SaveBytes SaveCodec::encode(const GameState& game) {
     ar(g.luck_rng_);
     ar(g.rules_.cheating_enabled,g.rules_.max_cheat_attempts,g.cheating_rng_,g.pending_rent_challenge_);
     ar(g.rules_.construction_timing,g.rules_.trade_timing,g.transaction_windows_enabled_,g.building_auction_resume_);
+    ar(g.ai_trade_rebuffs_);
     SaveBytes out(magic.begin(),magic.end());
     header_number(out,save_format_version);
     header_number(out,static_cast<std::uint64_t>(ar.output.size()));
@@ -390,6 +392,7 @@ GameState SaveCodec::decode(std::span<const std::uint8_t> bytes) {
             invalid("Cheating state requires save version ten");
     }
     if (format>=11) ar(g.rules_.construction_timing,g.rules_.trade_timing,g.transaction_windows_enabled_,g.building_auction_resume_);
+    if (format>=12) ar(g.ai_trade_rebuffs_);
     if (ar.remaining() != 0) invalid("Trailing data in save payload");
     validate(g);
     return g;

@@ -25,7 +25,7 @@ int main(int argc,char** argv) {
         const auto limit=argc>3?number(argv[3]):30000;
         const std::string_view mode=argc>4?argv[4]:"mixed";
         if(argc>5 || count==0 || limit==0 || (mode!="mixed" && mode!="natural" && mode!="timed" && mode!="marathon"))
-            throw std::invalid_argument("Usage: property-game-simulate [games] [start-seed] [action-limit] [mixed|natural|timed|marathon]");
+            throw std::invalid_argument("Usage: monopoly-simulate [games] [start-seed] [action-limit] [mixed|natural|timed|marathon]");
         std::array<std::uint64_t,4> wins{},shared_wins{},seats{};
         std::array<std::uint64_t,static_cast<std::size_t>(DecisionKind::continue_turn)+1> actions{};
         std::uint64_t completed=0,capped=0,moves=0,steps=0,attempts=0,caught=0,luck=0,draws=0,shared=0;

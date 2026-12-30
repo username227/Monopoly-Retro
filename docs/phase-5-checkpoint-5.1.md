@@ -12,7 +12,7 @@ original executables, images, fonts, sounds or other original assets are used.
   `GameState`. It validates the current acting seat and offered actions before
   dispatching human choices, and takes at most one AI action per update.
   Interactive hosts enable existing transaction windows at new-game creation.
-- `property-game-gui` owns the SDL lifetime, event polling, rendering and
+- `monopoly-gui` owns the SDL lifetime, event polling, rendering and
   monotonic clock. A plain diagnostic surface uses SDL debug text, with no
   external fonts or art. It is disposable as visual scaffolding, but the
   controller is reusable.
@@ -54,7 +54,7 @@ existing GitHub credentials. It has a branch variable for development testing.
 
 ## Manual acceptance (pending owner test)
 
-Run `property-game-gui` (or the build-tree binary). Confirm:
+Run `monopoly-gui` (or the build-tree binary). Confirm:
 
 1. Window opens, redraws, resizes and closes without hanging.
 2. SPACE rolls for order; the actual dice are displayed. AI rolls proceed
@@ -75,3 +75,46 @@ controller tests cover per-action routing, exact state/RNG equivalence,
 once-only event consumption, legal-action filtering, replacement, clock and
 auction pacing. The four native CI configurations enable SDL3 and run the
 complete existing suite plus these tests and the SDL smoke test.
+
+## Manual acceptance follow-up — trade initiative and executable names
+
+The owner successfully built the Arch package and ran the graphical application.
+Manual testing revealed three unsolicited offers in four moves. One offer per
+approximately five completed moves is a calibration target, not a cooldown,
+probability, maximum offer count or engine rule.
+
+Voluntary initiative now requires completion, meaningful progress in an already
+held property group, or material relief of an actual liquidity shortage. Both
+parties must have positive strategic surplus proportional to the assets being
+exchanged. Thresholds are lower for group completion (especially reciprocal
+completion), higher for speculative partial progress, and intermediate for
+liquidity relief. Receiving an unsolicited offer and genuine debt rescue retain
+their existing decision paths; human trade legality is unchanged.
+
+The latest rejected unsolicited asset offer per directed seat pair is remembered
+in native saves (v12, with v1–v11 migration). Repeating the same asset exchange
+requires a material improvement in price to the recipient, a substantial
+liquidity change relative to the asset, or a change to the affected property
+groups. Meaningfully different bundles, genuine debt emergencies and valid
+counters are not blocked. No elapsed-move threshold or random lottery was added.
+
+Reproducible aggregate four-AI comparison, historical preset, seed 101–112,
+30,000 action ceiling, native transaction windows enabled:
+
+| Version | Completed/capped | Moves | Initiated offers | Offers / 100 moves |
+|---|---:|---:|---:|---:|
+| Before | 12/0 | 1,777 | 1,516 | 85.31 |
+| Strategic initiative + rejection memory | 12/0 | 1,707 | 311 | 18.22 |
+
+This is one proposal per 5.49 completed moves across the table, including
+emergency offers. Results are aggregate, not per-seat guarantees; game paths
+change with policy. The small seeded run is not a new difficulty calibration
+or a substitute for mixed human/AI manual testing. Counteroffers are counted
+separately. Baseline and revised engine were compiled locally using GCC 14.2
+and optimization; the normal CMake/SDL3/Catch2 matrix is verified separately.
+
+Final executable names: `monopoly`, `monopoly-gui`, `monopoly-simulate`.
+The Arch package is `monopoly-git` and conflicts with the old development
+package to prevent keeping obsolete executables installed. The development
+PKGBUILD defaults to the 5.1 branch and SSH authentication for this private
+repository.

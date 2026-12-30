@@ -1,6 +1,6 @@
 # Native property-trading game
 
-A standalone C++20 game project with an independent rules engine and a planned retro graphical interface. The current executable is a board inspection and setup tool, **not yet a playable game**.
+A standalone C++20 game project with an independent rules engine and a retro graphical interface under development. The CLI is a board inspection and setup tool; the SDL3 application currently provides a diagnostic, interactive foundation, not the completed graphical board.
 
 See the [development roadmap](docs/development-roadmap.md), [functional specification](docs/functional-specification.md), and [acceptance plan](docs/phase-1-acceptance.md).
 
@@ -14,19 +14,21 @@ cmake --build build --config Debug
 ctest --test-dir build -C Debug --output-on-failure --no-tests=error
 ```
 
-Run `./build/property-game --version` on Linux (default single-config generator), or `build\Debug\property-game.exe --version` on Windows (Visual Studio generator).
+Run `./build/monopoly --version` on Linux (default single-config generator), or `build\Debug\monopoly.exe --version` on Windows (Visual Studio generator).
 
 Inspect the US board and initialize a game:
 
 ```sh
-./build/property-game --board
-./build/property-game --new-game Alice Bob
-./build/property-game --start-game 42 Alice Bob
+./build/monopoly --board
+./build/monopoly --new-game Alice Bob
+./build/monopoly --start-game 42 Alice Bob
 ```
 
 The setup command stops before starting-order rolls. The seeded start command rolls for order, including tied highest rerolls, and announces the first player. Neither command plays a complete game.
 
 Tests use Catch2 v3.8.1 or a compatible newer v3 installation. If unavailable, CMake fetches the pinned v3.8.1 commit. Use `-DPROPERTY_GAME_FETCH_CATCH2=OFF` to require an existing installation or `-DBUILD_TESTING=OFF` to build only the engine and CLI without a test dependency. CI exercises Linux and Windows Debug and Release builds with warnings treated as errors in first-party targets.
+
+To build the SDL3 application explicitly, pass `-DPROPERTY_GAME_BUILD_GUI=ON` to CMake and run `monopoly-gui` (or `./build/monopoly-gui`). On Arch Linux the development `PKGBUILD` builds and installs `monopoly-git` including the CLI, GUI and simulator. The package recipe defaults to the 5.1 branch and SSH access to the private repository. See [checkpoint 5.1](docs/phase-5-checkpoint-5.1.md) for controls, manual acceptance and the strategic trade-initiation calibration.
 
 ## Structure
 
@@ -111,7 +113,7 @@ Checkpoint 4.6 implements signed −100…+100 luck under the setup-locked Advan
 
 Checkpoint 4.7 adds setup-only, default-disabled rent evasion for games with at most one human, finite five-attempt default budgets, bounded AI propensities and owner-only observation. Caught attempts pay ordinary rent; undetected rent is written off. Human owners have a silent five-second noticing interval followed by a five-second challenge window; AI owners resolve instantly. The new independent cheating RNG, audit trail and pending challenge persist in save v10; rule configuration v2 retains v1 migration. See [Phase 4 plan](docs/phase-4-plan.md) for exact behavior and the host clock/UI contract.
 
-Checkpoint 4.8 adds a headless autonomous decision dispatcher and reproducible AI simulation executable (`property-game-simulate`). Mixed human/AI handoffs, seeded full games and save continuation are covered by integration tests. The preliminary 114-game qualification completed every simulation but did not establish the intended strategic difficulty ordering; calibration remains open. See [Phase 4 plan](docs/phase-4-plan.md) for workload details and results.
+Checkpoint 4.8 adds a headless autonomous decision dispatcher and reproducible AI simulation executable (`monopoly-simulate`). Mixed human/AI handoffs, seeded full games and save continuation are covered by integration tests. The preliminary 114-game qualification completed every simulation but did not establish the intended strategic difficulty ordering; calibration remains open. See [Phase 4 plan](docs/phase-4-plan.md) for workload details and results.
 
 Checkpoint 4.9 recalibrates the AI from independent strategy research: productive acquisition, adaptable reserves, development-to-three-house planning, scarce-house awareness, trading and jail strategy, and genuine Stupid decision errors. The paired 24-game historical sample now orders Hard (9), Normal (8), Easy (5), Stupid (2). All 40 small qualification games completed; short timed runs remain inconclusive on difficulty ordering. See [Phase 4 plan](docs/phase-4-plan.md) for weights, regression cases, results and limitations.
 

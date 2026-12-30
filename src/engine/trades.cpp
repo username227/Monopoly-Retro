@@ -87,6 +87,42 @@ struct GroupWork {
     std::vector<DevelopmentUnit> units;
 };
 
+// Only groups implicated by the offer matter. The deterministic signature
+// changes if ownership, mortgage obligations or development actually change.
+std::uint64_t trade_group_signature(const GameState& g,const TradeTerms& terms) {
+    std::set<GroupId> groups;
+    for(const auto* bundle:{&terms.offered,&terms.requested})
+        for(const auto id:bundle->deeds) groups.insert(g.board().by_id(id).deed.value().group);
+    std::uint64_t h=UINT64_C(14695981039346656037);
+    const auto mix=[&](std::uint64_t value) { h^=value;h*=UINT64_C(1099511628211); };
+    for(const auto& space:g.board().spaces()) {
+        if(!space.deed || !groups.contains(space.deed->group)) continue;
+        const auto& p=g.property(space.id);
+        mix(static_cast<std::uint64_t>(space.id));
+        mix(static_cast<std::uint64_t>(p.owner.value_or(PlayerId{})));
+        mix(static_cast<std::uint64_t>(p.mortgage_principal.value_or(0)));
+        mix(static_cast<std::uint64_t>(p.mortgage_interest_due));
+        mix(p.development_costs.size());
+        for(const auto& unit:p.development_costs) mix(static_cast<std::uint64_t>(unit.cost));
+    }
+    return h;
+}
+
+bool same_trade_assets(const TradeTerms& a,const TradeTerms& b) {
+    const auto same=[](const TradeBundle& x,const TradeBundle& y) {
+        return std::is_permutation(x.deeds.begin(),x.deeds.end(),y.deeds.begin(),y.deeds.end()) &&
+            std::is_permutation(x.jail_cards.begin(),x.jail_cards.end(),y.jail_cards.begin(),y.jail_cards.end());
+    };
+    return same(a.offered,b.offered) && same(a.requested,b.requested) &&
+        std::is_permutation(a.mortgage_choices.begin(),a.mortgage_choices.end(),
+                            b.mortgage_choices.begin(),b.mortgage_choices.end());
+}
+
+bool has_trade_assets(const TradeTerms& terms) {
+    return !terms.offered.deeds.empty() || !terms.requested.deeds.empty() ||
+        !terms.offered.jail_cards.empty() || !terms.requested.jail_cards.empty();
+}
+
 } // namespace
 
 void GameState::redistribute_trade_groups(const std::vector<std::pair<PlayerId, SpaceId>>& groups,
@@ -399,6 +435,34 @@ bool GameState::can_ai_propose_trade(PlayerId actor, PlayerId peer) const {
     return std::find(peers.begin(), peers.end(), peer) == peers.end();
 }
 
+bool GameState::repeats_rejected_ai_trade(const TradeTerms& terms) const {
+    if(pending_debt_ || !has_trade_assets(terms)) return false;
+    if(terms.offered.cash<0 || terms.requested.cash<0) return true;
+    const auto previous=std::find_if(ai_trade_rebuffs_.begin(),ai_trade_rebuffs_.end(),[&](const auto& r) {
+        return r.terms.proposer==terms.proposer && r.terms.recipient==terms.recipient;
+    });
+    if(previous==ai_trade_rebuffs_.end() || !same_trade_assets(terms,previous->terms) ||
+        trade_group_signature(*this,terms)!=previous->group_signature) return false;
+    // A new price must genuinely improve the recipient's deal, or a balance
+    // change must be material relative to the assets in question.
+    Money scale=1;
+    for(const auto* bundle:{&terms.offered,&terms.requested}) {
+        for(const auto id:bundle->deeds) scale=std::max(scale,board_.by_id(id).deed.value().price);
+        if(!bundle->jail_cards.empty()) scale=std::max(scale,rules_.jail_fine);
+    }
+    const auto changed=[](Money a,Money b,Money amount) {
+        return std::max(a,b)-std::min(a,b)>=amount;
+    };
+    const auto liquidity_change=std::max(Money{1},scale/4);
+    if(changed(player(terms.proposer).cash,previous->actor_cash,liquidity_change) ||
+       changed(player(terms.recipient).cash,previous->peer_cash,liquidity_change)) return false;
+    const auto old_net=previous->terms.offered.cash-previous->terms.requested.cash;
+    const auto new_net=terms.offered.cash-terms.requested.cash;
+    const auto improvement=std::max(Money{1},scale/20);
+    // Avoid overflow for extreme signed cash differences.
+    return old_net>std::numeric_limits<Money>::max()-improvement || new_net<old_net+improvement;
+}
+
 void GameState::propose_ai_trade(const TradeTerms& terms, const TradePreview& confirmed) {
     if (!can_ai_propose_trade(terms.proposer, terms.recipient))
         throw std::logic_error("Automated trade attempt unavailable");
@@ -458,6 +522,22 @@ void GameState::reject_trade(PlayerId id, std::uint64_t offer_id) {
         throw std::logic_error("Invalid or stale rejection");
     }
     auto next = *this;
+    const auto& offer=*pending_trade_;
+    const auto& terms=offer.preview.terms;
+    if(offer.round==1U && transaction_boundary(offer.resume_phase) &&
+        ai_trade_window_ && ai_trade_window_->actor==terms.proposer &&
+        ai_trade_window_->completed_moves==completed_moves_ &&
+        std::find(ai_trade_window_->approached.begin(),ai_trade_window_->approached.end(),id)!=ai_trade_window_->approached.end() &&
+        player(terms.proposer).setup.controller!=ControllerKind::human && has_trade_assets(terms)) {
+        auto& history=next.ai_trade_rebuffs_;
+        auto previous=std::find_if(history.begin(),history.end(),[&](const auto& r) {
+            return r.terms.proposer==terms.proposer && r.terms.recipient==terms.recipient;
+        });
+        const AiTradeRebuff record{terms,trade_group_signature(*this,terms),
+            player(terms.proposer).cash,player(terms.recipient).cash};
+        if(previous==history.end()) history.push_back(record);
+        else *previous=record;
+    }
     next.end_trade();
     *this = std::move(next);
 }

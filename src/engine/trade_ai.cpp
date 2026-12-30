@@ -127,6 +127,37 @@ Money bargaining_margin(const TradeQuote& q,const AiPersonality& p,const Advance
     return q.negotiation_round>=3U?std::max(Money{1},initial/2):initial;
 }
 
+// Initiative is more selective than responding to a genuine offer. A sale
+// should relieve an actual liquidity shortage, and a purchase/exchange should
+// advance an existing group, not merely exploit preference-weight noise.
+// Relative surplus is measured in whole currency units, not moves or clocks.
+bool worth_initiating(const TradeQuote& q, const TradeEvaluation& own,
+                      const TradeEvaluation& peer) {
+    if(q.action.kind!=D::trade_propose || own.debt_funded) return true;
+    const auto& us=q.actor;
+    const auto& them=q.peer;
+    const bool completion=newly_completed(us)>0;
+    bool progress=false;
+    for(std::size_t i=0;i<us.before.groups.size();++i) {
+        const auto& before=us.before.groups[i];const auto& after=us.after.groups[i];
+        if(before.owned>0 && after.owned>before.owned && after.owned>=2U)
+            progress=true;
+    }
+    const auto shortage=shortfall(us.before.cash,us.before.reserve);
+    const auto improvement=shortage-shortfall(us.after.cash,us.after.reserve);
+    try {
+        // A meaningful reduction in a real shortage, not just a cash sale.
+        const auto relief=shortage>0 && improvement>=
+            std::min(shortage,std::max(Money{1},percent(q.negotiation_value,25)));
+        if(!completion && !progress && !relief) return false;
+        const bool reciprocal=completion && newly_completed(them)>0;
+        const Money own_rate=completion?3:relief?8:15;
+        const Money peer_rate=reciprocal?2:completion?4:8;
+        return own.margin>=std::max(Money{1},percent(q.negotiation_value,own_rate)) &&
+            peer.margin>=std::max(Money{1},percent(q.negotiation_value,peer_rate));
+    } catch(const std::overflow_error&) { return false; }
+}
+
 TradeEvaluation score(const TradeQuote& q,const AiPersonality& p,const AdvancedPlayerSettings& s,bool peer) {
     const auto& us=peer?q.peer:q.actor;
     const auto& them=peer?q.actor:q.peer;
@@ -472,6 +503,7 @@ struct Search {
         if(attempts>=limit() ||
             std::find(seen.begin(),seen.end(),terms)!=seen.end()) return std::nullopt;
         if(kind==D::trade_counter && same_economics(terms,game.pending_trade()->preview.terms)) return std::nullopt;
+        if(kind==D::trade_propose && game.repeats_rejected_ai_trade(terms)) return std::nullopt;
         seen.push_back(terms);++attempts;
         const auto q=TradeQuoteAdapter::quote(game,actor,std::move(terms),kind,before,peer_before);
         if(!q) return std::nullopt;
@@ -639,7 +671,7 @@ std::optional<DecisionAction> RuleBasedTradePolicy::choose_with_trade(const AiPe
         // Estimate counterpart from public assets/reserve, never their real
         // personality or settings. They remain free to reject or counter.
         const auto other=score(q,neutral,neutral_settings,true);
-        if(!other.acceptable) continue;
+        if(!other.acceptable || !worth_initiating(q,own,other)) continue;
         if(!best || own.debt_funded>best_score.debt_funded ||
             (own.debt_funded==best_score.debt_funded && own.margin>best_score.margin)) {
             best=&q;best_score=own;

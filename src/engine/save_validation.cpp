@@ -255,6 +255,20 @@ void SaveCodec::validate(const GameState& g) {
         for (const auto peer : w.approached)
             require(known(peer) && peer != w.actor, "Invalid automated trade peer");
     }
+    std::set<std::pair<PlayerId,PlayerId>> rebuffed_pairs;
+    require(g.ai_trade_rebuffs_.size()<=count*(count-1U),"Too many rejected AI trade records");
+    for(const auto& r:g.ai_trade_rebuffs_) {
+        const auto& t=r.terms;
+        require(known(t.proposer) && known(t.recipient) && t.proposer!=t.recipient &&
+                rebuffed_pairs.emplace(t.proposer,t.recipient).second && r.actor_cash>=0 && r.peer_cash>=0,
+                "Invalid rejected AI trade record");
+        for(const auto* bundle:{&t.offered,&t.requested}) {
+            require(bundle->cash>=0 && unique(bundle->deeds),"Invalid historical trade assets");
+            for(const auto id:bundle->deeds) check_deed(id);
+            for(const auto& card:bundle->jail_cards) require(card.card_id>0,"Invalid historical trade card");
+        }
+        for(const auto& choice:t.mortgage_choices) check_deed(choice.space);
+    }
     const auto& trade = g.pending_trade_;
     require((g.phase_ == P::awaiting_trade) == trade.has_value(),"Trade phase mismatch");
     const auto phase = trade ? trade->resume_phase : g.phase_;

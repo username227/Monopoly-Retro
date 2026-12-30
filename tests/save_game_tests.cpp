@@ -297,7 +297,7 @@ TEST_CASE("Rechecksummed inconsistent finite bank and duplicate card state are r
 
 // The fixture uses one human and one neutral profile named "profile":
 // two optional flags, name length and bytes, difficulty, preference length and ten group IDs.
-constexpr std::size_t fixture_v11_extension=25U;
+constexpr std::size_t fixture_v11_extension=25U+8U;
 constexpr std::size_t fixture_v10_extension=18U+fixture_v11_extension;
 constexpr std::size_t fixture_v7_v8_extension=fixture_v10_extension+2U+8U+7U+8U+8U+10U*8U+1U+8U;
 
@@ -390,7 +390,7 @@ TEST_CASE("Version-four saves migrate with speed die disabled and independent se
     CHECK(serialize_game(restored)==current);
 }
 
-TEST_CASE("Version-five sessions migrate to version eleven without changing the saved state","[save][rule_changes]") {
+TEST_CASE("Version-five sessions migrate to version twelve without changing the saved state","[save][rule_changes]") {
     const auto current=serialize_game(started());
     auto old=current;
     old.resize(old.size()-fixture_v7_v8_extension);
@@ -525,4 +525,15 @@ TEST_CASE("Rechecksummed rent-challenge saves reject expired pending challenge a
     corrupt[index]='X';
     rechecksum(corrupt);
     CHECK_THROWS_AS(deserialize_game(corrupt),SaveError);
+}
+
+TEST_CASE("Version-eleven saves migrate with empty trade rejection memory","[save][ai][trade]") {
+    const auto current=serialize_game(started());
+    auto old=current;
+    old.resize(old.size()-8U); // v12 empty rejected-offer vector
+    old[8]=11;
+    const auto size=static_cast<std::uint64_t>(old.size()-32U);
+    for(unsigned i=0;i<8U;++i) old[16U+i]=static_cast<std::uint8_t>(size>>(8U*i));
+    rechecksum(old);
+    CHECK(serialize_game(deserialize_game(old))==current);
 }

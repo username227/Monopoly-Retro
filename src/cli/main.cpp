@@ -13,7 +13,7 @@
 namespace {
 
 void print_help(std::ostream& out) {
-    out << "Usage: property-game [--help | --version | --board | --new-game NAME NAME [NAME...] | --start-game SEED NAME NAME [NAME...]]\n"
+    out << "Usage: monopoly [--help | --version | --board | --new-game NAME NAME [NAME...] | --start-game SEED NAME NAME [NAME...]]\n"
            "Inspect the native board and initialize 2-6 local human players.\n";
 }
 
@@ -79,14 +79,14 @@ void print_setup(int argc, char* argv[], bool start_order = false) {
 int main(int argc, char* argv[]) {
     try {
         if (argc == 1) {
-            std::cout << "property-game " << property_game::engine_version()
+            std::cout << "monopoly " << property_game::engine_version()
                       << "\nHeadless engine available; interactive gameplay interface not implemented yet.\n";
             return 0;
         }
         const std::string_view argument{argv[1]};
         if (argc == 2) {
             if (argument == "--version") {
-                std::cout << "property-game " << property_game::engine_version() << '\n';
+                std::cout << "monopoly " << property_game::engine_version() << '\n';
                 return 0;
             }
             if (argument == "--help" || argument == "-h") {

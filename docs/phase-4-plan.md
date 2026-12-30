@@ -194,10 +194,10 @@ Local verification: GCC C++20 Debug and Release, with first-party warnings treat
 Tests cover human turn/order, human auction and trade participants, silent human rent challenge, income-tax choice and whole games across historical, Speed Die and timed rules. Periodic save/reload continuations compare the next action and resulting serialized state exactly. The simulator is a separate CLI target, with seed, game count and external action cap, and outputs per-game completion, aggregate moves/actions, elapsed wall time, profile exposure/wins and intervention counts. Example:
 
 ```sh
-property-game-simulate 42 101 30000 mixed
-property-game-simulate 24 1001 30000 natural
-property-game-simulate 40 2001 30000 timed
-property-game-simulate 8 3001 30000 marathon
+monopoly-simulate 42 101 30000 mixed
+monopoly-simulate 24 1001 30000 natural
+monopoly-simulate 40 2001 30000 timed
+monopoly-simulate 8 3001 30000 marathon
 ```
 
 Release observations (local Linux; timings include periodic save/reload and are not CI performance thresholds):

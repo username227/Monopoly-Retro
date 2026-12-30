@@ -258,6 +258,15 @@ struct AiTradeWindow {
     std::vector<PlayerId> approached;
 };
 
+// Last rejected unsolicited asset offer for a directed pair. This records
+// public economic facts only, not elapsed moves or private opponent settings.
+struct AiTradeRebuff {
+    TradeTerms terms;
+    std::uint64_t group_signature{};
+    Money actor_cash{};
+    Money peer_cash{};
+};
+
 struct DebtSettlement {
     CashObligation obligation;
     Money paid{};
@@ -453,6 +462,7 @@ public:
     [[nodiscard]] const std::optional<TradeOffer>& pending_trade() const noexcept { return pending_trade_; }
     void propose_trade(const TradeTerms& terms, const TradePreview& confirmed);
     [[nodiscard]] bool can_ai_propose_trade(PlayerId actor, PlayerId peer) const;
+    [[nodiscard]] bool repeats_rejected_ai_trade(const TradeTerms& terms) const;
     void propose_ai_trade(const TradeTerms& terms, const TradePreview& confirmed);
     void counter_trade(PlayerId id, std::uint64_t offer_id, const TradeTerms& terms,
                        const TradePreview& confirmed);
@@ -588,6 +598,7 @@ private:
     std::optional<TradeOffer> pending_trade_;
     std::uint64_t last_trade_id_{};
     std::optional<AiTradeWindow> ai_trade_window_;
+    std::vector<AiTradeRebuff> ai_trade_rebuffs_;
     [[nodiscard]] TradePreview stage_trade(const TradeTerms& terms);
     void redistribute_trade_groups(const std::vector<std::pair<PlayerId, SpaceId>>& groups,
                                    TradePreview& preview);

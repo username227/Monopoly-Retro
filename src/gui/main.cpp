@@ -207,7 +207,7 @@ int main(int argc, char* argv[]) {
         if (argc == 1) return run(false);
         if (argc == 2 && std::string_view(argv[1]) == "--smoke-test") return run(true);
         if (argc == 2 && std::string_view(argv[1]) == "--help") {
-            std::cout << "Usage: property-game-gui [--smoke-test | --help]\n";
+            std::cout << "Usage: monopoly-gui [--smoke-test | --help]\n";
             return 0;
         }
         std::cerr << "Unknown argument\n";

@@ -549,3 +549,40 @@ TEST_CASE("Trade policy distinguishes development funding, difficulty and negoti
     q.negotiation_round=3;
     CHECK(evaluate_trade(q,normal.personality,normal.settings).margin>initial.margin);
 }
+
+TEST_CASE("Early isolated deeds do not trigger speculative unsolicited trades","[ai][trade][initiative]") {
+    auto g=start({},true,false);
+    buy(g,a,16);buy(g,b,31);
+    const auto bytes=serialize_game(g);
+    const auto op=trade_opportunity(g);REQUIRE(op);
+    REQUIRE_FALSE(op->quotes.empty());
+    CHECK_FALSE(step_ai_trade(g));
+    CHECK_FALSE(g.pending_trade());
+    CHECK(serialize_game(g)==bytes);
+    // A genuine reciprocal completion remains actionable immediately.
+    auto strong=reciprocal();
+    REQUIRE(step_ai_trade(strong));
+    CHECK(strong.pending_trade());
+}
+
+TEST_CASE("Rejected AI offer is reconsidered for economic changes not elapsed moves","[ai][trade][initiative][save]") {
+    auto g=reciprocal();
+    const auto t=deal({0,{at(13)},{}},{0,{at(19)},{}});
+    g.propose_ai_trade(t,g.preview_trade(t));
+    g.reject_trade(b,g.pending_trade()->id);
+    CHECK(g.repeats_rejected_ai_trade(t));
+    auto restored=deserialize_game(serialize_game(g));
+    CHECK(restored.repeats_rejected_ai_trade(t));
+    // No salary, property or other relevant change occurs on these moves.
+    park(restored,a);park(restored,b);
+    CHECK(restored.can_ai_propose_trade(a,b));
+    CHECK(restored.repeats_rejected_ai_trade(t));
+    auto better=t;better.offered.cash=25;
+    CHECK_FALSE(restored.repeats_rejected_ai_trade(better));
+    const auto op=trade_opportunity(restored);REQUIRE(op);
+    CHECK(std::none_of(op->quotes.begin(),op->quotes.end(),[&](const auto& q) {
+        return q.action.trade_terms==t;
+    }));
+    restored.advanced_set_cash(b,restored.player(b).cash+100);
+    CHECK_FALSE(restored.repeats_rejected_ai_trade(t));
+}
