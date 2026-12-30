@@ -117,9 +117,11 @@ struct Shell {
     std::optional<GameState> setup_preview;
     bool started{true};
     retro::Canvas canvas{800,600};
+    int render_width{},render_height{},render_scale{};
     std::string message{"New demo game"}, notice, binding_status, card_text;
     std::optional<DiceRoll> dice;
     retro::Effects effects;
+    std::optional<PlayerId> pending_jail_sound;
     struct CardView {DeckKind deck;std::string player,text;};
     std::optional<CardView> card_view;
     std::size_t card_offset{};
@@ -163,6 +165,11 @@ struct Shell {
         if(w<=0 || h<=0) return;
         canvas=retro::logical_canvas(w,h,settings.scale);
         require(SDL_SetRenderLogicalPresentation(renderer,canvas.width,canvas.height,SDL_LOGICAL_PRESENTATION_LETTERBOX));
+        render_width=w;render_height=h;render_scale=settings.scale;
+    }
+    void resize_if_needed() {
+        int w{},h{};require(SDL_GetRenderOutputSize(renderer,&w,&h));
+        if(w>0&&h>0&&(w!=render_width||h!=render_height||settings.scale!=render_scale)) resize();
     }
     void window_state() {
         const auto flags=SDL_GetWindowFlags(window);
@@ -175,8 +182,14 @@ struct Shell {
     }
     void set_fullscreen(bool enabled) {
         if(enabled&&!fullscreen_active()) window_state();
-        if(SDL_SetWindowFullscreen(window,enabled)) settings.fullscreen=enabled;
-        else {notice=SDL_GetError();show(Modal::notice);}
+        // Finish queued rendering before changing the native drawable, then
+        // synchronize the async fullscreen request before using its geometry.
+        require(SDL_FlushRenderer(renderer));
+        if(SDL_SetWindowFullscreen(window,enabled)) {
+            settings.fullscreen=enabled;
+            (void)SDL_SyncWindow(window);
+            resize();
+        } else {notice=SDL_GetError();show(Modal::notice);}
     }
     void set_fullscreen() {set_fullscreen(!fullscreen_active());}
     void show(Modal m) {
@@ -188,7 +201,7 @@ struct Shell {
         else {open_menu.reset();menu_key=false;ui.reset_focus();}
     }
     void clear_presentation(std::string label) {
-        message=std::move(label);dice.reset();card_view.reset();card_offset=0;bill.reset();selected_space.reset();portfolio_player.reset();
+        message=std::move(label);dice.reset();card_view.reset();card_offset=0;bill.reset();pending_jail_sound.reset();selected_space.reset();portfolio_player.reset();
         game_log={message};detail_offset=log_offset=portfolio_offset=0;log_follow=true;
         selection=action_offset=0;actions.clear();card_text.clear();shown_trade.reset();explained_trade.reset();trade_explanation.clear();bid_context.reset();bid_minimum.reset();bid_space.reset();bid_text.clear();finance_message.clear();bankruptcy_confirmation.reset();close();
     }
@@ -515,14 +528,32 @@ struct Shell {
         }
         const auto moving=controller.displayed_token();
         const auto play=[&](retro::Cue cue,bool victory=false){effects.play(cue,controller.preferences(),victory);};
-        if(previous_token && (!moving || previous_token->location!=moving->location)) play(retro::Cue::step);
+        // Wait for the actual Go to Jail landing frame, not the movement
+        // event (which arrives as soon as the authoritative roll is resolved).
+        // Instant/skipped travel and direct jail cards have no such frame.
+        const auto play_jail_if_due=[&]() {
+            if(!pending_jail_sound||controller.waiting_for_card_ack()) return false;
+            const bool same=moving&&moving->player==*pending_jail_sound;
+            if(same&&!moving->jail_landing) return false;
+            if(!same&&controller.animated_dice()&&
+               (!previous_token||previous_token->player!=*pending_jail_sound)) return false;
+            pending_jail_sound.reset();
+            play(retro::Cue::jail);
+            return true;
+        };
+        const bool jail_impact=play_jail_if_due();
+        if(previous_token && (!moving || previous_token->location!=moving->location) &&
+           !jail_impact && !previous_token->jail_landing) play(retro::Cue::step);
         while(const auto event=controller.take_event()) {
             if(event->dice) play(retro::Cue::dice);
             if(event->path && event->path->kind==TravelKind::forward) {
                 const auto& board=controller.game().board();
                 if(board.position_of(event->path->from)+event->path->steps>=board.spaces().size()) play(retro::Cue::go);
             }
-            if(event->path&&event->path->jailed) play(retro::Cue::jail);
+            if(event->path&&event->path->jailed) {
+                pending_jail_sound=event->path->player;
+                (void)play_jail_if_due();
+            }
             if(event->rent_payment&&controller.preferences().financial_animation) bill=Bill{*event->rent_payment,0};
             if(event->action==D::purchase) play(retro::Cue::purchase);
             if(event->action==D::build||event->action==D::funded_build||event->action==D::debt_sell) play(retro::Cue::build);
@@ -1707,6 +1738,52 @@ void movement_smoke(Shell& shell) {
     shell.restart();
 }
 
+void jail_sound_smoke(Shell& shell) {
+    const auto a=static_cast<PlayerId>(1),b=static_cast<PlayerId>(2);
+    SetupRules rules;rules.advanced_controls_enabled=true;
+    GameState game(make_us_board(),rules,{{"Alice",ControllerKind::human,{}},{"Bob",ControllerKind::human,{}}},42);
+    game.roll_for_order(a,DiceRoll{5,6});game.roll_for_order(b,DiceRoll{1,2});
+    game.advanced_relocate(a,game.board().at_position(27).id);
+    game.advanced_set_next_throw(a,DiceRoll{1,2});
+    shell.restart();shell.controller.replace_game(game);
+    shell.controller.set_preferences({Speed::normal,true,false,1000,true});
+    shell.tick(0);shell.dispatch(true);shell.tick(0);
+    check(shell.pending_jail_sound==a,"Jail cue must wait for landing");
+    shell.tick(650+400);
+    check(shell.pending_jail_sound==a,"Jail cue fired before Go to Jail");
+    shell.tick(200);
+    check(shell.controller.displayed_token()&&shell.controller.displayed_token()->jail_landing&&
+        !shell.pending_jail_sound,"Go to Jail landing did not consume cue");
+    shell.tick(200);
+    check(!shell.pending_jail_sound&&shell.controller.game().player(a).jailed,"Jail transfer repeated cue");
+    shell.restart();shell.controller.replace_game(game);
+    shell.controller.set_preferences({Speed::very_fast,false,false,0,true});
+    shell.tick(0);shell.dispatch(true);shell.tick(0);
+    check(shell.pending_jail_sound==a,"Instant movement cue must wait for dice");
+    shell.tick(650);
+    check(!shell.pending_jail_sound,"Instant movement missed jail cue");
+
+    // Reproduce fullscreen transition during the actual jailed player's
+    // decision without replacing the engine or losing available options.
+    auto jailed=game;(void)jailed.roll_movement(a);
+    while(jailed.phase()==TurnPhase::awaiting_turn_end||jailed.phase()==TurnPhase::between_turns)
+        jailed.continue_turn(*jailed.current_player());
+    jailed.advanced_relocate(b,jailed.board().at_position(17).id);
+    (void)jailed.roll_movement(b,DiceRoll{1,2});(void)jailed.resolve_no_action_landing(b);
+    while(jailed.phase()==TurnPhase::awaiting_turn_end||jailed.phase()==TurnPhase::between_turns)
+        jailed.continue_turn(*jailed.current_player());
+    shell.restart();shell.controller.replace_game(jailed);
+    shell.controller.set_preferences({Speed::very_fast,false,false,0});
+    shell.tick(0);shell.draw();
+    const auto state=serialize_game(shell.controller.game());
+    check(shell.controller.game().player(a).jailed&&shell.controller.game().current_player()==a,
+        "Jail decision fixture missing");
+    shell.set_fullscreen(true);shell.resize_if_needed();shell.draw();
+    shell.set_fullscreen(false);shell.resize_if_needed();shell.draw();
+    check(serialize_game(shell.controller.game())==state,"Fullscreen changed jail decision");
+    shell.restart();
+}
+
 void financial_smoke(Shell& shell) {
     const auto a=static_cast<PlayerId>(1),b=static_cast<PlayerId>(2);
     SetupRules rules;rules.advanced_controls_enabled=true;rules.auctions_enabled=false;
@@ -2237,6 +2314,7 @@ int run(bool smoke) {
         fullscreen_escape_smoke(shell);
         board_smoke(shell);
         movement_smoke(shell);
+        jail_sound_smoke(shell);
         flow_smoke(shell);
         jail_tax_shortcut_smoke(shell);
         financial_smoke(shell);
@@ -2253,11 +2331,17 @@ int run(bool smoke) {
         SDL_Event event;
         while(SDL_PollEvent(&event)) {
             if(event.type==SDL_EVENT_QUIT) {shell.running=false;break;}
-            if(event.type==SDL_EVENT_WINDOW_RESIZED||event.type==SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED||
-                event.type==SDL_EVENT_WINDOW_ENTER_FULLSCREEN||event.type==SDL_EVENT_WINDOW_LEAVE_FULLSCREEN) shell.resize();
             if(event.type==SDL_EVENT_WINDOW_ENTER_FULLSCREEN) shell.settings.fullscreen=true;
             if(event.type==SDL_EVENT_WINDOW_LEAVE_FULLSCREEN) shell.settings.fullscreen=false;
             if(event.type==SDL_EVENT_WINDOW_MOVED||event.type==SDL_EVENT_WINDOW_RESIZED) shell.window_state();
+            // Geometry can change in several events during a transition. Do
+            // not render intermediate frames into the changing native target.
+            if(event.type==SDL_EVENT_WINDOW_RESIZED||event.type==SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED||
+                event.type==SDL_EVENT_WINDOW_ENTER_FULLSCREEN||event.type==SDL_EVENT_WINDOW_LEAVE_FULLSCREEN||
+                event.type==SDL_EVENT_WINDOW_MAXIMIZED||event.type==SDL_EVENT_WINDOW_RESTORED) {
+                shell.resize_if_needed();
+                continue;
+            }
             if(event.type==SDL_EVENT_KEY_DOWN && shell.keyboard(event.key)) continue;
             if(event.type==SDL_EVENT_MOUSE_MOTION||event.type==SDL_EVENT_MOUSE_BUTTON_DOWN||event.type==SDL_EVENT_MOUSE_BUTTON_UP||
                 event.type==SDL_EVENT_MOUSE_WHEEL) {
@@ -2275,7 +2359,10 @@ int run(bool smoke) {
             shell.draw(&event,false);
             if(old_scale!=shell.settings.scale) shell.resize();
         }
-        if(shell.running) shell.draw();
+        if(shell.running) {
+            shell.resize_if_needed();
+            shell.draw();
+        }
         SDL_Delay(8);
     }
     shell.window_state();

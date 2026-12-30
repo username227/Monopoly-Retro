@@ -290,7 +290,9 @@ void Controller::record(const Snapshot& before, std::optional<PlayerId> actor,
             const auto start=game_.board().position_of(path->from);
             for(std::size_t i=1;i<=path->steps;++i) {
                 const auto position=path->kind==TravelKind::backward?(start+count-i%count)%count:(start+i)%count;
-                travel.frames.push_back({path->player,game_.board().at_position(position).id,false});
+                const auto& cell=game_.board().at_position(position);
+                travel.frames.push_back({path->player,cell.id,false,
+                    i==path->steps&&path->jailed&&cell.kind==SpaceKind::go_to_jail});
             }
             if(travel.frames.back().location!=path->destination||travel.frames.back().jailed!=path->jailed)
                 travel.frames.push_back({path->player,path->destination,path->jailed});

@@ -53,6 +53,7 @@ struct TokenPosition {
     PlayerId player{};
     SpaceId location{};
     bool jailed{};
+    bool jail_landing{}; // actual Go to Jail landing, not a pass through the square
 };
 [[nodiscard]] std::uint64_t movement_step_ms(Speed speed) noexcept;
 

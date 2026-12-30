@@ -193,9 +193,12 @@ TEST_CASE("Movement presentation reaches Go To Jail before the jail transfer", "
     REQUIRE(event->movement);
     CHECK(event->movement->forward_distance==3);
     CHECK(app.game().player(a).jailed);
-    app.update(600);
+    app.update(400);
+    REQUIRE(app.displayed_token());CHECK_FALSE(app.displayed_token()->jail_landing);
+    app.update(200);
     REQUIRE(app.displayed_token());
     CHECK(app.displayed_token()->location==pos(30));
+    CHECK(app.displayed_token()->jail_landing);
     CHECK_FALSE(app.displayed_token()->jailed);
     app.update(200);
     CHECK_FALSE(app.displayed_token());

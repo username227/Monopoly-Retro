@@ -58,6 +58,32 @@ void dice_rattle(std::vector<float>& out,float level) {
         }
     }
 }
+
+// A heavy steel door impact with a short, separate latch clank. Inharmonic
+// decaying resonances sound metallic rather than like a descending beep.
+void cell_door(std::vector<float>& out,float level) {
+    constexpr unsigned milliseconds=310;
+    out.assign(static_cast<unsigned>(rate)*milliseconds/1000U,0.0F);
+    const auto strike=[&](unsigned offset,float strength,float scale,float decay) {
+        const auto start=static_cast<unsigned>(rate)*offset/1000U;
+        std::uint32_t seed=0x51e21U+offset;
+        for(unsigned i=0;start+i<out.size();++i) {
+            const float t=static_cast<float>(i)/static_cast<float>(rate);
+            if(t>0.16F) break;
+            seed=seed*1664525U+1013904223U;
+            const float noise=static_cast<float>((seed>>16U)&65535U)/32768.0F-1.0F;
+            const float attack=std::min(1.0F,t*3800.0F);
+            const auto mode=[&](float hz,float damp){return std::cos(tau*hz*scale*t)*std::exp(-t*damp*decay);};
+            const float metal=0.37F*mode(118,42)+0.23F*mode(263,54)+0.18F*mode(487,36)
+                +0.12F*mode(907,63)+0.10F*mode(1483,85);
+            const float tail=std::min(1.0F,(0.16F-t)*500.0F);
+            out[start+i]+=level*strength*attack*tail*(metal+0.20F*noise*std::exp(-t*1400.0F));
+        }
+    };
+    strike(0,1.0F,1.0F,1.0F);
+    strike(126,0.56F,2.25F,2.1F);
+    strike(148,0.38F,1.75F,2.5F);
+}
 }
 Effects::~Effects() {if(stream_) SDL_DestroyAudioStream(stream_);}
 void Effects::configure(const property_game::app::Preferences& settings) {
@@ -77,7 +103,10 @@ void Effects::play(Cue cue,const property_game::app::Preferences& settings,bool 
         }
     }
     if(!stream_) return; // unavailable audio never prevents play
-    if(SDL_GetAudioStreamQueued(stream_)>rate*static_cast<int>(sizeof(float))/2) return;
+    // The arrival cue supersedes stale dice/step audio, even when the
+    // player skips movement or switches to instant speed.
+    if(cue==Cue::jail) (void)SDL_ClearAudioStream(stream_);
+    else if(SDL_GetAudioStreamQueued(stream_)>rate*static_cast<int>(sizeof(float))/2) return;
     std::vector<float> samples;
     const float level=0.25F*static_cast<float>(std::min(volume_,100U))/100.0F;
     const auto part=[&](float a,float b,unsigned ms,bool noise=false){append(samples,{a,b,ms,noise},level);};
@@ -91,7 +120,7 @@ void Effects::play(Cue cue,const property_game::app::Preferences& settings,bool 
     case Cue::build: part(130,80,65,true);part(135,75,65,true);break;
     case Cue::bid: part(850,850,65);break;
     case Cue::gavel: part(160,65,130,true);break;
-    case Cue::jail: part(550,140,150);part(950,90,150,true);break;
+    case Cue::jail: cell_door(samples,level);break;
     case Cue::finish: if(victory) {part(430,760,140);part(760,1250,210);}else part(350,80,350);break;
     case Cue::count:return;
     }
