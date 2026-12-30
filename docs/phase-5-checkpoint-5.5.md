@@ -124,3 +124,12 @@ draft or active game, and ignores key repeat. Windowed cancellation and the
 configurable fullscreen toggle remain unchanged. SDL smoke checks the setup
 and rule/preset palette, and exercises the F11/Escape transition without
 discarding the New Game configuration.
+
+
+Board tokens now use taller upright silhouettes, with a small shaded foot,
+contrasting outlines, and adaptive packing for up to six occupants on one
+square. The reserved strip on horizontal cells is enlarged while labels,
+prices and building indicators remain separate; side and jail regions
+also use the upright packing. The lineup preview and player badges mirror
+the standing pieces. SDL smoke checks token proportions, bounds and
+non-overlap at the supported test geometries.

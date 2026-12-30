@@ -124,7 +124,7 @@ Conceptual layout only. Actual property names, positions and colors will be rend
 
 The original property-group color remains visible regardless of ownership. Railroads and utilities follow the same ownership conventions.
 
-Houses are green and hotels are red. Player tokens have distinct shapes, player colors and contrasting outlines. Multiple tokens occupying the same square remain individually visible.
+Houses are green and hotels are red. Player tokens have distinct shapes, player colors and contrasting outlines. Upright, beveled tokens have a shaded foot and stand taller than they are wide; reserved label and building regions remain separate. Multiple tokens occupying the same square remain individually visible using adaptive packing.
 
 Jailed players must be visually distinguishable from players who are merely visiting.
 

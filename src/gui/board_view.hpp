@@ -18,6 +18,8 @@ struct Appearance {
 SDL_Color player_color(std::size_t seat);
 SDL_Color player_color(std::size_t seat,const Appearance& appearance);
 SDL_Color group_color(property_game::GroupId group);
+// Pack upright board tokens within the reserved region, including shared spaces.
+std::vector<SDL_FRect> board_token_slots(SDL_FRect area,std::size_t count);
 void token(Ui& ui,SDL_FRect rect,std::size_t seat,bool jailed=false,const Appearance& appearance={});
 void draw_die(Ui& ui,SDL_FRect rect,std::uint32_t value);
 std::vector<std::string> deed_details(const property_game::GameState& game,property_game::SpaceId id);

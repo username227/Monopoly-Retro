@@ -322,7 +322,7 @@ NewGameScreen::Result NewGameScreen::main(Ui& ui,SDL_FRect r) {
         if(ui.button(id+"-shape",tr,"",true,"Token: "+shapes[s.shape]+"; click to change")) {
             s.shape=(s.shape+1)%6;swap_appearance(draft_.lineup,i,&SeatSetup::shape,old_shape);
         }
-        token(ui,{tr.x+(tr.w-15)/2,tr.y+4,15,15},i,false,draft_.appearance());
+        token(ui,{tr.x+(tr.w-14)/2,tr.y+2,14,20},i,false,draft_.appearance());
     }
     // Preset row stays at a fixed position as lineup grows or shrinks.
     const float preset_y=top+head+6*row+5;

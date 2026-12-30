@@ -928,6 +928,30 @@ void board_smoke(Shell& shell) {
                 check(overlap_x<0.01F||overlap_y<0.01F,"Overlapping board cells");
             }
         }
+        // Board pieces must stand taller than they are wide, and even six
+        // occupants must fit independently in a horizontal, side or jail slot.
+        const auto horizontal=layout.cells[1],side=layout.cells[11],jail=layout.cells[10];
+        for(const auto region: {SDL_FRect{horizontal.x+3,horizontal.y+horizontal.h-31,horizontal.w-6,29},
+            SDL_FRect{side.x+side.w-33,side.y+2,31,side.h-4},
+            SDL_FRect{jail.x+jail.w*0.45F,jail.y+3,jail.w*0.53F,jail.h/2-4}}) {
+            for(std::size_t count=1;count<=6;++count) {
+                const auto slots=retro::board_token_slots(region,count);
+                check(slots.size()==count,"Token packing lost a player");
+                for(std::size_t i=0;i<slots.size();++i) {
+                    const auto slot=slots[i];
+                    check(slot.w>0&&slot.h>slot.w&&slot.x>=region.x&&slot.y>=region.y&&
+                        slot.x+slot.w<=region.x+region.w+0.01F&&slot.y+slot.h<=region.y+region.h+0.01F,
+                        "Upright token outside reserved space");
+                    if(count==1&&region.h>=29) check(slot.h>24,"Single board token too short");
+                    for(std::size_t j=i+1;j<slots.size();++j) {
+                        const auto other=slots[j];
+                        check(std::min(slot.x+slot.w,other.x+other.w)<=std::max(slot.x,other.x)||
+                            std::min(slot.y+slot.h,other.y+other.h)<=std::max(slot.y,other.y),
+                            "Board tokens overlap");
+                    }
+                }
+            }
+        }
         check(layout.players.w>0&&layout.center.w>0&&layout.detail.w>0,"Missing inner panel");
         check(layout.players.x+layout.players.w<layout.center.x&&layout.center.x+layout.center.w<layout.detail.x,
             "Panel ordering");
