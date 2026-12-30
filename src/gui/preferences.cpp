@@ -74,6 +74,7 @@ Settings load_settings(const std::filesystem::path& path) {
         else if(name=="scale") out.scale=std::clamp(n,75,125);
         else if(name=="speed" && n>=0 && n<=4) out.gameplay.speed=static_cast<property_game::app::Speed>(n);
         else if(name=="animations") out.gameplay.animations=n==1;
+        else if(name=="auction_delay_ms" && n>=0 && n<=5000) out.gameplay.auction_delay_ms=static_cast<unsigned>(n);
         else if(name=="sound") out.gameplay.sound=n==1;
     }
     // Validate as an entire set, including swaps of two default bindings.
@@ -91,7 +92,7 @@ bool save_settings(const std::filesystem::path& path,const Settings& s) {
     output<<"width="<<s.width<<"\nheight="<<s.height<<"\nx="<<s.x<<"\ny="<<s.y
         <<"\npositioned="<<s.positioned<<"\nfullscreen="<<s.fullscreen<<"\nscale="<<s.scale
         <<"\npinned_menu="<<s.pinned_menu<<"\nspeed="<<static_cast<int>(s.gameplay.speed)
-        <<"\nanimations="<<s.gameplay.animations<<"\nsound="<<s.gameplay.sound<<'\n';
+        <<"\nanimations="<<s.gameplay.animations<<"\nsound="<<s.gameplay.sound<<"\nauction_delay_ms="<<s.gameplay.auction_delay_ms<<'\n';
     for(std::size_t i=0;i<s.shortcuts.size();++i)
         output<<"shortcut."<<i<<'='<<s.shortcuts[i].key<<','<<s.shortcuts[i].modifiers<<'\n';
     output.close();

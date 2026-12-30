@@ -15,6 +15,7 @@ struct Preferences {
     Speed speed{Speed::normal};
     bool animations{true};
     bool sound{true};
+    unsigned auction_delay_ms{1000};
 };
 
 // Public presentation facts, copied at command boundaries. No RNG, AI
@@ -59,6 +60,7 @@ struct Event {
     Snapshot after;
     std::optional<CardDrawResult> card;
     std::optional<TradeReason> trade_reason;
+    std::optional<Money> bid_amount;
 };
 
 [[nodiscard]] Snapshot snapshot(const GameState& game);
@@ -82,6 +84,8 @@ public:
     [[nodiscard]] std::vector<DecisionAction> human_actions() const;
     // A stale actor/context or unavailable action is rejected without mutation.
     [[nodiscard]] bool submit(const DecisionContext& context, const DecisionAction& action);
+    [[nodiscard]] bool submit_bid(const DecisionContext& context, Money amount);
+    [[nodiscard]] bool confirm_bankruptcy(const DecisionContext& context,const BankruptcyPreview& preview);
     void update(std::uint64_t elapsed_ms);
     // One deliberate press: roll or finish the turn, never a discretionary choice.
     [[nodiscard]] bool advance();
@@ -110,7 +114,7 @@ public:
 private:
     void record(const Snapshot& before, std::optional<PlayerId> actor,
                 std::optional<DecisionKind> action, const AiStepPresentation& details,
-                bool auction);
+                bool auction, std::optional<Money> bid_amount={});
     bool execute_human(const DecisionContext& context,const DecisionAction& action);
     void settle_host_requests();
     [[nodiscard]] bool safe_boundary() const noexcept;

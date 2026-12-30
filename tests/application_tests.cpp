@@ -380,10 +380,10 @@ TEST_CASE("Independent transaction timing and non-current human trade gate","[ap
     CHECK(app.game().pending_trade()->preview.terms==terms);
 }
 
-TEST_CASE("Transaction requests cannot enter an auction or change a protected bid","[app][flow]") {
+TEST_CASE("Only the active bidder can open a financing window during an auction","[app][flow]") {
     auto g=setup();start(g);(void)g.roll_movement(a,DiceRoll{1,2});g.decline_landing(a);
     auto app=interactive(g);app.request_transaction(TransactionKind::mortgage);
-    CHECK_FALSE(app.open_transaction());CHECK(app.transaction_actors(TransactionKind::mortgage).empty());
+    CHECK(app.open_transaction()==TransactionKind::mortgage);CHECK(app.transaction_actors(TransactionKind::mortgage)==std::vector<PlayerId>{a});
     CHECK_FALSE(app.submit_transaction(a,{D::debt_mortgage,g.board().at_position(3).id}));
     CHECK_FALSE(app.advance());
     CHECK(app.game().phase()==P::awaiting_auction);
@@ -535,4 +535,92 @@ TEST_CASE("Confirmed multi-asset counteroffer preserves all assets until explici
     CHECK(app.game().player(b).cash==preview.accounts[0].cash_after);
     CHECK(app.game().player(a).cash==preview.accounts[1].cash_after);
     CHECK_FALSE(app.respond_trade(a,final_id,true));
+}
+
+TEST_CASE("Custom auction bids honor minimum cash actor and configurable delay","[app][auction]") {
+    auto g=setup();start(g);g.roll_movement(a,DiceRoll{1,2});g.decline_landing(a);
+    Controller app(g,{Speed::normal,true,true,0},TurnFlow::interactive);
+    const auto ctx=*decision_context(g);
+    const auto before=serialize_game(g);
+    CHECK_FALSE(app.submit_bid(ctx,0));
+    CHECK_FALSE(app.submit_bid(ctx,1501));
+    auto wrong=ctx;wrong.actor=b;
+    CHECK_FALSE(app.submit_bid(wrong,25));
+    CHECK(serialize_game(app.game())==before);
+    REQUIRE(app.submit_bid(ctx,25));auto event=app.take_event();REQUIRE(event);
+    CHECK(event->bid_amount==25);CHECK(app.ready());
+    CHECK_FALSE(app.submit_bid(ctx,50));
+    REQUIRE(app.submit_bid(*decision_context(app.game()),40));drain(app);
+    REQUIRE(app.submit(*decision_context(app.game()),{D::auction_pass}));drain(app);
+    CHECK(app.game().property(g.board().at_position(3).id).owner==b);
+    CHECK(app.game().player(b).cash==1460);
+}
+
+TEST_CASE("Debt financing is debtor-only and auto pays after sufficient mortgage","[app][debt]") {
+    SetupRules rules;rules.advanced_controls_enabled=true;rules.auctions_enabled=false;rules.income_tax_mode=IncomeTaxMode::flat;
+    auto g=setup(false,rules);start(g);
+    const auto at=[&](std::size_t n){return g.board().at_position(n).id;};
+    g.roll_movement(a,DiceRoll{2,3});g.purchase_landing(a,g.preview_purchase(a));end_window(g);
+    g.advanced_relocate(b,at(7));g.roll_movement(b,DiceRoll{1,2});(void)g.resolve_no_action_landing(b);end_window(g);
+    g.advanced_set_cash(a,150);g.advanced_relocate(a,at(1));g.roll_movement(a,DiceRoll{1,2});(void)g.resolve_tax_landing(a);
+    REQUIRE(g.pending_debt());auto app=interactive(g);
+    CHECK(app.transaction_actors(TransactionKind::mortgage)==std::vector<PlayerId>{a});
+    CHECK(app.transaction_actors(TransactionKind::trade)==std::vector<PlayerId>{a});
+    app.request_transaction(TransactionKind::mortgage);REQUIRE(app.open_transaction());
+    CHECK_FALSE(app.submit_transaction(b,{D::debt_mortgage,at(5)}));
+    REQUIRE(app.submit_transaction(a,{D::debt_mortgage,at(5)}));drain(app);
+    CHECK_FALSE(app.open_transaction());step(app);
+    CHECK_FALSE(app.game().pending_debt());
+    CHECK(app.game().player(a).cash==50);
+}
+
+TEST_CASE("Bankruptcy requires explicit matching confirmation","[app][debt]") {
+    SetupRules rules;rules.advanced_controls_enabled=true;rules.income_tax_mode=IncomeTaxMode::flat;
+    auto g=setup(false,rules);start(g);
+    g.advanced_set_cash(a,0);g.advanced_relocate(a,g.board().at_position(1).id);
+    g.roll_movement(a,DiceRoll{1,2});(void)g.resolve_tax_landing(a);
+    REQUIRE(g.pending_debt());auto app=interactive(g);
+    const auto context=*decision_context(g);const auto preview=g.preview_bankruptcy(a);
+    auto stale=preview;stale.written_off+=1;
+    CHECK_FALSE(app.submit(context,{D::bankruptcy}));
+    CHECK_FALSE(app.confirm_bankruptcy(context,stale));
+    CHECK(serialize_game(app.game())==serialize_game(g));
+    REQUIRE(app.confirm_bankruptcy(context,preview));
+    CHECK_FALSE(app.game().player(a).active);
+}
+
+TEST_CASE("Auction funding protects the leader and permits only the current bidder's assets","[app][auction]") {
+    SetupRules rules;rules.advanced_controls_enabled=true;
+    auto g=setup(false,rules);start(g);
+    const auto at=[&](std::size_t n){return g.board().at_position(n).id;};
+    g.roll_movement(a,DiceRoll{2,3});g.purchase_landing(a,g.preview_purchase(a));end_window(g);
+    g.roll_movement(b,DiceRoll{1,2});g.purchase_landing(b,g.preview_purchase(b));end_window(g);
+    g.roll_movement(a,DiceRoll{1,2});g.decline_landing(a);g.bid(a,25);
+    auto app=interactive(g);app.request_transaction(TransactionKind::mortgage);
+    REQUIRE(app.open_transaction());CHECK(app.transaction_actors(TransactionKind::mortgage)==std::vector<PlayerId>{b});
+    CHECK_FALSE(app.submit_transaction(a,{D::debt_mortgage,at(5)}));
+    REQUIRE(app.submit_transaction(b,{D::debt_mortgage,at(3)}));drain(app);
+    REQUIRE(app.game().auction());CHECK(app.game().auction()->leader==a);
+    CHECK(app.game().auction()->high_bid==25);CHECK(app.game().player(a).cash==g.player(a).cash);
+    app.close_transaction();REQUIRE(app.submit_bid(*decision_context(app.game()),40));drain(app);
+    CHECK(app.game().auction()->leader==b);
+}
+
+TEST_CASE("Accepted debtor trade resumes the same debt and settles automatically","[app][debt][trade]") {
+    SetupRules rules;rules.advanced_controls_enabled=true;rules.income_tax_mode=IncomeTaxMode::flat;
+    auto g=setup(false,rules);start(g);
+    const auto at=[&](std::size_t n){return g.board().at_position(n).id;};
+    g.roll_movement(a,DiceRoll{2,3});g.purchase_landing(a,g.preview_purchase(a));end_window(g);
+    g.advanced_relocate(b,at(7));g.roll_movement(b,DiceRoll{1,2});(void)g.resolve_no_action_landing(b);end_window(g);
+    g.advanced_set_cash(a,50);g.advanced_relocate(a,at(1));g.roll_movement(a,DiceRoll{1,2});(void)g.resolve_tax_landing(a);
+    REQUIRE(g.pending_debt());auto app=interactive(g);
+    app.request_transaction(TransactionKind::trade);REQUIRE(app.open_transaction()==TransactionKind::trade);
+    TradeTerms terms;terms.proposer=a;terms.recipient=b;terms.offered.deeds={at(5)};terms.requested.cash=175;
+    const auto quote=g.preview_trade(terms);
+    REQUIRE(app.submit_trade(terms,quote));drain(app);
+    const auto id=app.game().pending_trade()->id;
+    REQUIRE(app.respond_trade(b,id,true));drain(app);
+    CHECK(app.game().pending_debt()==g.pending_debt());step(app);
+    CHECK_FALSE(app.game().pending_debt());CHECK(app.game().player(a).cash==25);
+    CHECK(app.game().property(at(5)).owner==b);
 }

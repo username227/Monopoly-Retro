@@ -58,7 +58,8 @@ struct AcquisitionOpportunity {
 [[nodiscard]] std::optional<AcquisitionOpportunity> acquisition_opportunity(const GameState& game);
 
 // The finite action set includes mandatory decisions, confirmed minimum bids
-// and legal financial actions at their respective safe boundaries.
+// and legal financial actions at their respective safe boundaries. AI selection
+// can include an additional engine-verified strategic auction quote.
 [[nodiscard]] std::vector<DecisionAction> decision_actions(const GameState& game);
 
 // Policies select from the same engine-derived alternatives as human controls.

@@ -358,3 +358,16 @@ TEST_CASE("Acquisition utility risk uses the configured utility rent dice","[ai]
     CHECK(g.quote_ordinary_rent(at(12),9)==36);
     CHECK(serialize_game(g)==before);
 }
+
+TEST_CASE("Contested auction AI uses a funded strategic raise above the minimum","[ai][acquisition][auction]") {
+    SetupRules rules;rules.auction_opening=10;rules.auction_increment=1;
+    auto g=start(rules);g.roll_movement(a,DiceRoll{1,2});g.decline_landing(a);
+    REQUIRE(step_ai_acquisition(g));g.bid(b,15);
+    const auto minimum=*g.minimum_bid();const auto f=*acquisition_opportunity(g);
+    const auto ceiling=evaluate(f).maximum_price;
+    auto restored=deserialize_game(serialize_game(g));
+    const auto action=step_ai_acquisition(g);REQUIRE(action);REQUIRE(action->amount);
+    CHECK(*action->amount>minimum);CHECK(*action->amount<=ceiling);
+    CHECK(step_ai_acquisition(restored)==action);
+    CHECK(serialize_game(g)==serialize_game(restored));
+}

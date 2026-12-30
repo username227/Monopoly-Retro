@@ -1,5 +1,6 @@
 #include "property_game/decisions.hpp"
 #include "property_game/finance_ai.hpp"
+#include "property_game/acquisition_ai.hpp"
 #include "property_game/trade_ai.hpp"
 
 #include <algorithm>
@@ -134,9 +135,28 @@ std::optional<DecisionAction> choose_ai_action(const GameState& g,const AiPolicy
         return selected;
     }
     const auto finance=financial_opportunity(g);
-    const auto actions=finance?financial_actions(*finance):decision_actions(g);
+    auto actions=finance?financial_actions(*finance):decision_actions(g);
+    const auto acquisition=acquisition_opportunity(g);
+    if(g.auction()&&g.auction()->leader&&acquisition&&acquisition->offered_price) {
+        const auto e=evaluate_acquisition(*acquisition,*p.personality,p.advanced);
+        const auto minimum=*acquisition->offered_price;
+        if(e.acceptable&&e.maximum_price>minimum) {
+            // A modest jump after a rival bid reflects the remaining valuation
+            // surplus; never spend the whole ceiling just to save bid rounds.
+            const auto surplus=e.maximum_price-minimum;
+            const auto jump=std::min(surplus/4,std::max<Money>(1,acquisition->list_price/10));
+            if(jump>0) {
+                const auto amount=minimum+jump;
+                try {
+                    const auto preview=g.preview_bid(context->actor,amount);
+                    if(preview.cash_after>=e.cash_reserve&&preview.development.changes.empty())
+                        actions.push_back({DecisionKind::auction_minimum_bid,{},amount});
+                } catch(const std::logic_error&) {} catch(const std::overflow_error&) {}
+            }
+        }
+    }
     const auto selected=finance?policy.choose_with_finance(*p.personality,p.advanced,*context,actions,*finance):
-        policy.choose_with_acquisition(*p.personality,p.advanced,*context,actions,acquisition_opportunity(g));
+        policy.choose_with_acquisition(*p.personality,p.advanced,*context,actions,acquisition);
     if(selected && std::find(actions.begin(),actions.end(),*selected)==actions.end())
         throw std::logic_error("AI policy selected an unavailable action");
     return selected;

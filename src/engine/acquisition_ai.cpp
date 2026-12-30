@@ -249,7 +249,12 @@ std::optional<DecisionAction> RuleBasedAcquisitionPolicy::choose_with_acquisitio
     if(context.phase==TurnPhase::awaiting_auction) {
         if(e.acceptable) {
             const auto bid=find(DecisionKind::auction_minimum_bid);
-            if(bid && bid->amount==opportunity->offered_price) return bid;
+            if(bid && bid->amount==opportunity->offered_price) {
+                auto best=*bid;
+                for(const auto& action:actions) if(action.kind==DecisionKind::auction_minimum_bid&&
+                    action.amount&&*action.amount<=e.maximum_price&&*action.amount>*best.amount) best=action;
+                return best;
+            }
         }
         return find(DecisionKind::auction_pass);
     }

@@ -10,7 +10,7 @@ using D = DecisionKind;
 using P = TurnPhase;
 
 std::uint64_t delay_for(Preferences preferences, bool auction) {
-    if (auction) return 1000;
+    if (auction) return preferences.auction_delay_ms;
     if (!preferences.animations) return 0;
     switch (preferences.speed) {
     case Speed::very_fast: return 0;
@@ -162,7 +162,26 @@ bool Controller::submit(const DecisionContext& context, const DecisionAction& ac
         game_.player(context.actor).setup.controller != ControllerKind::human) return false;
     const auto actions = human_actions();
     if (std::find(actions.begin(), actions.end(), action) == actions.end()) return false;
+    // Human bankruptcy always requires the explicit, matching preview.
+    if(action.kind==D::bankruptcy) return false;
     return execute_human(context,action);
+}
+bool Controller::submit_bid(const DecisionContext& context,Money amount) {
+    if(!ready()||paused_||transaction_open_||end_ack_||decision_context(game_)!=context||
+        game_.player(context.actor).setup.controller!=ControllerKind::human) return false;
+    if(!auction_phase(context.phase)) return false;
+    const auto kind=context.phase==P::awaiting_auction?D::auction_minimum_bid:D::building_minimum_bid;
+    try {return execute_human(context,{kind,{},amount});}
+    catch(const std::logic_error&) {return false;} catch(const std::overflow_error&) {return false;}
+}
+bool Controller::confirm_bankruptcy(const DecisionContext& context,const BankruptcyPreview& preview) {
+    if(!ready()||paused_||transaction_open_||end_ack_||decision_context(game_)!=context||
+        game_.player(context.actor).setup.controller!=ControllerKind::human||
+        (context.phase!=P::awaiting_debt&&context.phase!=P::awaiting_jail_fine)) return false;
+    const auto before=snapshot(game_);auto next=game_;
+    try {next.declare_bankruptcy(context.actor,preview);}
+    catch(const std::logic_error&) {return false;} catch(const std::overflow_error&) {return false;}
+    game_=std::move(next);record(before,context.actor,D::bankruptcy,{},false);return true;
 }
 
 bool Controller::execute_human(const DecisionContext& context,const DecisionAction& action) {
@@ -171,13 +190,14 @@ bool Controller::execute_human(const DecisionContext& context,const DecisionActi
     AiStepPresentation details;
     execute(next, context.actor, action, details);
     game_ = std::move(next);
-    record(before, context.actor, action.kind, details, auction_phase(context.phase));
+    record(before, context.actor, action.kind, details, auction_phase(context.phase),
+        auction_phase(context.phase)?action.amount:std::nullopt);
     return true;
 }
 
 void Controller::record(const Snapshot& before, std::optional<PlayerId> actor,
                         std::optional<DecisionKind> action, const AiStepPresentation& details,
-                        bool auction) {
+                        bool auction,std::optional<Money> bid_amount) {
     if(flow_==TurnFlow::interactive && game_.completed_moves()!=before.completed_moves &&
        game_.phase()==P::awaiting_roll && before.turn_player && game_.current_player()!=before.turn_player &&
        game_.player(*before.turn_player).setup.controller==ControllerKind::human)
@@ -186,7 +206,7 @@ void Controller::record(const Snapshot& before, std::optional<PlayerId> actor,
     if (action == D::attempt_rent_cheat || action == D::challenge_rent_cheat)
         action = D::resolve_owned;
     events_.push_back({actor, action, details.dice, details.movement, before, snapshot(game_),
-        action==D::draw_card||action==D::card_draw_chance?game_.last_card_draw():std::nullopt,details.trade_reason});
+        action==D::draw_card||action==D::card_draw_chance?game_.last_card_draw():std::nullopt,details.trade_reason,bid_amount});
     delay_ms_ = delay_for(preferences_, auction);
     travel_.reset();
     const auto step=preferences_.animations?movement_step_ms(preferences_.speed):0;
@@ -212,7 +232,8 @@ void Controller::record(const Snapshot& before, std::optional<PlayerId> actor,
 }
 
 bool Controller::safe_boundary() const noexcept {
-    return ready() && (transaction_boundary(game_.phase()) || game_.phase()==P::awaiting_start_order ||
+    return ready() && (transaction_boundary(game_.phase()) || auction_phase(game_.phase()) ||
+        game_.phase()==P::awaiting_debt || game_.phase()==P::awaiting_jail_fine || game_.phase()==P::awaiting_start_order ||
         game_.phase()==P::finished);
 }
 void Controller::request_pause(bool value) {
@@ -230,13 +251,21 @@ void Controller::close_transaction() noexcept {
 }
 std::vector<PlayerId> Controller::transaction_actors(TransactionKind kind) const {
     std::vector<PlayerId> result;
-    const bool purchase_finance=kind==TransactionKind::mortgage &&
-        game_.phase()==P::awaiting_landing && game_.financing_player().has_value();
-    if((!transaction_boundary(game_.phase()) && !purchase_finance) || end_ack_) return result;
+    const auto phase=game_.phase();
+    const auto financier=game_.financing_player();
+    const bool purchase=phase==P::awaiting_landing;
+    const bool debt=phase==P::awaiting_debt||phase==P::awaiting_jail_fine;
+    const bool auction=phase==P::awaiting_auction;
+    const bool funding=(purchase||debt||auction)&&financier.has_value();
+    if((!transaction_boundary(phase)&&!funding)||end_ack_) return result;
     for(const auto& p:game_.players()) {
         if(p.setup.controller!=ControllerKind::human || !p.active) continue;
-        const bool eligible=kind==TransactionKind::construction?game_.construction_window(p.id):
-            kind==TransactionKind::mortgage?(purchase_finance?game_.financing_player()==p.id:game_.mortgage_window(p.id)):
+        const bool eligible=funding?
+            (p.id==financier && (!purchase||kind==TransactionKind::mortgage) &&
+             (kind!=TransactionKind::trade||std::any_of(game_.players().begin(),game_.players().end(),
+                 [&](const auto& peer){return game_.trade_window(p.id,peer.id);}))) :
+            kind==TransactionKind::construction?game_.construction_window(p.id):
+            kind==TransactionKind::mortgage?game_.mortgage_window(p.id):
             std::any_of(game_.players().begin(),game_.players().end(),
                 [&](const auto& peer){return game_.trade_window(p.id,peer.id);});
         if(eligible) result.push_back(p.id);
@@ -255,8 +284,9 @@ std::optional<std::string> Controller::transaction_error(PlayerId actor,const De
     if(std::find(actors.begin(),actors.end(),actor)==actors.end()) return "Player cannot transact now";
     const bool construction=*transaction_open_==TransactionKind::construction;
     const bool mortgage=*transaction_open_==TransactionKind::mortgage;
-    if(!(construction&&(action.kind==D::build||action.kind==D::debt_sell)) &&
-       !(mortgage&&(action.kind==D::debt_mortgage||(action.kind==D::redeem&&game_.phase()!=P::awaiting_landing))))
+    const bool funding=!transaction_boundary(game_.phase());
+    if(!(construction&&((!funding&&action.kind==D::build)||action.kind==D::debt_sell)) &&
+       !(mortgage&&(action.kind==D::debt_mortgage||(action.kind==D::redeem&&!funding))))
         return "Operation unavailable in this window";
     try {
         if(game_.property(*action.space).owner!=actor) return "Not an owned property";
@@ -286,7 +316,10 @@ bool Controller::submit_transaction(PlayerId actor,const DecisionAction& action)
     auto next=game_;AiStepPresentation details;execute(next,actor,action,details);
     game_=std::move(next);record(before,actor,action.kind,details,false);
     // A modal confirmation is immediate; keep the event, not a presentation delay.
-    skip_delay();return true;
+    skip_delay();
+    if(game_.pending_debt()&&game_.player(game_.pending_debt()->payer).cash>=game_.pending_debt()->amount)
+        close_transaction();
+    return true;
 }
 bool Controller::submit_trade(const TradeTerms& terms,const TradePreview& confirmed) {
     if(transaction_open_!=TransactionKind::trade || !ready()) return false;
@@ -380,7 +413,8 @@ void Controller::update(std::uint64_t elapsed_ms) {
     }
     AiStepPresentation details;
     if (const auto action = step_ai(game_, &details))
-        record(before, context->actor, action->kind, details, auction_phase(context->phase));
+        record(before, context->actor, action->kind, details, auction_phase(context->phase),
+            auction_phase(context->phase)?action->amount:std::nullopt);
 }
 
 std::optional<Event> Controller::take_event() {

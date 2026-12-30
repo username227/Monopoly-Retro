@@ -119,9 +119,16 @@ bool GameState::mortgage_window(PlayerId id) const {
 }
 
 bool GameState::trade_window(PlayerId proposer,PlayerId recipient) const {
-    if(!transaction_boundary(phase_) || proposer==recipient) return false;
+    if(proposer==recipient) return false;
     const auto& a=player(proposer);const auto& b=player(recipient);
-    if(!a.active||!b.active||(!rules_.jailed_can_trade&&(a.jailed||b.jailed))) return false;
+    if(!a.active||!b.active) return false;
+    const bool debt=phase_==TurnPhase::awaiting_debt||phase_==TurnPhase::awaiting_jail_fine;
+    const bool auction=phase_==TurnPhase::awaiting_auction;
+    if(debt||auction) {
+        if(financing_player()!=proposer||(auction&&auction_->leader==recipient)) return false;
+        return rules_.jailed_can_trade||((debt||!a.jailed)&&!b.jailed);
+    }
+    if(!transaction_boundary(phase_)||(!rules_.jailed_can_trade&&(a.jailed||b.jailed))) return false;
     if(phase_==TurnPhase::between_turns)
         return timing_allows(rules_.trade_timing,proposer,phase_);
     if(!current_player_||!timing_allows(rules_.trade_timing,*current_player_,phase_)) return false;

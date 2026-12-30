@@ -722,6 +722,10 @@ issues before considering Phase 5 complete.
   ownership and mortgage readability, all houses/hotels, upright player
   tokens, shared spaces with up to six tokens, and distinct jail/visiting
   areas. Check crowded developed squares at every side of the board.
+- Consider original dimensional retro icons for Jail, Go to Jail, Free Parking,
+  GO, railroads, utilities, Chance, Community Chest and tax spaces. Keep labels,
+  token placement, ownership and building graphics readable; defer this artwork
+  until this final visual checkpoint.
 - Center and setup: preserve the approved light background, dark text,
   hierarchy, dice, information panels, and controls; use the same treatment
   consistently on all relevant New Game pages. Ensure panel contents fit
