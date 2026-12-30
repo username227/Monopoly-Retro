@@ -15,7 +15,9 @@ struct TradeGroupFacts {
     Money mortgage_debt{};
     Money development_basis{};
     Money rent{};
-    Money affordable_development_gain{}; // remaining rent growth to three houses if presently fundable
+    Money affordable_development_gain{}; // estimated rent growth from immediately fundable houses
+    Money development_cost_two{}; // remaining feasible investment up to two houses per street
+    Money development_cost_three{}; // same through three houses
 };
 struct TradePortfolio {
     Money cash{};
@@ -36,6 +38,8 @@ struct TradeQuote {
     TradeSideFacts actor;
     TradeSideFacts peer;
     bool wealth_horizon{};
+    Money negotiation_value{}; // public asset face value, not private willingness to pay
+    std::uint32_t negotiation_round{};
 };
 struct TradeOpportunity {
     DecisionContext context;
@@ -50,6 +54,7 @@ struct TradeEvaluation {
     Money margin{}; // gain less strategic transaction premium
     bool acceptable{};
     bool debt_funded{};
+    Money development_shortfall{}; // additional cash needed to retain planned construction capital
 };
 
 // Scoring is advisory; extreme unrepresentable portfolios are declined rather

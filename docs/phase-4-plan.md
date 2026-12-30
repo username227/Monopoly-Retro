@@ -14,6 +14,7 @@ This phase implements the AI requirements in the [Phase 1 functional specificati
 | 4.8 | Full autonomous play, mixed-controller integration, long games and performance |
 | 4.9 | Research-based strategic recalibration and final preliminary validation |
 | 4.10 | Independent construction and trade timing; explicit safe transaction windows |
+| 4.11 | Capital-aware AI negotiation and reciprocal monopoly trade protection |
 
 ## Checkpoint 4.1 — personality and decision foundation
 
@@ -265,3 +266,15 @@ Hosts that support explicit turn controls call `enable_transaction_windows()` be
 Movement, unresolved landings, rent challenges, card chains, debts and auctions remain protected: ordinary transactions cannot change a pending obligation. Existing emergency liquidation and financing rules remain, as do building-auction eligibility, jail and property restrictions. Mortgage/redemption timing is unchanged. Trades and building auctions return to their exact originating window; victory is evaluated at safe boundaries, and completed-move stalemate accounting runs once when the next pre-roll boundary is reached.
 
 Game saves v11 persist timing rules, scheduling selection and building-auction resume phase; local rule configurations v3 persist both timing choices. Older files load with new default timing choices and the original automatic scheduling cadence for saved games. The legacy-inspired preset uses pre-roll timing. No GUI or AI difficulty recalibration is part of this checkpoint.
+
+## Checkpoint 4.11 — capital-aware AI trading and negotiation
+
+Reciprocal completion remains a legitimate and desirable trade; it is not an automatic acceptance or refusal. Valuation uses the real staged settlement, including fees, mortgages, existing development, available physical houses, cash and reserves. Complete buildable groups now estimate incremental affordable rent growth (up to three houses per street), even when the entire target is unaffordable. The estimate follows level order and prefers greater marginal rent within a level; it is a bounded advisory estimate, not speculative future rolls or a guarantee of actual future construction.
+
+- Stupid retains prestige-biased valuation and its bounded adverse-trade tolerance. Easy uses relatively simple valuation with modest credit for affordable development and no additional capital veto.
+- Normal preserves feasible development capital up to two houses per street for newly completed groups when paying net cash; Hard preserves up to three. If the target was already unaffordable before the deal, the policy retains a fraction of pre-trade spendable cash (50% Normal, 75% Hard, plus 10 percentage points for a preferred group), not an impossible full target. Reserve and capital are separate. The floor is limited by available house stock and existing building/mortgage/jail restrictions. Affordability is checked against the actual resulting cash, not just the quoted payment. A cash-neutral or cash-increasing completion is not disqualified by this new guard.
+- Normal additionally discounts adverse relative development potential when the rival completes a group. Hard evaluates the larger change in affordable development potential even outside reciprocal completion, alongside its existing rival net-gain penalty. The maximum group opportunity, rather than sum, limits double counting of a player's shared capital. Public peer estimates use neutral preferences and public state, never hidden rival controls.
+- Normal and Hard counteroffers reserve a modest margin above acceptance utility, proportional to the public value of assets exchanged and adjusted for individual sell willingness. Later negotiation rounds allow partial concessions. Candidate cash adjustments now account for development shortfalls as well as valuation and cash reserves; each candidate is revalidated from actual settlement. No random price or movement/deck RNG draws are introduced. Ordinary incoming offers still use the acceptance valuation, not the stricter counteroffer margin.
+- Genuine debt rescue and the final timed-game wealth horizon do not receive the long-term development floor or relative-development penalty. Existing legal checks, Never Sell, debt logic, bounded negotiation rounds and reserve protection remain. No save version changes: all added facts are derived transiently, including bargaining round from the pending offer.
+
+Regression coverage includes the Boardwalk/Vermont reciprocal exchange with a $750 payment leaving the AI unable to develop, cash-neutral reciprocal deals, capability differences, inventory and partial affordability, bargaining preferences and concessions, replay and RNG invariants. No graphical or original-game assets or AI personality identity changes are involved.

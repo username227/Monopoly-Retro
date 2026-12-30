@@ -60,8 +60,9 @@ Money group_value(const TradeGroupFacts& g,const AiPersonality& p,const Advanced
     // Actual group-wide potential rent plus tracked capital basis. In
     // particular, do not conceal a redistribution rent loss behind a face cap.
     const Money rent=percent(g.rent,tuning.trade_rent);
-    const Money investment=public_estimate?percent(g.affordable_development_gain,50):
-        s.stupid?0:percent(g.affordable_development_gain,p.difficulty==AiDifficulty::hard?50:25);
+    const Money investment=public_estimate?percent(g.affordable_development_gain,25):
+        s.stupid?0:percent(g.affordable_development_gain,p.difficulty==AiDifficulty::hard?50:
+                                                p.difficulty==AiDifficulty::normal?25:10);
     return sub(add(add(add(add(base,premium),percent(rent,w)),g.development_basis),investment),g.mortgage_debt);
 }
 Money portfolio_delta(const TradeSideFacts& f,const AiPersonality& p,const AdvancedPlayerSettings& s,bool public_estimate) {
@@ -82,6 +83,49 @@ bool outright_sale(const TradeBundle& give,const TradeBundle& take) {
 }
 const TradeBundle& gives(const TradeTerms& t,PlayerId id) { return t.proposer==id?t.offered:t.requested; }
 const TradeBundle& takes(const TradeTerms& t,PlayerId id) { return t.proposer==id?t.requested:t.offered; }
+
+// Reserve a realistic portion of cash that was available before negotiating.
+// An otherwise unfundable set is not forbidden: retain a part of available
+// capital rather than requiring money the player never had.
+Money development_floor(const TradeSideFacts& side,const AiPersonality& p,
+                        const AdvancedPlayerSettings& s,bool public_estimate) {
+    const auto tuning=detail::strategy(p.difficulty,s.stupid);
+    if(tuning.development_capital==0U) return 0;
+    Money cost=0;
+    Money preferred_cost=0;
+    for(std::size_t i=0;i<side.after.groups.size();++i) {
+        const auto& a=side.after.groups[i];
+        if(complete(side.before.groups[i]) || !complete(a)) continue;
+        const auto target=tuning.style==detail::AiStyle::hard?a.development_cost_three:a.development_cost_two;
+        cost=add(cost,target);
+        if(weight(a.group,p,s,public_estimate)>=110) preferred_cost=add(preferred_cost,target);
+    }
+    if(cost==0) return 0;
+    // A preferred set merits slightly more retained development funding.
+    const auto fraction=static_cast<Money>(tuning.development_capital)+(preferred_cost>0?10:0);
+    const auto prior=std::max(Money{0},side.before.cash-side.before.reserve);
+    const auto capital=cost<=prior?cost:percent(prior,fraction);
+    return add(side.after.reserve,capital);
+}
+Money development_gain(const TradeSideFacts& side,bool newly_only) {
+    Money best=0;
+    for(std::size_t i=0;i<side.after.groups.size();++i) {
+        const auto& a=side.after.groups[i];const auto& b=side.before.groups[i];
+        if(newly_only && complete(b)) continue;
+        // Several groups compete for the same cash and bank stock. Use the
+        // largest incremental opportunity rather than double-counting cash.
+        best=std::max(best,sub(a.affordable_development_gain,b.affordable_development_gain));
+    }
+    return best;
+}
+Money bargaining_margin(const TradeQuote& q,const AiPersonality& p,const AdvancedPlayerSettings& s) {
+    const auto tuning=detail::strategy(p.difficulty,s.stupid);
+    if(tuning.counter_margin==0U || q.negotiation_value==0) return 0;
+    const auto reluctance=(100U-std::min(100U,s.sell_willingness))/20U;
+    const auto rate=tuning.counter_margin+reluctance;
+    const auto initial=std::max(Money{1},percent(q.negotiation_value,rate));
+    return q.negotiation_round>=3U?std::max(Money{1},initial/2):initial;
+}
 
 TradeEvaluation score(const TradeQuote& q,const AiPersonality& p,const AdvancedPlayerSettings& s,bool peer) {
     const auto& us=peer?q.peer:q.actor;
@@ -131,6 +175,26 @@ TradeEvaluation score(const TradeQuote& q,const AiPersonality& p,const AdvancedP
                 add(portfolio_delta(them,neutral,neutral_settings,true),sub(them.after.cash,them.before.cash));
             if(rival_net>0) e.margin=sub(e.margin,percent(rival_net,tuning.rival_gain));
         }
+        if(!wealth && !emergency && !s.stupid) {
+            // The completed group should not be bought at the cost of
+            // forfeiting the ability to build. This also catches transfer fees.
+            if(cash<0 && own_new>0) {
+                const auto floor=development_floor(us,p,s,peer);
+                if(floor>0) e.development_shortfall=shortfall(us.after.cash,floor);
+                if(e.development_shortfall>0) hard_refusal=true;
+            }
+            if(tuning.rival_development!=0U && (has_assets(outgoing) || outgoing.cash>0)) {
+                const bool limited=tuning.style==detail::AiStyle::normal;
+                if(!limited || rival_new>0) {
+                    const auto advantage=std::max(Money{0},sub(development_gain(them,limited),development_gain(us,limited)));
+                    e.margin=sub(e.margin,percent(advantage,tuning.rival_development));
+                }
+            }
+        }
+        // Counteroffers are opening/negotiating positions, not disclosure of
+        // the exact reservation price. Later rounds allow some concession.
+        if(!peer && !emergency && q.action.kind==D::trade_counter)
+            e.margin=sub(e.margin,bargaining_margin(q,p,s));
         if(emergency) {
             // A funded escape from otherwise imminent insolvency can justify a
             // loss, but not violating Never Sell. Partial voluntary responses
@@ -172,8 +236,8 @@ TradePortfolio portfolio(const GameState& g,PlayerId id,AiDifficulty difficulty,
     const Money fine=g.rules().jail_fine;
     if(!seat.jail_cards.empty()) result.jail_card_value=fine;
     if(seat.jail_cards.size()>1U) result.jail_card_value=add(result.jail_card_value,fine/2);
-    std::array<Money,10> target_cost{},target_gain{};
-    std::array<std::size_t,10> target_houses{};
+    struct HouseStep { std::size_t level; Money cost; Money gain; };
+    std::array<std::vector<HouseStep>,10> steps;
     std::array<bool,10> blocked{};
     const auto target=std::min<std::size_t>(3,g.rules().houses_before_hotel);
     for(const auto& space:g.board().spaces()) {
@@ -194,17 +258,40 @@ TradePortfolio portfolio(const GameState& g,PlayerId id,AiDifficulty difficulty,
         if(space.kind!=SpaceKind::street || property.mortgage_principal) blocked[i]=true;
         else if(property.development_costs.size()<target) {
             const auto& schedule=std::get<StreetRents>(space.deed->rents);
-            const auto units=target-property.development_costs.size();
-            target_houses[i]+=units;
-            for(std::size_t k=0;k<units;++k) target_cost[i]=add(target_cost[i],schedule.house_cost);
-            target_gain[i]=add(target_gain[i],std::max(Money{0},sub(schedule.by_level[target],current_rent)));
+            auto prior_rent=current_rent;
+            for(std::size_t level=property.development_costs.size();level<target;++level) {
+                const auto rent=schedule.by_level[level+1U];
+                steps[i].push_back({level+1U,schedule.house_cost,std::max(Money{0},sub(rent,prior_rent))});
+                prior_rent=rent;
+            }
         }
     }
     if(!seat.jailed || g.rules().jailed_can_build_sell) {
         for(std::size_t i=0;i<result.groups.size();++i) {
-            if(!blocked[i] && complete(result.groups[i]) && target_cost[i]<=std::max(Money{0},result.cash-result.reserve) &&
-                (!g.bank().houses_available || target_houses[i]<=*g.bank().houses_available))
-                result.groups[i].affordable_development_gain=target_gain[i];
+            auto& facts=result.groups[i];
+            if(blocked[i] || !complete(facts)) continue;
+            auto& plan=steps[i];
+            // Level order enforces even construction, including on partially
+            // developed groups. Within a level prefer better marginal rent.
+            std::stable_sort(plan.begin(),plan.end(),[](const auto& a,const auto& b) {
+                return a.level!=b.level?a.level<b.level:a.gain>b.gain;
+            });
+            const auto count=std::min(plan.size(),g.bank().houses_available?
+                static_cast<std::size_t>(*g.bank().houses_available):plan.size());
+            auto budget=std::max(Money{0},result.cash-result.reserve);
+            bool affordable=true;
+            for(std::size_t j=0;j<count;++j) {
+                const auto& step=plan[j];
+                if(step.level<=2U) facts.development_cost_two=add(facts.development_cost_two,step.cost);
+                facts.development_cost_three=add(facts.development_cost_three,step.cost);
+                // Do not skip prerequisite/even-building steps after a
+                // budget failure. Partial development still has value.
+                affordable=affordable && step.cost<=budget;
+                if(affordable) {
+                    budget-=step.cost;
+                    facts.affordable_development_gain=add(facts.affordable_development_gain,step.gain);
+                }
+            }
         }
     }
     return result;
@@ -342,6 +429,8 @@ struct TradeQuoteAdapter {
             if(kind!=D::trade_accept) result.action.trade_terms=terms;
             result.preview=preview;
             result.wealth_horizon=detail::short_wealth_horizon(g);
+            result.negotiation_value=add(face(g,terms.offered),face(g,terms.requested));
+            result.negotiation_round=g.pending_trade()?g.pending_trade()->round:0U;
             result.actor={actor,before,portfolio(next,actor,difficulty,g.player(actor).advanced.stupid),debt_for(g,actor)};
             result.peer={peer,peer_before,portfolio(next,peer,AiDifficulty::normal),debt_for(g,peer)};
             return result;
@@ -417,16 +506,18 @@ struct Search {
                     // reflected in the quote, not debited a second time.
                     const auto& q=result.quotes.back();
                     const auto other=score(q,neutral,neutral_settings,true);
-                    const auto required=[&](const TradeSideFacts& side,Money margin) {
+                    const auto required=[&](const TradeSideFacts& side,const TradeEvaluation& evaluation) {
+                        const auto margin=evaluation.margin;
                         if(side.debt && side.before.cash<*side.debt)
                             return sub(*side.debt,side.after.cash);
                         const auto reserve=std::max(Money{0},
                             side.after.reserve-shortfall(side.before.cash,side.before.reserve));
                         if(margin==minimum) throw std::overflow_error("Trade price interval overflow");
-                        return std::max(-margin,sub(reserve,side.after.cash));
+                        return std::max({-margin,sub(reserve,side.after.cash),
+                            evaluation.development_shortfall>0?evaluation.development_shortfall:minimum});
                     };
-                    const auto low=required(q.actor,e->margin);
-                    const auto high=sub(0,required(q.peer,other.margin));
+                    const auto low=required(q.actor,*e);
+                    const auto high=sub(0,required(q.peer,other));
                     if(low<=high) {
                         // Midpoint without overflowing signed arithmetic.
                         const auto midpoint=low/2+high/2+(low%2+high%2)/2;
@@ -499,9 +590,17 @@ std::optional<TradeOpportunity> trade_opportunity(const GameState& g) {
                 // A counter must be materially different. Preserve asset
                 // bundles and mortgage elections and negotiate net cash.
                 search.prices(reverse,D::trade_counter,net);
-                if(original && original->margin<0 && original->margin!=minimum &&
-                    net<=maximum+original->margin)
-                    (void)search.try_quote(priced(reverse,net-original->margin),D::trade_counter);
+                if(original && original->margin!=minimum) {
+                    // A rejected offer may need both a valuation adjustment
+                    // and a liquidity adjustment. Keep the counter above the
+                    // private acceptance boundary for competent negotiators.
+                    const auto& quote=result.quotes.front();
+                    const auto pad=bargaining_margin(quote,*seat.personality,seat.advanced);
+                    const auto delta=std::max(original->development_shortfall,
+                        std::max(Money{0},sub(pad,original->margin)));
+                    if(delta>0 && net<=maximum-delta)
+                        (void)search.try_quote(priced(reverse,net+delta),D::trade_counter);
+                }
             }
             return result;
         }

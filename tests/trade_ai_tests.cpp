@@ -441,3 +441,111 @@ TEST_CASE("Automated round four recipient can accept or decline but never issue 
     CHECK(std::none_of(op->quotes.begin(),op->quotes.end(),[](const auto& q){return q.action.kind==D::trade_counter;}));
     CHECK(step(g).kind==D::trade_reject);
 }
+
+TEST_CASE("Reciprocal dark-blue trade cannot extract the AI's development capital","[ai][trade][negotiation]") {
+    auto g=start({},false,true);
+    buy(g,a,6);buy(g,b,8);
+    buy(g,a,9);buy(g,b,37);
+    buy(g,a,39);park(g,b);
+    g.advanced_set_cash(a,1000);g.advanced_set_cash(b,1500);
+    const auto expensive=deal({0,{at(39)},{}},{750,{at(8)},{}}); // AI receives Boardwalk
+    for(const auto difficulty:{AiDifficulty::normal,AiDifficulty::hard}) {
+        auto next=g;next.advanced_set_ai_difficulty(b,difficulty);
+        propose(next,expensive);
+        const auto bytes=serialize_game(next);
+        const auto op=trade_opportunity(next);REQUIRE(op);
+        const auto& q=accept_quote(*op);
+        const auto e=evaluate_trade(q,*next.player(b).personality,next.player(b).advanced);
+        CHECK(q.actor.after.groups[7].owned==2U);
+        CHECK(q.peer.after.groups[1].owned==3U);
+        CHECK(q.actor.after.groups[7].development_cost_two==800);
+        CHECK(q.actor.after.groups[7].development_cost_three==1200);
+        CHECK(e.development_shortfall>0);
+        CHECK_FALSE(e.acceptable);
+        auto saved=deserialize_game(bytes);
+        const auto response=step(next);
+        CHECK(response==step(saved));
+        CHECK(response.kind!=D::trade_accept);
+        if(response.kind==D::trade_counter) {
+            REQUIRE(response.trade_terms);
+            const auto& counter=*response.trade_terms;
+            CHECK(counter.offered.cash<750);
+            const auto counter_quote=std::find_if(op->quotes.begin(),op->quotes.end(),[&](const auto& candidate){
+                return candidate.action==response;
+            });
+            REQUIRE(counter_quote!=op->quotes.end());
+            CHECK(evaluate_trade(*counter_quote,*next.player(b).personality,next.player(b).advanced).development_shortfall==0);
+        }
+        CHECK(next.rng_state()==g.rng_state());
+    }
+    // A reasonable cash-neutral swap still benefits both participants, and
+    // must not be rejected just because both receive a complete set.
+    for(const auto difficulty:{AiDifficulty::normal,AiDifficulty::hard}) {
+        auto next=g;next.advanced_set_ai_difficulty(b,difficulty);
+        propose(next,deal({0,{at(39)},{}},{0,{at(8)},{}}));
+        CHECK(step(next).kind==D::trade_accept);
+        CHECK(next.property(at(39)).owner==b);
+        CHECK(next.property(at(8)).owner==a);
+    }
+    // The same swap with substantially more available cash is not vetoed
+    // by the development-capital guard merely because an opponent completes.
+    g.advanced_set_cash(b,5000);
+    g.advanced_set_ai_difficulty(b,AiDifficulty::hard);
+    propose(g,expensive);
+    const auto op=trade_opportunity(g);REQUIRE(op);
+    CHECK(evaluate_trade(accept_quote(*op),*g.player(b).personality,g.player(b).advanced).development_shortfall==0);
+}
+
+TEST_CASE("Trade development opportunity is progressive and limited by physical house stock","[ai][trade][negotiation]") {
+    SetupRules r;r.house_limit=2;
+    auto g=start(r,false,true);
+    buy(g,a,39);buy(g,b,37);
+    park(g,a);park(g,b);
+    g.advanced_set_cash(b,1500);
+    propose(g,deal({0,{at(39)},{}},{0,{},{}}));
+    const auto op=trade_opportunity(g);REQUIRE(op);
+    const auto& group=accept_quote(*op).actor.after.groups[7];
+    CHECK(group.development_cost_two==400);
+    CHECK(group.development_cost_three==400);
+    CHECK(group.affordable_development_gain>0);
+    CHECK(group.affordable_development_gain<1100);
+    // With unlimited stock (but not enough cash for a full three-house
+    // development), a quote still recognizes the first affordable houses.
+    auto partial=start({},false,true);
+    buy(partial,a,39);buy(partial,b,37);park(partial,a);park(partial,b);
+    partial.advanced_set_cash(b,800);
+    propose(partial,deal({0,{at(39)},{}},{0,{},{}}));
+    const auto partial_op=trade_opportunity(partial);REQUIRE(partial_op);
+    const auto& p=accept_quote(*partial_op).actor.after.groups[7];
+    CHECK(p.development_cost_three==1200);
+    CHECK(p.affordable_development_gain>0);
+    CHECK(p.affordable_development_gain<1100);
+}
+
+TEST_CASE("Trade policy distinguishes development funding, difficulty and negotiating preferences","[ai][trade][negotiation]") {
+    TradeQuote q{};q.action={D::trade_accept};q.actor.player=b;q.peer.player=a;
+    q.preview.terms=deal({0,{at(39)},{}},{500,{at(8)},{}});
+    q.actor.before.cash=1500;q.actor.after.cash=1000;
+    q.actor.before.reserve=q.actor.after.reserve=300;
+    q.actor.before.groups[7]={GroupId::dark_blue,1,2,350,0,0,35};
+    q.actor.after.groups[7]={GroupId::dark_blue,2,2,750,0,0,160,450,800,1200};
+    const auto easy=make_predefined_ai_profile("easy");
+    const auto normal=make_predefined_ai_profile("normal");
+    const auto hard=make_predefined_ai_profile("hard");
+    const auto stupid=make_predefined_ai_profile("stupid");
+    CHECK(evaluate_trade(q,easy.personality,easy.settings).development_shortfall==0);
+    CHECK(evaluate_trade(q,stupid.personality,stupid.settings).development_shortfall==0);
+    CHECK(evaluate_trade(q,normal.personality,normal.settings).development_shortfall==100);
+    CHECK(evaluate_trade(q,hard.personality,hard.settings).development_shortfall==500);
+    q.wealth_horizon=true;
+    CHECK(evaluate_trade(q,hard.personality,hard.settings).development_shortfall==0);
+    q.wealth_horizon=false;q.actor.after.cash=1500;
+    const auto original=evaluate_trade(q,normal.personality,normal.settings);
+    q.action={D::trade_counter};q.negotiation_value=600;q.negotiation_round=1;
+    auto reluctant=normal.settings;reluctant.sell_willingness=10;
+    const auto initial=evaluate_trade(q,normal.personality,normal.settings);
+    CHECK(initial.margin<original.margin);
+    CHECK(evaluate_trade(q,normal.personality,reluctant).margin<initial.margin);
+    q.negotiation_round=3;
+    CHECK(evaluate_trade(q,normal.personality,normal.settings).margin>initial.margin);
+}
