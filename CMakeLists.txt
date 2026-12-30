@@ -5,7 +5,11 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 option(PROPERTY_GAME_WARNINGS_AS_ERRORS "Treat first-party compiler warnings as errors" OFF)
 option(PROPERTY_GAME_FETCH_CATCH2 "Fetch pinned Catch2 if no suitable installation exists" ON)
 
+option(PROPERTY_GAME_BUILD_GUI "Build the SDL3 graphical application" OFF)
+option(PROPERTY_GAME_FETCH_SDL3 "Fetch the selected SDL3 release if not installed" ON)
+
 include(CTest)
+include(GNUInstallDirs)
 
 function(property_game_warnings target)
     if(MSVC)
@@ -70,6 +74,40 @@ add_executable(property-game-simulate tools/ai_simulate.cpp)
 target_link_libraries(property-game-simulate PRIVATE property_game::engine)
 property_game_warnings(property-game-simulate)
 
+# The application controller has no SDL dependency and is tested headlessly.
+add_library(property_game_application STATIC src/app/application.cpp)
+target_link_libraries(property_game_application PUBLIC property_game::engine)
+add_library(property_game::application ALIAS property_game_application)
+property_game_warnings(property_game_application)
+
+install(TARGETS property-game property-game-simulate RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+
+if(PROPERTY_GAME_BUILD_GUI)
+    find_package(SDL3 3.2 CONFIG QUIET)
+    if(NOT TARGET SDL3::SDL3)
+        if(NOT PROPERTY_GAME_FETCH_SDL3)
+            message(FATAL_ERROR "SDL3 >= 3.2 is required for the GUI. Install SDL3 or enable PROPERTY_GAME_FETCH_SDL3.")
+        endif()
+        include(FetchContent)
+        set(SDL_SHARED OFF CACHE BOOL "" FORCE)
+        set(SDL_STATIC ON CACHE BOOL "" FORCE)
+        set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
+        set(SDL_TESTS OFF CACHE BOOL "" FORCE)
+        set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
+        set(SDL_INSTALL OFF CACHE BOOL "" FORCE)
+        FetchContent_Declare(SDL3
+            GIT_REPOSITORY https://github.com/libsdl-org/SDL.git
+            GIT_TAG release-3.2.10
+            GIT_SHALLOW TRUE
+        )
+        FetchContent_MakeAvailable(SDL3)
+    endif()
+    add_executable(property-game-gui src/gui/main.cpp)
+    target_link_libraries(property-game-gui PRIVATE property_game::application SDL3::SDL3)
+    property_game_warnings(property-game-gui)
+    install(TARGETS property-game-gui RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+endif()
+
 if(BUILD_TESTING)
     find_package(Catch2 3.8.1 CONFIG QUIET)
     if(NOT Catch2_FOUND)
@@ -87,6 +125,7 @@ if(BUILD_TESTING)
 
     add_executable(property_game_tests
         tests/foundation_tests.cpp
+        tests/application_tests.cpp
         tests/board_tests.cpp
         tests/game_state_tests.cpp
         tests/personality_tests.cpp
@@ -115,10 +154,18 @@ if(BUILD_TESTING)
         tests/save_game_tests.cpp
         tests/integration_tests.cpp
     )
-    target_link_libraries(property_game_tests PRIVATE property_game::engine Catch2::Catch2WithMain)
+    target_link_libraries(property_game_tests PRIVATE property_game::application Catch2::Catch2WithMain)
     property_game_warnings(property_game_tests)
     include(Catch)
     catch_discover_tests(property_game_tests)
+
+    if(PROPERTY_GAME_BUILD_GUI)
+        add_test(NAME gui.smoke COMMAND property-game-gui --smoke-test)
+        set_tests_properties(gui.smoke PROPERTIES
+            ENVIRONMENT "SDL_VIDEODRIVER=dummy"
+            PASS_REGULAR_EXPRESSION "SDL3 foundation smoke OK"
+            TIMEOUT 30)
+    endif()
 
     add_test(NAME ai.simulator_smoke COMMAND property-game-simulate 1 42 1000 timed)
     set_tests_properties(ai.simulator_smoke PROPERTIES PASS_REGULAR_EXPRESSION "completed=1 capped=0")

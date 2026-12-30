@@ -88,14 +88,18 @@ SpaceId speed_destination(const GameState& g,PlayerId actor) {
 }
 }
 
-std::optional<DecisionAction> step_ai(GameState& g) {
+std::optional<DecisionAction> step_ai(GameState& g, AiStepPresentation* presentation) {
+    if (presentation) *presentation = {};
     const auto context=decision_context(g);
     if(!context || g.player(context->actor).setup.controller==ControllerKind::human) return std::nullopt;
     const auto id=context->actor;
     switch(context->phase) {
-    case P::awaiting_start_order:
-        g.roll_for_order(id);return DecisionAction{D::roll_order};
-    case P::awaiting_roll:
+    case P::awaiting_start_order: {
+        const auto order = g.roll_for_order(id);
+        if (presentation) presentation->dice = order.dice;
+        return DecisionAction{D::roll_order};
+    }
+    case P::awaiting_roll: {
         if(g.player(id).jailed && leave_jail(g,id)) {
             if(!g.player(id).jail_cards.empty()) {
                 const auto card=g.player(id).jail_cards.front();
@@ -109,7 +113,10 @@ std::optional<DecisionAction> step_ai(GameState& g) {
         }
         if(const auto finance=step_ai_finance(g)) return finance;
         if(const auto trade=step_ai_trade(g)) return trade;
-        g.roll_movement(id);return DecisionAction{D::roll_movement};
+        const auto movement = g.roll_movement(id);
+        if (presentation) { presentation->dice = movement.dice; presentation->movement = movement; }
+        return DecisionAction{D::roll_movement};
+    }
     case P::awaiting_turn_end: case P::between_turns:
         if(const auto finance=step_ai_finance(g)) return finance;
         if(const auto trade=step_ai_trade(g)) return trade;
@@ -126,7 +133,9 @@ std::optional<DecisionAction> step_ai(GameState& g) {
         break;
     case P::awaiting_speed_choice: {
         const auto dest=speed_destination(g,id);
-        g.choose_speed_destination(id,dest);return DecisionAction{D::choose_speed_destination,dest};
+        const auto movement = g.choose_speed_destination(id,dest);
+        if (presentation) presentation->movement = movement;
+        return DecisionAction{D::choose_speed_destination,dest};
     }
     case P::awaiting_landing: {
         const auto& square=g.board().by_id(g.pending_landing()->space);

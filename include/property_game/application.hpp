@@ -1,0 +1,84 @@
+#pragma once
+
+#include "property_game/ai_controller.hpp"
+#include <cstdint>
+#include <deque>
+#include <optional>
+#include <vector>
+
+namespace property_game::app {
+
+enum class Speed { very_fast, fast, normal, slow, very_slow };
+struct Preferences {
+    Speed speed{Speed::normal};
+    bool animations{true};
+    bool sound{true};
+};
+
+// Public presentation facts, copied at command boundaries. No RNG, AI
+// settings, deck order, audit records or pending cheat details are included.
+struct PlayerView {
+    PlayerId id{};
+    std::string name;
+    SpaceId location{};
+    Money cash{};
+    bool active{};
+    bool jailed{};
+    bool operator==(const PlayerView&) const = default;
+};
+struct PropertyView {
+    SpaceId space{};
+    std::optional<PlayerId> owner;
+    bool mortgaged{};
+    std::size_t development_units{};
+    bool operator==(const PropertyView&) const = default;
+};
+struct Snapshot {
+    std::vector<PlayerView> players;
+    std::vector<PropertyView> properties;
+    std::optional<PlayerId> turn_player;
+    std::uint64_t completed_moves{};
+    bool finished{};
+    bool operator==(const Snapshot&) const = default;
+};
+struct Event {
+    std::optional<PlayerId> actor;
+    std::optional<DecisionKind> action;
+    std::optional<DiceRoll> dice;
+    std::optional<MovementResult> movement;
+    Snapshot before;
+    Snapshot after;
+};
+
+[[nodiscard]] Snapshot snapshot(const GameState& game);
+
+// One authoritative game, no SDL dependency. Each call executes at most one
+// decision. Presentation events must be consumed before another decision;
+// timing is driven by the host's monotonic elapsed milliseconds.
+class Controller {
+public:
+    explicit Controller(GameState game, Preferences preferences = {});
+    [[nodiscard]] const GameState& game() const noexcept { return game_; }
+    [[nodiscard]] const Preferences& preferences() const noexcept { return preferences_; }
+    void set_preferences(Preferences preferences) noexcept { preferences_ = preferences; }
+    void replace_game(GameState game);
+    [[nodiscard]] bool ready() const noexcept;
+    [[nodiscard]] std::vector<DecisionAction> human_actions() const;
+    // A stale actor/context or unavailable action is rejected without mutation.
+    [[nodiscard]] bool submit(const DecisionContext& context, const DecisionAction& action);
+    void update(std::uint64_t elapsed_ms);
+    [[nodiscard]] std::optional<Event> take_event();
+    // Dismiss presentation only, never advance a timer or execute a decision.
+    void skip_delay() noexcept { delay_ms_ = 0; }
+
+private:
+    void record(const Snapshot& before, std::optional<PlayerId> actor,
+                std::optional<DecisionKind> action, const AiStepPresentation& details,
+                bool auction);
+    GameState game_;
+    Preferences preferences_;
+    std::deque<Event> events_;
+    std::uint64_t delay_ms_{};
+};
+
+} // namespace property_game::app
