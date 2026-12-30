@@ -52,6 +52,11 @@ struct Event {
 
 [[nodiscard]] Snapshot snapshot(const GameState& game);
 
+// Shared presentation guard for every player-facing financial view. The
+// percentage tax choice must not reveal the calculated worth before selection.
+[[nodiscard]] bool net_worth_hidden(const GameState& game, PlayerId player) noexcept;
+[[nodiscard]] std::optional<Money> visible_net_worth(const GameState& game, PlayerId player);
+
 // One authoritative game, no SDL dependency. Each call executes at most one
 // decision. Presentation events must be consumed before another decision;
 // timing is driven by the host's monotonic elapsed milliseconds.

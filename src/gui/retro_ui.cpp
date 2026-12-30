@@ -50,6 +50,17 @@ void Ui::text(float x,float y,std::string_view value,SDL_Color c,int max_chars) 
     require(SDL_SetRenderDrawColor(renderer_,c.r,c.g,c.b,c.a));
     require(SDL_RenderDebugText(renderer_,x,y,str.c_str()));
 }
+void Ui::text_scaled(float x,float y,std::string_view value,SDL_Color color,float scale) {
+    if(scale==1.0F) {text(x,y,value,color);return;}
+    float sx{},sy{};require(SDL_GetRenderScale(renderer_,&sx,&sy));
+    require(SDL_SetRenderScale(renderer_,sx*scale,sy*scale));
+    text(x/scale,y/scale,value,color);
+    require(SDL_SetRenderScale(renderer_,sx,sy));
+}
+bool Ui::hit(std::string_view id,SDL_FRect r,std::string_view help) {
+    const bool pressed=target(id,r,true,help);
+    return pressed||(focused(id)&&key(SDLK_RETURN));
+}
 void Ui::dialog(SDL_FRect r,std::string_view title) {
     fill(r,panel);outline(r,accent);fill({r.x+1,r.y+1,r.w-2,22},border);
     text(r.x+10,r.y+8,title,background,static_cast<int>((r.w-20)/8));
@@ -123,6 +134,7 @@ bool Ui::list(std::string_view id,SDL_FRect r,const std::vector<std::string>& it
         if(i==selected) fill({r.x+2,y,r.w-4,21},border);
         text(r.x+7,y+7,items[i],i==selected?background:ink,static_cast<int>((r.w-14)/8));
     }
+    if(interactive_ && (focused(id)||contains(r,mouse_x_,mouse_y_))) help_=items[selected];
     return selected!=old;
 }
 bool Ui::dropdown(std::string_view id,SDL_FRect r,const std::vector<std::string>& items,std::size_t& selected) {

@@ -4,10 +4,13 @@
 #include <SDL3/SDL_main.h>
 #include "retro_ui.hpp"
 #include "preferences.hpp"
+#include "board_view.hpp"
+#include "property_game/save_game.hpp"
 
 #include <algorithm>
 #include <array>
 #include <filesystem>
+#include <cmath>
 #include <optional>
 #include <vector>
 #include <exception>
@@ -80,13 +83,13 @@ const std::array<Menu,7> menus{{
     {"Game",{{"New demo",{},Command::new_game},{"Continue",{}},{"Load","5.13",Command::load},
         {"Save","5.13",Command::save},{"Save As","5.13",Command::save_as},{"Quit",{}}}},
     {"Rules",{{"Current rules","5.4"},{"Rule configuration","5.4"},{"Presets","5.4"},{"Advanced Game Controls","5.4"}}},
-    {"Players",{{"Profiles","5.11"},{"Portfolios","5.3"},{"AI configuration","5.4"},{"Controller substitution","5.11"}}},
-    {"Property",{{"Construction","5.6"},{"Mortgages","5.6"},{"Trading","5.7"},{"Property information","5.3"}}},
+    {"Players",{{"Profiles","5.11"},{"Portfolios",{}},{"AI configuration","5.4"},{"Controller substitution","5.11"}}},
+    {"Property",{{"Construction","5.6"},{"Mortgages","5.6"},{"Trading","5.7"},{"Property information",{}}}},
     {"Statistics",{{"Current game","5.14"},{"Historical statistics","5.14"},{"Game history","5.14"}}},
     {"Options",{{"Display",{}},{"Sound",{}},{"Animations",{}},{"Pacing",{}},{"Shortcuts",{}}}},
     {"Help",{{"Rules","5.4"},{"Controls",{},Command::help},{"Cheating mechanics","5.10"},{"About",{}}}}
 }};
-enum class Modal { none,display,sound,animation,pacing,shortcuts,help,about,notice };
+enum class Modal { none,display,sound,animation,pacing,shortcuts,help,about,notice,portfolio };
 struct Shell {
     SDL_Window* window;
     SDL_Renderer* renderer;
@@ -94,7 +97,13 @@ struct Shell {
     Settings settings;
     Controller controller;
     retro::Canvas canvas{800,600};
-    std::string message{"New demo game"}, dice{"-"}, notice, binding_status;
+    std::string message{"New demo game"}, notice, binding_status;
+    std::optional<DiceRoll> dice;
+    std::optional<SpaceId> selected_space;
+    std::optional<PlayerId> portfolio_player;
+    std::vector<std::string> game_log{"New demo game"};
+    std::size_t detail_offset{},log_offset{},portfolio_offset{};
+    bool log_follow{true};
     std::size_t selection{}, action_offset{}, help_offset{}, shortcut_index{}, shortcut_offset{};
     std::optional<std::size_t> open_menu;
     std::size_t menu_row{};
@@ -128,7 +137,8 @@ struct Shell {
         else {open_menu.reset();menu_key=false;ui.reset_focus();}
     }
     void restart() {
-        controller.replace_game(demo_game());message="New demo game";dice="-";
+        controller.replace_game(demo_game());message="New demo game";dice.reset();selected_space.reset();portfolio_player.reset();
+        game_log={"New demo game"};detail_offset=log_offset=portfolio_offset=0;log_follow=true;
         selection=action_offset=0;actions.clear();paused=false;close();
     }
     void dispatch(bool safe) {
@@ -169,6 +179,10 @@ struct Shell {
         if(!item.later.empty()) {notice=std::string(item.label)+" is planned for checkpoint "+std::string(item.later)+".";show(Modal::notice);}
         else if(item.command) command(*item.command);
         else if(menu==0 && row==5) running=false;
+        else if(menu==2 && row==1) {
+            portfolio_player=controller.game().current_player().value_or(controller.game().players().front().id);
+            portfolio_offset=0;show(Modal::portfolio);
+        } else if(menu==3 && row==3) ui.set_focus("deed-info");
         else if(menu==5) {
             constexpr std::array options{Modal::display,Modal::sound,Modal::animation,Modal::pacing,Modal::shortcuts};
             show(options[row]);
@@ -214,46 +228,92 @@ struct Shell {
         }
         return false;
     }
+    void add_log(std::string line) {
+        constexpr std::size_t limit=512;
+        if(game_log.size()>=limit) {game_log.erase(game_log.begin());if(log_offset>0) --log_offset;}
+        game_log.push_back(std::move(line));
+    }
     void tick(std::uint64_t elapsed) {
+        const bool had_actions=!actions.empty();
         if(!paused && modal==Modal::none && !open_menu) controller.update(elapsed);
         while(const auto event=controller.take_event()) {
             message=event->action?action_name(*event->action):"Game clock updated";
-            if(event->dice) dice=std::to_string(event->dice->first)+" + "+std::to_string(event->dice->second);
+            std::string entry=event->actor?controller.game().player(*event->actor).setup.name+": ":"";
+            entry+=message;
+            if(event->dice) {dice=event->dice;entry+=" ("+std::to_string(dice->first)+" + "+std::to_string(dice->second)+")";}
+            if(event->movement) {
+                selected_space=event->movement->position;detail_offset=0;
+                entry+=" -> "+controller.game().board().by_id(event->movement->position).name;
+            }
+            add_log(std::move(entry));
+            for(const auto& after:event->after.players) {
+                const auto before=std::find_if(event->before.players.begin(),event->before.players.end(),
+                    [&](const auto& p){return p.id==after.id;});
+                if(before!=event->before.players.end() && before->cash!=after.cash)
+                    add_log(after.name+" cash: "+controller.game().board().currency()+std::to_string(after.cash));
+            }
             selection=action_offset=0;
         }
         actions=controller.human_actions();
         if(selection>=actions.size()) selection=0;
+        if(!had_actions&&!actions.empty()&&modal==Modal::none&&!open_menu) ui.set_focus("actions");
     }
     void draw_main() {
-        const float w=static_cast<float>(canvas.width),h=static_cast<float>(canvas.height);
-        ui.text(18,42,"MONOPOLY",retro::accent);
-        ui.text(18,58,"Game preview");
-        ui.outline({18,78,w-36,100});
-        const auto view=snapshot(controller.game());
-        float y=90;
-        for(const auto& p:view.players) {
-            ui.text(30,y,p.name+"   "+controller.game().board().currency()+std::to_string(p.cash)+"   "+
-                controller.game().board().by_id(p.location).name,retro::ink,static_cast<int>((w-60)/8));y+=18;
-        }
-        ui.text(30,y+2,"Moves: "+std::to_string(view.completed_moves)+"   Dice: "+dice);
-        ui.text(18,194,"Last event: "+message);
-        const auto context=decision_context(controller.game());
-        if(view.finished) ui.text(18,214,"Game finished");
-        else if(controller.game().phase()==TurnPhase::awaiting_rent_challenge) ui.text(18,214,"Resolving rent...");
-        else if(context) ui.text(18,214,"Decision: "+controller.game().player(context->actor).setup.name);
+        const auto layout=retro::board_layout(canvas);
+        const auto& game=controller.game();
+        const auto r=layout.center;
+        const float x=r.x+4,y=r.y+4,width=r.w-8;
+        ui.outline(r);ui.text(x,y,"TURN",retro::accent);
+        const float die=27;
+        retro::draw_die(ui,{x,y+14,die,die},dice?dice->first:0);
+        retro::draw_die(ui,{x+die+5,y+14,die,die},dice?dice->second:0);
+        retro::fit_text(ui,{x+2*die+9,y+14,width-2*die-9,die},
+            std::to_string(game.completed_moves())+" moves",retro::muted);
+        const auto context=decision_context(game);
+        std::string current=game.phase()==TurnPhase::finished?"Game finished":
+            game.phase()==TurnPhase::awaiting_rent_challenge?"Resolving rent...":
+            context?"Decision: "+game.player(context->actor).setup.name:"Waiting...";
+        retro::fit_text(ui,{x,y+44,width,23},current,retro::ink);
         std::vector<std::string> labels;
         for(const auto& a:actions) {
             std::string label=action_name(a.kind);
-            if(a.space) label+=" "+controller.game().board().by_id(*a.space).name;
+            if(a.space) label+=" "+game.board().by_id(*a.space).name;
             if(a.amount) label+=" "+std::to_string(*a.amount);
             labels.push_back(std::move(label));
         }
-        if(labels.empty()) ui.text(18,244,"Waiting...");
-        else (void)ui.list("actions",{18,236,w-36,h-330},labels,selection,action_offset);
-        if(ui.button("confirm",{18,h-83,130,30},"Confirm",!actions.empty(),"Confirm selected action")) dispatch(false);
-        if(ui.button("advance",{158,h-83,130,30},"Advance",!actions.empty()||!controller.ready(),"Safe ordinary progress (Space by default)")) dispatch(true);
-        if(ui.button("pause",{298,h-83,130,30},paused?"Resume":"Pause")) paused=!paused;
-        ui.text(18,h-43,paused?"Paused":"Alt / top edge: menus   Tab: focus   Enter: select",retro::muted);
+        const float action_height=std::clamp(r.h*0.24F,55.0F,130.0F);
+        if(labels.empty()) retro::fit_text(ui,{x,y+69,width,action_height},message,retro::muted);
+        else (void)ui.list("actions",{x,y+69,width,action_height},labels,selection,action_offset);
+        const float buttons_y=y+72+action_height;
+        const float half=(width-3)/2;
+        if(ui.button("confirm",{x,buttons_y,half,22},"OK",!actions.empty(),"Confirm selected action")) dispatch(false);
+        if(ui.button("advance",{x+half+3,buttons_y,half,22},"Next",!actions.empty()||!controller.ready(),"Safe ordinary progress (Space by default)")) dispatch(true);
+        if(ui.button("pause",{x,buttons_y+25,width,20},paused?"Resume":"Pause")) paused=!paused;
+        const float header=buttons_y+50;
+        ui.text(x,header,"GAME LOG",retro::accent);
+        const SDL_FRect log{x,header+12,width,std::max(17.0F,r.y+r.h-header-16)};
+        const auto lines=retro::wrap_lines(game_log,log.w);
+        const auto rows=static_cast<std::size_t>(std::max(1.0F,std::floor((log.h-4)/14)));
+        if(log_follow) log_offset=lines.size()>rows?lines.size()-rows:0;
+        ui.scroll_panel("game-log",log,lines,log_offset);
+        log_follow=log_offset+rows>=lines.size();
+
+        if(!selected_space) selected_space=game.board().at_position(0).id;
+        if(const auto selected=retro::draw_board(ui,layout,game,selected_space)) {
+            selected_space=selected;detail_offset=0;
+        }
+        if(const auto player=retro::draw_players(ui,layout.players,game)) {
+            portfolio_player=player;portfolio_offset=0;show(Modal::portfolio);
+        }
+        const auto d=layout.detail;
+        ui.outline(d);ui.text(d.x+5,d.y+5,"PROPERTY",retro::accent);
+        const auto& info=game.board().by_id(*selected_space);
+        if(info.deed) ui.fill({d.x+4,d.y+17,d.w-8,5},retro::group_color(info.deed->group));
+        const SDL_FRect details{d.x+3,d.y+25,d.w-6,d.h-28};
+        ui.scroll_panel("deed-info",details,retro::wrap_lines(retro::deed_details(game,*selected_space),details.w),detail_offset);
+        const float footer=static_cast<float>(canvas.height)-13;
+        ui.text(8,footer,"Alt: menu   Space: advance   Click property/player to inspect",retro::muted,
+            (canvas.width-16)/8);
     }
     void draw_menu() {
         const bool shown=settings.pinned_menu||top_hover||menu_key||open_menu.has_value();
@@ -290,7 +350,9 @@ struct Shell {
     void draw_modal() {
         if(modal==Modal::none) return;
         const float w=static_cast<float>(canvas.width),h=static_cast<float>(canvas.height);
-        const SDL_FRect r{(w-552)/2,(h-390)/2,552,390};
+        const auto area=retro::board_layout(canvas).interior;
+        const SDL_FRect r=modal==Modal::portfolio?
+            SDL_FRect{area.x+6,area.y+6,area.w-12,area.h-12}:SDL_FRect{(w-552)/2,(h-390)/2,552,390};
         const float x=r.x+20,y=r.y+48;
         std::string title;
         switch(modal) {
@@ -298,10 +360,15 @@ struct Shell {
         case Modal::animation:title="Animations";break;case Modal::pacing:title="Gameplay pacing";break;
         case Modal::shortcuts:title="Keyboard shortcuts";break;case Modal::help:title="Controls";break;
         case Modal::about:title="About";break;case Modal::notice:title="Not available yet";break;
+        case Modal::portfolio:title="Player portfolio";break;
         case Modal::none:return;
         }
         ui.dialog(r,title);
-        if(modal==Modal::display) {
+        if(modal==Modal::portfolio && portfolio_player) {
+            const auto lines=retro::portfolio_details(controller.game(),*portfolio_player);
+            const SDL_FRect scroll{r.x+8,r.y+28,r.w-16,r.h-78};
+            ui.scroll_panel("portfolio",scroll,retro::wrap_lines(lines,scroll.w),portfolio_offset);
+        } else if(modal==Modal::display) {
             ui.text(x,y,"Interface scale (%)");
             (void)ui.numeric("scale",{x,y+20,170,28},settings.scale,75,125,5);
             (void)ui.checkbox("pin",{x,y+66,400,24},"Always show menu bar",settings.pinned_menu);
@@ -340,7 +407,7 @@ struct Shell {
         } else if(modal==Modal::about) {
             ui.text(x,y,"MONOPOLY - independent C++ game");
             ui.text(x,y+24,"SDL3 retro interface toolkit");
-            ui.text(x,y+48,"Checkpoint 5.2 - board rendering follows in 5.3.");
+            ui.text(x,y+48,"Checkpoint 5.3 - board and player presentation.");
         } else ui.text(x,y,notice,retro::ink,63);
         if(ui.button("close-dialog",{r.x+r.w-120,r.y+r.h-43,100,30},"Close")) close();
         controller.set_preferences(settings.gameplay);
@@ -351,7 +418,7 @@ struct Shell {
         draw_main();
         ui.interactive(modal==Modal::none);draw_menu();
         ui.interactive(true);draw_modal();
-        if(!ui.help().empty()) ui.text(18,static_cast<float>(canvas.height)-19,ui.help(),retro::muted,static_cast<int>((canvas.width-36)/8));
+        if(!ui.help().empty()) {const float y=static_cast<float>(canvas.height)-15;ui.fill({0,y,static_cast<float>(canvas.width),15},retro::background);ui.text(8,y+2,ui.help(),retro::muted,(canvas.width-16)/8);}
         ui.end();
         if(present) require(SDL_RenderPresent(renderer));
     }
@@ -440,6 +507,95 @@ void toolkit_smoke(Shell& shell) {
     shell.command(Command::pause);check(!shell.paused,"Resume shortcut failed");
 }
 
+void board_smoke(Shell& shell) {
+    for(const retro::Canvas canvas: {retro::Canvas{640,480},retro::Canvas{800,600},retro::Canvas{1066,600},retro::Canvas{1600,900}}) {
+        const auto layout=retro::board_layout(canvas);
+        check(layout.cells[0].x>layout.cells[10].x && layout.cells[0].y>layout.cells[20].y &&
+            layout.cells[30].x>layout.cells[20].x,"Board orientation");
+        for(std::size_t i=0;i<layout.cells.size();++i) {
+            const auto a=layout.cells[i];
+            check(a.w>0&&a.h>0&&a.x>=0&&a.y>=0&&a.x+a.w<=static_cast<float>(canvas.width)+0.01F&&
+                a.y+a.h<=static_cast<float>(canvas.height)+0.01F,"Board cell outside canvas");
+            for(std::size_t j=i+1;j<layout.cells.size();++j) {
+                const auto b=layout.cells[j];
+                const float overlap_x=std::min(a.x+a.w,b.x+b.w)-std::max(a.x,b.x);
+                const float overlap_y=std::min(a.y+a.h,b.y+b.h)-std::max(a.y,b.y);
+                check(overlap_x<0.01F||overlap_y<0.01F,"Overlapping board cells");
+            }
+        }
+        check(layout.players.w>0&&layout.center.w>0&&layout.detail.w>0,"Missing inner panel");
+        check(layout.players.x+layout.players.w<layout.center.x&&layout.center.x+layout.center.w<layout.detail.x,
+            "Panel ordering");
+    }
+    using Id=PlayerId;
+    const auto one=static_cast<Id>(1),two=static_cast<Id>(2),three=static_cast<Id>(3),
+        four=static_cast<Id>(4),five=static_cast<Id>(5),six=static_cast<Id>(6);
+    SetupRules rules;rules.advanced_controls_enabled=true;rules.require_complete_group=false;
+    rules.require_even_building=false;rules.income_tax_mode=IncomeTaxMode::choice;
+    // Deliberately independent board IDs prove the perimeter uses positions.
+    auto spaces=make_us_board().spaces();
+    for(std::size_t i=0;i<spaces.size();++i) spaces[i].id=static_cast<SpaceId>(100U+i*3U);
+    GameState game(BoardDefinition{"display-test",1,"$",spaces},rules,
+        {{"Alice",ControllerKind::human,{}},{"Bob",ControllerKind::human,{}},{"Carol",ControllerKind::human,{}},
+         {"Dan",ControllerKind::human,{}},{"Eve",ControllerKind::human,{}},{"Frank",ControllerKind::human,{}}},42);
+    shell.close();shell.controller.replace_game(game);shell.selected_space.reset();shell.tick(0);shell.draw();
+    // All six tokens occupy GO. A clicked cell must select its data ID and
+    // clicking a player opens a read-only portfolio, without changing state.
+    const auto original=serialize_game(shell.controller.game());
+    const auto layout=retro::board_layout(shell.canvas);
+    SDL_Event click{};click.type=SDL_EVENT_MOUSE_BUTTON_DOWN;click.button.button=SDL_BUTTON_LEFT;
+    click.button.x=layout.cells[1].x+layout.cells[1].w/2;
+    click.button.y=layout.cells[1].y+layout.cells[1].h/2;
+    shell.draw(&click);check(shell.selected_space==spaces[1].id,"Board click uses position, not ID");
+    check(serialize_game(shell.controller.game())==original,"Property inspection mutated game");
+    click.button.x=layout.players.x+layout.players.w/2;click.button.y=layout.players.y+25;
+    shell.draw(&click);check(shell.modal==Modal::portfolio&&shell.portfolio_player==one,"Player portfolio click");
+    check(serialize_game(shell.controller.game())==original,"Portfolio inspection mutated game");shell.close();
+
+    const auto pos=[&](std::size_t i){return game.board().at_position(i).id;};
+    game.roll_for_order(one,DiceRoll{5,6});game.roll_for_order(two,DiceRoll{4,6});
+    game.roll_for_order(three,DiceRoll{4,5});game.roll_for_order(four,DiceRoll{3,5});
+    game.roll_for_order(five,DiceRoll{3,4});game.roll_for_order(six,DiceRoll{2,4});
+    const auto land=[&](Id id,std::size_t destination){
+        game.advanced_relocate(id,pos((destination+37)%40));
+        (void)game.roll_movement(id,DiceRoll{1,2});
+        check(game.pending_landing()&&game.pending_landing()->space==pos(destination),"Fixture landing");
+    };
+    land(one,1);game.purchase_landing(one,game.preview_purchase(one));
+    land(two,5);game.purchase_landing(two,game.preview_purchase(two));
+    land(three,6);game.purchase_landing(three,game.preview_purchase(three));
+    game.advanced_relocate(four,pos(27));
+    check(game.roll_movement(four,DiceRoll{1,2}).outcome==MoveOutcome::sent_to_jail,"Go to Jail fixture");
+    land(five,10);game.resolve_no_action_landing(five);
+    land(six,4);
+    check(game.player(four).jailed&&!game.player(five).jailed&&game.player(four).location==game.player(five).location,
+        "Jail and visiting fixture");
+    const auto hidden=retro::portfolio_details(game,six);
+    check(std::find(hidden.begin(),hidden.end(),"Net worth: hidden")!=hidden.end()&&
+        !visible_net_worth(game,six)&&visible_net_worth(game,one),"Tax privacy");
+    shell.controller.replace_game(game);shell.tick(0);shell.draw();
+    shell.portfolio_player=six;shell.show(Modal::portfolio);shell.draw();shell.close();
+    (void)game.resolve_tax_landing(six,TaxChoice::flat);
+    check(visible_net_worth(game,six).has_value(),"Net worth restored after tax choice");
+    for(unsigned i=0;i<rules.houses_before_hotel+1;++i) game.build(one,pos(1),game.preview_build(one,pos(1)));
+    land(one,20);game.resolve_no_action_landing(one);
+    game.mortgage(two,pos(5));land(two,10);game.resolve_no_action_landing(two);
+    for(unsigned i=0;i<2;++i) game.build(three,pos(6),game.preview_build(three,pos(6)));
+    check(retro::holdings(game,one).hotels==1&&retro::holdings(game,two).mortgaged==1&&
+        retro::holdings(game,three).houses==2,"Development and mortgage summaries");
+    const auto deed=retro::deed_details(game,pos(5));
+    check(std::find(deed.begin(),deed.end(),"MORTGAGED - no rent")!=deed.end(),"Mortgage detail");
+    shell.controller.replace_game(game);shell.selected_space=pos(1);shell.detail_offset=0;shell.tick(0);shell.draw();
+    const auto state=serialize_game(shell.controller.game());
+    for(const auto dimensions:{retro::Canvas{640,480},retro::Canvas{800,600},retro::Canvas{1066,600}}) {
+        shell.canvas=dimensions;
+        require(SDL_SetRenderLogicalPresentation(shell.renderer,dimensions.width,dimensions.height,SDL_LOGICAL_PRESENTATION_LETTERBOX));
+        shell.draw();
+    }
+    check(serialize_game(shell.controller.game())==state,"Rendering altered engine state");
+    shell.resize();shell.restart();
+}
+
 int run(bool smoke) {
     require(SDL_Init(SDL_INIT_VIDEO));
     struct Quit {~Quit(){SDL_Quit();}} quit;
@@ -484,6 +640,7 @@ int run(bool smoke) {
         }
         shell.close();shell.command(Command::menu);shell.draw();
         toolkit_smoke(shell);
+        board_smoke(shell);
         std::cout<<"SDL3 foundation smoke OK\n";return 0;
     }
     auto last=SDL_GetTicks();

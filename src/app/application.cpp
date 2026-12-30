@@ -101,6 +101,19 @@ Snapshot snapshot(const GameState& game) {
     return view;
 }
 
+bool net_worth_hidden(const GameState& game, PlayerId player) noexcept {
+    const auto& landing=game.pending_landing();
+    return game.phase()==P::awaiting_landing && landing && landing->player==player &&
+        game.rules().income_tax_mode==IncomeTaxMode::choice &&
+        game.board().by_id(landing->space).kind==SpaceKind::income_tax;
+}
+
+std::optional<Money> visible_net_worth(const GameState& game, PlayerId player) {
+    if(net_worth_hidden(game,player)) return std::nullopt;
+    try { return game.book_net_worth(player); }
+    catch(const std::overflow_error&) { return std::nullopt; }
+}
+
 Controller::Controller(GameState game, Preferences preferences)
     : game_(std::move(game)), preferences_(preferences) {}
 

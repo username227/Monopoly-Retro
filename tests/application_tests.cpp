@@ -112,3 +112,20 @@ TEST_CASE("Auction pacing retains one second even with animations disabled", "[a
     app.update(1);
     CHECK(app.ready());
 }
+
+TEST_CASE("Application hides only the historical income-tax chooser's net worth","[app][tax]") {
+    SetupRules rules;rules.income_tax_mode=IncomeTaxMode::choice;rules.advanced_controls_enabled=true;
+    auto game=setup(false,rules);start(game);
+    game.advanced_relocate(a,game.board().at_position(1).id);
+    (void)game.roll_movement(a,DiceRoll{1,2});
+    REQUIRE(game.pending_landing()->space==game.board().at_position(4).id);
+    const auto bytes=serialize_game(game);
+    CHECK(net_worth_hidden(game,a));
+    CHECK_FALSE(visible_net_worth(game,a));
+    CHECK_FALSE(net_worth_hidden(game,b));
+    CHECK(visible_net_worth(game,b)==game.book_net_worth(b));
+    CHECK(serialize_game(game)==bytes);
+    (void)game.resolve_tax_landing(a,TaxChoice::flat);
+    CHECK_FALSE(net_worth_hidden(game,a));
+    CHECK(visible_net_worth(game,a)==game.book_net_worth(a));
+}

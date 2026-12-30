@@ -29,6 +29,9 @@ public:
     void fill(SDL_FRect rect, SDL_Color color);
     void outline(SDL_FRect rect, SDL_Color color=border);
     void text(float x,float y,std::string_view value,SDL_Color color=ink,int max_chars=0);
+    void text_scaled(float x,float y,std::string_view value,SDL_Color color,float scale);
+    // Custom-rendered controls use the same event consumption/focus system.
+    bool hit(std::string_view id,SDL_FRect rect,std::string_view help={});
     void dialog(SDL_FRect rect,std::string_view title);
     bool button(std::string_view id,SDL_FRect rect,std::string_view label,
                 bool enabled=true,std::string_view help={});
