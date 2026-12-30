@@ -16,6 +16,11 @@ struct Preferences {
     bool animations{true};
     bool sound{true};
     unsigned auction_delay_ms{1000};
+    bool dice_animation{};
+    bool financial_animation{true};
+    unsigned ai_delay_ms{};
+    unsigned volume{75};
+    unsigned sound_mask{0x7ffU};
 };
 
 // Public presentation facts, copied at command boundaries. No RNG, AI
@@ -51,6 +56,16 @@ struct TokenPosition {
 };
 [[nodiscard]] std::uint64_t movement_step_ms(Speed speed) noexcept;
 
+enum class TravelKind { forward, backward, direct };
+struct TravelPath {
+    PlayerId player{};
+    SpaceId from{}, destination{};
+    TravelKind kind{};
+    std::size_t steps{};
+    bool jailed{};
+};
+struct RentPayment { PlayerId payer{}, recipient{}; Money amount{}; };
+
 struct Event {
     std::optional<PlayerId> actor;
     std::optional<DecisionKind> action;
@@ -61,6 +76,8 @@ struct Event {
     std::optional<CardDrawResult> card;
     std::optional<TradeReason> trade_reason;
     std::optional<Money> bid_amount;
+    std::optional<TravelPath> path;
+    std::optional<RentPayment> rent_payment;
 };
 
 [[nodiscard]] Snapshot snapshot(const GameState& game);
@@ -81,6 +98,9 @@ public:
     void set_preferences(Preferences preferences) noexcept;
     void replace_game(GameState game);
     [[nodiscard]] bool ready() const noexcept;
+    [[nodiscard]] bool waiting_for_card_ack() const noexcept { return card_ack_; }
+    [[nodiscard]] bool acknowledge_card() noexcept;
+    [[nodiscard]] std::optional<DiceRoll> animated_dice() const noexcept;
     [[nodiscard]] std::vector<DecisionAction> human_actions() const;
     // A stale actor/context or unavailable action is rejected without mutation.
     [[nodiscard]] bool submit(const DecisionContext& context, const DecisionAction& action);
@@ -121,7 +141,10 @@ private:
     GameState game_;
     Preferences preferences_;
     TurnFlow flow_;
-    bool paused_{},pause_requested_{};
+    bool paused_{},pause_requested_{},card_ack_{};
+    std::optional<std::uint64_t> last_settlement_id_;
+    std::uint64_t dice_remaining_ms_{};
+    static constexpr std::uint64_t dice_duration_ms=650;
     std::optional<PlayerId> end_ack_;
     std::optional<TransactionKind> transaction_request_,transaction_open_;
     std::deque<Event> events_;

@@ -409,6 +409,8 @@ TEST_CASE("Interactive card choice waits for an explicit answer","[app][flow]") 
     auto g=setup(false,rules);start(g);g.advanced_set_next_throw(a,DiceRoll{1,1});
     auto app=interactive(g);REQUIRE(app.advance());drain(app);step(app);
     REQUIRE(app.game().phase()==P::awaiting_card_choice);
+    REQUIRE(app.waiting_for_card_ack());
+    REQUIRE(app.acknowledge_card());
     const auto before=serialize_game(app.game());step(app);CHECK_FALSE(app.advance());
     CHECK(serialize_game(app.game())==before);
     REQUIRE(app.submit(*decision_context(app.game()),{D::card_pay}));drain(app);
@@ -623,4 +625,68 @@ TEST_CASE("Accepted debtor trade resumes the same debt and settles automatically
     CHECK(app.game().pending_debt()==g.pending_debt());step(app);
     CHECK_FALSE(app.game().pending_debt());CHECK(app.game().player(a).cash==25);
     CHECK(app.game().property(at(5)).owner==b);
+}
+
+
+TEST_CASE("Card acknowledgment pauses time and gates chained movement without mutating the engine","[app][pacing]") {
+    auto rules=make_rule_preset(RulePreset::timed_game,90000).rules;
+    rules.advanced_controls_enabled=true;
+    rules.chance_deck={CardEdition::custom,ShuffleMode::cycle,
+        {{1,"Back three",CardAction::backward,3,0,{}}}};
+    auto g=setup(false,rules);start(g);
+    const auto at=[&](std::size_t n){return g.board().at_position(n).id;};
+    g.advanced_relocate(a,at(33));
+    (void)g.roll_movement(a,DiceRoll{1,2}); // Chance at 36
+    Controller app(g,{Speed::normal,true},TurnFlow::interactive);
+    app.update(0);
+    const auto event=app.take_event();REQUIRE(event);REQUIRE(event->path);
+    CHECK(event->path->kind==TravelKind::backward);CHECK(event->path->steps==3);
+    REQUIRE(app.waiting_for_card_ack());REQUIRE(app.displayed_token());
+    CHECK(app.displayed_token()->location==at(36));
+    const auto bytes=serialize_game(app.game());
+    app.update(60000);
+    CHECK(serialize_game(app.game())==bytes);
+    CHECK(app.game().timer().elapsed_ms==g.timer().elapsed_ms);
+    CHECK(app.human_actions().empty());
+    REQUIRE(app.advance());CHECK_FALSE(app.waiting_for_card_ack());
+    CHECK(serialize_game(app.game())==bytes);
+    app.update(200);REQUIRE(app.displayed_token());CHECK(app.displayed_token()->location==at(35));
+    app.update(400);CHECK_FALSE(app.displayed_token());
+    app.update(300); // Community Chest at 33
+    const auto next=app.take_event();REQUIRE(next);REQUIRE(next->card);
+    CHECK(next->card->deck==DeckKind::community_chest);
+    CHECK(app.waiting_for_card_ack());
+}
+
+TEST_CASE("Dice animation is independent of token movement and authoritative RNG","[app][pacing]") {
+    SetupRules rules;rules.advanced_controls_enabled=true;
+    auto g=setup(false,rules);start(g);g.advanced_set_next_throw(a,DiceRoll{3,4});
+    auto expected=g;(void)expected.roll_movement(a);
+    Preferences prefs{Speed::very_fast,false};prefs.dice_animation=true;
+    Controller app(g,prefs);
+    REQUIRE(app.advance());const auto event=app.take_event();REQUIRE(event);
+    CHECK(event->dice==DiceRoll{3,4});
+    CHECK(app.animated_dice().has_value());CHECK_FALSE(app.displayed_token());
+    app.update(649);CHECK(app.animated_dice().has_value());CHECK_FALSE(app.ready());
+    app.update(1);CHECK_FALSE(app.animated_dice());CHECK(app.ready());
+    CHECK(serialize_game(app.game())==serialize_game(expected));
+    prefs.speed=Speed::normal;prefs.animations=true;
+    Controller travel(g,prefs);REQUIRE(travel.advance());REQUIRE(travel.take_event());
+    travel.update(649);REQUIRE(travel.displayed_token());CHECK(travel.displayed_token()->location==g.player(a).location);
+    travel.update(201);REQUIRE(travel.displayed_token());CHECK(travel.displayed_token()->location==g.board().at_position(1).id);
+}
+
+TEST_CASE("A rent event reports actual settlement exactly once","[app][pacing]") {
+    SetupRules rules;rules.advanced_controls_enabled=true;
+    auto g=setup(false,rules);start(g);
+    (void)g.roll_movement(a,DiceRoll{2,3});g.purchase_landing(a,g.preview_purchase(a));end_window(g);
+    (void)g.roll_movement(b,DiceRoll{2,3});
+    auto app=interactive(g);app.update(0);
+    const auto event=app.take_event();REQUIRE(event);REQUIRE(event->rent_payment);
+    CHECK(event->rent_payment->payer==b);CHECK(event->rent_payment->recipient==a);
+    CHECK(event->rent_payment->amount==25);
+    REQUIRE(app.advance());drain(app);app.update(0);
+    if(const auto next=app.take_event()) CHECK_FALSE(next->rent_payment);
+    app.replace_game(app.game());app.update(0);
+    if(const auto next=app.take_event()) CHECK_FALSE(next->rent_payment);
 }

@@ -102,7 +102,7 @@ if(PROPERTY_GAME_BUILD_GUI)
         )
         FetchContent_MakeAvailable(SDL3)
     endif()
-    add_executable(monopoly-gui src/gui/main.cpp src/gui/retro_ui.cpp src/gui/preferences.cpp src/gui/board_view.cpp src/gui/new_game.cpp)
+    add_executable(monopoly-gui src/gui/main.cpp src/gui/retro_ui.cpp src/gui/preferences.cpp src/gui/board_view.cpp src/gui/new_game.cpp src/gui/sound.cpp)
     target_link_libraries(monopoly-gui PRIVATE property_game::application SDL3::SDL3)
     property_game_warnings(monopoly-gui)
     install(TARGETS monopoly-gui RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
@@ -162,7 +162,7 @@ if(BUILD_TESTING)
     if(PROPERTY_GAME_BUILD_GUI)
         add_test(NAME gui.smoke COMMAND monopoly-gui --smoke-test)
         set_tests_properties(gui.smoke PROPERTIES
-            ENVIRONMENT "SDL_VIDEODRIVER=dummy"
+            ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy"
             PASS_REGULAR_EXPRESSION "SDL3 foundation smoke OK"
             TIMEOUT 30)
     endif()

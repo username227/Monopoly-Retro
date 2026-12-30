@@ -76,6 +76,11 @@ Settings load_settings(const std::filesystem::path& path) {
         else if(name=="animations") out.gameplay.animations=n==1;
         else if(name=="auction_delay_ms" && n>=0 && n<=5000) out.gameplay.auction_delay_ms=static_cast<unsigned>(n);
         else if(name=="sound") out.gameplay.sound=n==1;
+        else if(name=="dice_animation") out.gameplay.dice_animation=n==1;
+        else if(name=="financial_animation") out.gameplay.financial_animation=n==1;
+        else if(name=="ai_delay_ms" && n>=0 && n<=5000) out.gameplay.ai_delay_ms=static_cast<unsigned>(n);
+        else if(name=="volume" && n>=0 && n<=100) out.gameplay.volume=static_cast<unsigned>(n);
+        else if(name=="sound_mask" && n>=0 && n<=0x7ff) out.gameplay.sound_mask=static_cast<unsigned>(n);
     }
     // Validate as an entire set, including swaps of two default bindings.
     bool valid=true;
@@ -92,7 +97,10 @@ bool save_settings(const std::filesystem::path& path,const Settings& s) {
     output<<"width="<<s.width<<"\nheight="<<s.height<<"\nx="<<s.x<<"\ny="<<s.y
         <<"\npositioned="<<s.positioned<<"\nfullscreen="<<s.fullscreen<<"\nscale="<<s.scale
         <<"\npinned_menu="<<s.pinned_menu<<"\nspeed="<<static_cast<int>(s.gameplay.speed)
-        <<"\nanimations="<<s.gameplay.animations<<"\nsound="<<s.gameplay.sound<<"\nauction_delay_ms="<<s.gameplay.auction_delay_ms<<'\n';
+        <<"\nanimations="<<s.gameplay.animations<<"\nsound="<<s.gameplay.sound<<"\nauction_delay_ms="<<s.gameplay.auction_delay_ms
+        <<"\ndice_animation="<<s.gameplay.dice_animation<<"\nfinancial_animation="<<s.gameplay.financial_animation
+        <<"\nai_delay_ms="<<s.gameplay.ai_delay_ms<<"\nvolume="<<s.gameplay.volume
+        <<"\nsound_mask="<<s.gameplay.sound_mask<<'\n';
     for(std::size_t i=0;i<s.shortcuts.size();++i)
         output<<"shortcut."<<i<<'='<<s.shortcuts[i].key<<','<<s.shortcuts[i].modifiers<<'\n';
     output.close();

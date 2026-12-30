@@ -6,6 +6,7 @@
 #include "preferences.hpp"
 #include "board_view.hpp"
 #include "new_game.hpp"
+#include "sound.hpp"
 #include "property_game/save_game.hpp"
 
 #include <algorithm>
@@ -118,6 +119,12 @@ struct Shell {
     retro::Canvas canvas{800,600};
     std::string message{"New demo game"}, notice, binding_status, card_text;
     std::optional<DiceRoll> dice;
+    retro::Effects effects;
+    struct CardView {DeckKind deck;std::string player,text;};
+    std::optional<CardView> card_view;
+    std::size_t card_offset{};
+    struct Bill {RentPayment payment;std::uint64_t elapsed{};};
+    std::optional<Bill> bill;
     std::optional<SpaceId> selected_space;
     std::optional<PlayerId> portfolio_player;
     std::vector<std::string> game_log{"New demo game"};
@@ -181,7 +188,7 @@ struct Shell {
         else {open_menu.reset();menu_key=false;ui.reset_focus();}
     }
     void clear_presentation(std::string label) {
-        message=std::move(label);dice.reset();selected_space.reset();portfolio_player.reset();
+        message=std::move(label);dice.reset();card_view.reset();card_offset=0;bill.reset();selected_space.reset();portfolio_player.reset();
         game_log={message};detail_offset=log_offset=portfolio_offset=0;log_follow=true;
         selection=action_offset=0;actions.clear();card_text.clear();shown_trade.reset();explained_trade.reset();trade_explanation.clear();bid_context.reset();bid_minimum.reset();bid_space.reset();bid_text.clear();finance_message.clear();bankruptcy_confirmation.reset();close();
     }
@@ -410,6 +417,14 @@ struct Shell {
         // Escape always leaves fullscreen before any dialog/shortcut handling.
         // A second deliberate press in windowed mode can cancel as usual.
         if(e.key==SDLK_ESCAPE&&fullscreen_active()) {set_fullscreen(false);return true;}
+        if(controller.waiting_for_card_ack()) {
+            if(e.key==SDLK_SPACE||retro::chord(e)==settings.shortcuts[static_cast<std::size_t>(Command::advance)]) {
+                if(controller.acknowledge_card()) card_view.reset();
+            } else if(e.key==SDLK_F11) set_fullscreen();
+            else if(e.key==SDLK_UP||e.key==SDLK_DOWN||e.key==SDLK_PAGEUP||e.key==SDLK_PAGEDOWN||e.key==SDLK_RETURN||e.key==SDLK_TAB)
+                return false; // Card text navigation or focused Continue.
+            return true;
+        }
         if(ui.editing() && (e.key==SDLK_BACKSPACE||e.key==SDLK_DELETE||e.key==SDLK_LEFT||e.key==SDLK_RIGHT||
             e.key==SDLK_HOME||e.key==SDLK_END||((e.mod&SDL_KMOD_CTRL)!=0 &&
             (e.key==SDLK_A||e.key==SDLK_C||e.key==SDLK_X||e.key==SDLK_V)))) return false;
@@ -489,11 +504,44 @@ struct Shell {
     }
     void tick(std::uint64_t elapsed) {
         const bool had_actions=!actions.empty();
+        const auto previous_token=controller.displayed_token();
+        if(bill) {
+            bill->elapsed+=std::min<std::uint64_t>(elapsed,700-bill->elapsed);
+            if(bill->elapsed==700||!controller.preferences().financial_animation) bill.reset();
+        }
         if(modal==Modal::none && !open_menu) {
             controller.update(elapsed);
             if(controller.open_transaction()) open_transaction_dialog();
         }
+        const auto moving=controller.displayed_token();
+        const auto play=[&](retro::Cue cue,bool victory=false){effects.play(cue,controller.preferences(),victory);};
+        if(previous_token && (!moving || previous_token->location!=moving->location)) play(retro::Cue::step);
         while(const auto event=controller.take_event()) {
+            if(event->dice) play(retro::Cue::dice);
+            if(event->path && event->path->kind==TravelKind::forward) {
+                const auto& board=controller.game().board();
+                if(board.position_of(event->path->from)+event->path->steps>=board.spaces().size()) play(retro::Cue::go);
+            }
+            if(event->path&&event->path->jailed) play(retro::Cue::jail);
+            if(event->rent_payment&&controller.preferences().financial_animation) bill=Bill{*event->rent_payment,0};
+            if(event->action==D::purchase) play(retro::Cue::purchase);
+            if(event->action==D::build||event->action==D::funded_build||event->action==D::debt_sell) play(retro::Cue::build);
+            if(event->action==D::auction_minimum_bid||event->action==D::building_minimum_bid) play(retro::Cue::bid);
+            if(event->action==D::auction_pass||event->action==D::auction_minimum_bid||
+               event->action==D::building_pass||event->action==D::building_minimum_bid) {
+                if(controller.game().phase()!=TurnPhase::awaiting_auction&&controller.game().phase()!=TurnPhase::awaiting_building_auction)
+                    play(retro::Cue::gavel);
+            }
+            if(event->action==D::bankruptcy) play(retro::Cue::finish);
+            if(!event->before.finished&&event->after.finished) play(retro::Cue::finish,true);
+            bool received=false,paid=false;
+            for(const auto& after:event->after.players) {
+                const auto old=std::find_if(event->before.players.begin(),event->before.players.end(),[&](const auto& p){return p.id==after.id;});
+                if(old==event->before.players.end()) continue;
+                received|=after.cash>old->cash;paid|=after.cash<old->cash;
+            }
+            if(paid) play(retro::Cue::pay);
+            if(received) play(retro::Cue::receive);
             message=event->action?action_name(*event->action):"Game clock updated";
             std::string entry=event->actor?controller.game().player(*event->actor).setup.name+": ":"";
             entry+=message;
@@ -501,7 +549,13 @@ struct Shell {
             if(event->dice) {dice=event->dice;card_text.clear();entry+=" ("+std::to_string(event->dice->first)+" + "+std::to_string(event->dice->second)+")";}
             if(event->card) {
                 card_text=event->card->deck==DeckKind::chance?"Chance: ":"Community Chest: ";
-                if(event->card->card) card_text+=event->card->card->description;
+                if(event->card->card) {
+                    card_text+=event->card->card->description;
+                    if(controller.waiting_for_card_ack()&&event->actor) {
+                        card_view=CardView{event->card->deck,controller.game().player(*event->actor).setup.name,event->card->card->description};
+                        card_offset=0;ui.reset_focus();
+                    }
+                }
                 else card_text+=event->card->status==CardDrawStatus::chain_limit?"Card chain limit reached":"No available card";
                 entry+=" - "+card_text;
                 if(event->actor) {
@@ -577,12 +631,13 @@ struct Shell {
         const float die=std::min({54.0F,width*0.39F,r.h*0.15F});
         const float gap=8;
         const float dice_left=x+(width-2*die-gap)/2;
-        retro::draw_die(ui,{dice_left,y+14,die,die},dice?dice->first:0);
-        retro::draw_die(ui,{dice_left+die+gap,y+14,die,die},dice?dice->second:0);
+        const auto shown=controller.animated_dice()?controller.animated_dice():dice;
+        retro::draw_die(ui,{dice_left,y+14,die,die},shown?shown->first:0);
+        retro::draw_die(ui,{dice_left+die+gap,y+14,die,die},shown?shown->second:0);
         retro::fit_text(ui,{x,y+16+die,width,13},
             std::to_string(game.completed_moves())+" moves",colors.muted,true);
         const auto context=decision_context(game);
-        std::string current=controller.displayed_token()?"Moving...":controller.end_ack_actor()?
+        std::string current=controller.animated_dice()?"Rolling dice...":controller.displayed_token()?"Moving...":controller.end_ack_actor()?
             "Turn complete: "+game.player(*controller.end_ack_actor()).setup.name:game.phase()==TurnPhase::finished?"Game finished":
             game.phase()==TurnPhase::awaiting_rent_challenge?"Resolving rent...":
             context?"Decision: "+game.player(context->actor).setup.name:"Waiting...";
@@ -677,6 +732,22 @@ struct Shell {
         ui.set_palette(retro::PaletteMode::light_center);
         if(const auto player=retro::draw_players(ui,layout.players,game,appearance)) {
             portfolio_player=player;portfolio_offset=0;show(Modal::portfolio);
+        }
+        if(bill&&controller.preferences().financial_animation) {
+            const auto& players=game.players();
+            const auto position=[&](PlayerId id) {
+                const auto it=std::find_if(players.begin(),players.end(),[&](const auto& p){return p.id==id;});
+                return static_cast<float>(std::distance(players.begin(),it));
+            };
+            const auto panel=layout.players;
+            const float row=std::min(57.0F,(panel.h-45)/static_cast<float>(players.size()));
+            const float t=static_cast<float>(bill->elapsed)/700.0F;
+            const float from=panel.y+18+(position(bill->payment.payer)+0.5F)*row;
+            const float to=panel.y+18+(position(bill->payment.recipient)+0.5F)*row;
+            const float width_bill=std::min(66.0F,panel.w-12);
+            const SDL_FRect note{panel.x+panel.w-width_bill-6,from+(to-from)*t-9,width_bill,18};
+            ui.fill(note,{196,224,176,255});ui.outline(note,{32,104,54,255});
+            retro::fit_text(ui,note,game.board().currency()+std::to_string(bill->payment.amount),{26,70,36,255},true);
         }
         const auto d=layout.detail;
         ui.outline(d);ui.text(d.x+5,d.y+5,"PROPERTY",colors.accent);
@@ -1162,20 +1233,34 @@ struct Shell {
             ui.text(x,y+195,"Window geometry and display settings are remembered.");
         } else if(modal==Modal::sound) {
             (void)ui.checkbox("sound",{x,y,490,24},"Enable sound effects",settings.gameplay.sound);
-            ui.text(x,y+44,"Sound effects arrive in checkpoint 5.9.",retro::muted);
+            int volume=static_cast<int>(settings.gameplay.volume);
+            ui.text(x,y+31,"Master volume (%)");
+            if(ui.numeric("volume",{x+200,y+27,116,28},volume,0,100,5)) settings.gameplay.volume=static_cast<unsigned>(volume);
+            for(std::size_t i=0;i<retro::cue_names.size();++i) {
+                const auto mask=1U<<static_cast<unsigned>(i);
+                bool enabled=(settings.gameplay.sound_mask&mask)!=0;
+                const float col=static_cast<float>(i/6U),row=static_cast<float>(i%6U);
+                if(ui.checkbox("sound-category-"+std::to_string(i),{x+col*254,y+66+row*31,248,27},retro::cue_names[i],enabled))
+                    settings.gameplay.sound_mask=enabled?settings.gameplay.sound_mask|mask:settings.gameplay.sound_mask&~mask;
+            }
+            effects.configure(settings.gameplay);
         } else if(modal==Modal::animation) {
-            (void)ui.checkbox("animations",{x,y,480,24},"Enable presentation animations",settings.gameplay.animations);
-            ui.text(x,y+44,"Token movement is optional; dice effects arrive in 5.9.",retro::muted);
+            (void)ui.checkbox("animations",{x,y,480,24},"Animate token movement",settings.gameplay.animations);
+            (void)ui.checkbox("dice-animation",{x,y+40,480,24},"Animate dice roll",settings.gameplay.dice_animation);
+            (void)ui.checkbox("financial-animation",{x,y+80,480,24},"Animate rent payments",settings.gameplay.financial_animation);
+            ui.text(x,y+124,"Card reading always requires acknowledgment.",retro::muted);
         } else if(modal==Modal::pacing) {
             const std::vector<std::string> speeds{"Very fast","Fast","Normal","Slow","Very slow"};
             auto speed=static_cast<std::size_t>(settings.gameplay.speed);
-            ui.text(x,y,"Presentation speed");
+            ui.text(x,y,"Token movement speed");
             if(ui.dropdown("speed",{x,y+24,248,30},speeds,speed)) settings.gameplay.speed=static_cast<Speed>(speed);
             ui.text(x,y+70,"Auction bid delay (ms; 0 = instant)");
             int auction_delay=static_cast<int>(settings.gameplay.auction_delay_ms);
             if(ui.numeric("auction-delay",{x,y+90,248,30},auction_delay,0,5000,250)) settings.gameplay.auction_delay_ms=static_cast<unsigned>(auction_delay);
-            ui.progress({x,y+180,248,16},static_cast<float>(speed+1)/5);
-            ui.text(x,y+207,"Changes movement and presentation speed, not rules.",retro::muted);
+            ui.text(x,y+140,"AI decision delay (ms; 0 = instant)");
+            int ai_delay=static_cast<int>(settings.gameplay.ai_delay_ms);
+            if(ui.numeric("ai-delay",{x,y+162,248,30},ai_delay,0,5000,250)) settings.gameplay.ai_delay_ms=static_cast<unsigned>(ai_delay);
+            ui.text(x,y+207,"These settings do not change game rules.",retro::muted);
         } else if(modal==Modal::shortcuts) {
             std::vector<std::string> rows;
             for(std::size_t i=0;i<retro::command_count;++i)
@@ -1194,14 +1279,32 @@ struct Shell {
         } else if(modal==Modal::about) {
             ui.text(x,y,"MONOPOLY - independent C++ game");
             ui.text(x,y+24,"SDL3 retro interface toolkit");
-            ui.text(x,y+48,"Checkpoint 5.8 - auctions and debt resolution.");
+            ui.text(x,y+48,"Checkpoint 5.9 - animation, sound and pacing.");
         } else ui.text(x,y,notice,retro::ink,63);
         if(ui.button("close-dialog",{r.x+r.w-120,r.y+r.h-43,100,30},"Close")) close();
         controller.set_preferences(settings.gameplay);
     }
+    void draw_card_acknowledgment() {
+        if(!controller.waiting_for_card_ack()||!card_view) return;
+        const auto area=retro::board_layout(canvas).interior;
+        const float w=std::min(430.0F,area.w-16),h=std::min(235.0F,area.h-16);
+        const SDL_FRect r{area.x+(area.w-w)/2,area.y+(area.h-h)/2,w,h};
+        ui.set_palette(retro::PaletteMode::light_center);
+        ui.fill(r,ui.colors().surface);ui.outline(r,ui.colors().accent);
+        const SDL_Color header=card_view->deck==DeckKind::chance?SDL_Color{219,154,62,255}:SDL_Color{96,174,193,255};
+        ui.fill({r.x+1,r.y+1,r.w-2,29},header);
+        retro::fit_text(ui,{r.x+6,r.y+3,r.w-12,24},card_view->deck==DeckKind::chance?"CHANCE":"COMMUNITY CHEST",{14,24,29,255},true);
+        retro::fit_text(ui,{r.x+8,r.y+34,r.w-16,20},card_view->player,ui.colors().ink,true);
+        const SDL_FRect body{r.x+8,r.y+58,r.w-16,r.h-101};
+        ui.scroll_panel("drawn-card",body,retro::wrap_lines({card_view->text},body.w),card_offset);
+        if(ui.button("acknowledge-card",{r.x+8,r.y+r.h-38,r.w-16,30},"Continue (Space)")) {
+            if(controller.acknowledge_card()) card_view.reset();
+        }
+        ui.set_palette(retro::PaletteMode::dark);
+    }
     void draw(const SDL_Event* event=nullptr,bool present=true) {
         ui.begin(event);ui.clear();
-        ui.interactive(modal==Modal::none && !open_menu && !finance_screen() && !(event && event->type==SDL_EVENT_MOUSE_BUTTON_DOWN && event->button.y<30));
+        ui.interactive(!controller.waiting_for_card_ack() && modal==Modal::none && !open_menu && !finance_screen() && !(event && event->type==SDL_EVENT_MOUSE_BUTTON_DOWN && event->button.y<30));
         if(modal==Modal::new_game) {
             const bool uk=setup.draft().lineup.board==1;
             if(!setup_preview||(setup_preview->board().profile_id()=="uk-classic")!=uk)
@@ -1209,9 +1312,13 @@ struct Shell {
                     std::vector<PlayerSetup>{{"Preview 1",ControllerKind::human,{}},{"Preview 2",ControllerKind::human,{}}},42);
             (void)retro::draw_board(ui,retro::board_layout(canvas),*setup_preview,std::nullopt);
         } else draw_main();
-        ui.interactive(modal==Modal::none);draw_menu();
-        ui.interactive(true);if(modal==Modal::none&&!open_menu&&finance_screen()) draw_finance_screen();
-        draw_modal();
+        if(controller.waiting_for_card_ack()) {
+            ui.interactive(true);draw_card_acknowledgment();
+        } else {
+            ui.interactive(modal==Modal::none);draw_menu();
+            ui.interactive(true);if(modal==Modal::none&&!open_menu&&finance_screen()) draw_finance_screen();
+            draw_modal();
+        }
         if(!ui.help().empty()) {const float y=static_cast<float>(canvas.height)-15;ui.fill({0,y,static_cast<float>(canvas.width),15},retro::background);ui.text(8,y+2,ui.help(),retro::muted,(canvas.width-16)/8);}
         ui.end();
         if(present) require(SDL_RenderPresent(renderer));
@@ -1331,7 +1438,7 @@ void toolkit_smoke(Shell& shell) {
 
     Settings saved;saved.x=140;saved.y=80;saved.positioned=true;saved.width=1440;saved.height=900;
     saved.fullscreen=true;saved.pinned_menu=true;saved.scale=115;
-    saved.gameplay.speed=Speed::slow;saved.gameplay.sound=false;saved.gameplay.animations=false;saved.gameplay.auction_delay_ms=0;
+    saved.gameplay.speed=Speed::slow;saved.gameplay.sound=false;saved.gameplay.animations=false;saved.gameplay.auction_delay_ms=0;saved.gameplay.dice_animation=false;saved.gameplay.financial_animation=false;saved.gameplay.ai_delay_ms=1250;saved.gameplay.volume=40;saved.gameplay.sound_mask=7;
     check(!saved.bind(Command::help,saved.shortcuts[static_cast<std::size_t>(Command::save)]),"Duplicate shortcut accepted");
     check(saved.bind(Command::help,{SDLK_F2,0}),"Valid shortcut rejected");
     const auto dir=std::filesystem::temp_directory_path()/("monopoly-ui-"+std::to_string(SDL_GetPerformanceCounter()));
@@ -1342,7 +1449,7 @@ void toolkit_smoke(Shell& shell) {
     const auto restored=retro::load_settings(file);
     check(restored.x==140&&restored.y==80&&restored.positioned&&restored.width==1440&&restored.height==900&&
         restored.fullscreen&&restored.pinned_menu&&restored.scale==115&&restored.shortcuts==saved.shortcuts&&
-        restored.gameplay.speed==Speed::slow&&!restored.gameplay.sound&&!restored.gameplay.animations&&restored.gameplay.auction_delay_ms==0,"Settings roundtrip failed");
+        restored.gameplay.speed==Speed::slow&&!restored.gameplay.sound&&!restored.gameplay.animations&&restored.gameplay.auction_delay_ms==0&&!restored.gameplay.dice_animation&&!restored.gameplay.financial_animation&&restored.gameplay.ai_delay_ms==1250&&restored.gameplay.volume==40&&restored.gameplay.sound_mask==7,"Settings roundtrip failed");
     saved.scale=95;check(retro::save_settings(file,saved),"Settings replacement failed");
     check(retro::load_settings(file).scale==95,"Settings replacement not persisted");
 
@@ -1903,7 +2010,14 @@ void card_log_smoke(Shell& shell) {
         const auto count=[&] {return std::count_if(shell.game_log.begin(),shell.game_log.end(),
             [&](const auto& line){return line.find("Drawer: Draw card - "+expected)!=std::string::npos;});};
         check(count()==1,"Actual card description missing from game log");
-        shell.tick(0);shell.draw();check(count()==1,"Card log duplicated");
+        check(shell.controller.waiting_for_card_ack()&&shell.card_view.has_value(),"Missing card overlay");
+        const auto bytes=serialize_game(shell.controller.game());
+        shell.tick(10000);shell.draw();check(count()==1,"Card log duplicated");
+        check(serialize_game(shell.controller.game())==bytes,"Card reading advanced gameplay");
+        SDL_KeyboardEvent key{};key.key=SDLK_SPACE;key.repeat=true;
+        check(shell.keyboard(key)&&shell.controller.waiting_for_card_ack(),"Repeated key acknowledged card");
+        key.repeat=false;check(shell.keyboard(key)&&!shell.controller.waiting_for_card_ack(),"Space did not acknowledge card");
+        check(serialize_game(shell.controller.game())==bytes,"Acknowledgment also advanced turn");
     }
     shell.restart();
 }

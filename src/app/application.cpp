@@ -126,21 +126,32 @@ std::optional<Money> visible_net_worth(const GameState& game, PlayerId player) {
 }
 
 Controller::Controller(GameState game, Preferences preferences, TurnFlow flow)
-    : game_(std::move(game)), preferences_(preferences), flow_(flow) {}
+    : game_(std::move(game)), preferences_(preferences), flow_(flow) {
+    if(game_.last_debt_settlement()) last_settlement_id_=game_.last_debt_settlement()->obligation.id;
+}
 
 void Controller::replace_game(GameState game) {
     game_ = std::move(game);
     events_.clear();
+    card_ack_=false;last_settlement_id_.reset();
+    if(game_.last_debt_settlement()) last_settlement_id_=game_.last_debt_settlement()->obligation.id;
     end_ack_.reset();close_transaction();paused_=pause_requested_=false;
     skip_delay();
 }
 void Controller::skip_delay() noexcept {
     delay_ms_=0;
+    dice_remaining_ms_=0;
     travel_.reset();
 }
 void Controller::set_preferences(Preferences preferences) noexcept {
     preferences_=preferences;
-    if(travel_&&(!preferences.animations||movement_step_ms(preferences.speed)==0)) skip_delay();
+    if(travel_&&(!preferences.animations||movement_step_ms(preferences.speed)==0)) {
+        const auto left=travel_->step_ms*(travel_->frames.size()-1)-travel_->elapsed_ms;
+        delay_ms_-=std::min(delay_ms_,left);travel_.reset();
+    }
+    if(!preferences.dice_animation) {
+        delay_ms_-=std::min(delay_ms_,dice_remaining_ms_);dice_remaining_ms_=0;
+    }
 }
 std::optional<TokenPosition> Controller::displayed_token() const noexcept {
     if(!travel_) return std::nullopt;
@@ -148,7 +159,18 @@ std::optional<TokenPosition> Controller::displayed_token() const noexcept {
     if(index>=travel_->frames.size()-1) return std::nullopt;
     return travel_->frames[static_cast<std::size_t>(index)];
 }
-bool Controller::ready() const noexcept { return events_.empty() && delay_ms_ == 0; }
+bool Controller::ready() const noexcept { return !card_ack_ && events_.empty() && delay_ms_ == 0; }
+bool Controller::acknowledge_card() noexcept {
+    if(!card_ack_ || !events_.empty()) return false;
+    card_ack_=false;return true;
+}
+std::optional<DiceRoll> Controller::animated_dice() const noexcept {
+    if(!dice_remaining_ms_) return std::nullopt;
+    const auto frame=(dice_duration_ms-dice_remaining_ms_)/70U;
+    const auto sides=game_.rules().dice_sides;
+    return DiceRoll{static_cast<std::uint32_t>((frame*5U+1U)%sides+1U),
+        static_cast<std::uint32_t>((frame*3U+frame/2U+4U)%sides+1U)};
+}
 
 std::vector<DecisionAction> Controller::human_actions() const {
     if (!ready() || paused_ || transaction_open_ || end_ack_) return {};
@@ -205,28 +227,77 @@ void Controller::record(const Snapshot& before, std::optional<PlayerId> actor,
     // Host-only rent challenge timing must never be announced as a cheat.
     if (action == D::attempt_rent_cheat || action == D::challenge_rent_cheat)
         action = D::resolve_owned;
-    events_.push_back({actor, action, details.dice, details.movement, before, snapshot(game_),
-        action==D::draw_card||action==D::card_draw_chance?game_.last_card_draw():std::nullopt,details.trade_reason,bid_amount});
-    delay_ms_ = delay_for(preferences_, auction);
+    const auto card=action==D::draw_card||action==D::card_draw_chance?game_.last_card_draw():std::nullopt;
+    std::optional<TravelPath> path;
+    const auto count=game_.board().spaces().size();
+    if(actor) {
+        const auto old=std::find_if(before.players.begin(),before.players.end(),[&](const auto& p){return p.id==*actor;});
+        const auto& player=game_.player(*actor);
+        if(old!=before.players.end()) {
+            if(details.movement&&details.movement->forward_distance&&*details.movement->forward_distance>0) {
+                const auto& move=*details.movement;
+                path=TravelPath{*actor,move.from,player.location,TravelKind::forward,*move.forward_distance,player.jailed};
+            } else if(card&&card->card) {
+                const auto& definition=*card->card;
+                const auto from=game_.board().position_of(old->location);
+                auto destination=game_.board().position_of(player.location);
+                if(definition.action==CardAction::forward || definition.action==CardAction::next_railroad ||
+                   definition.action==CardAction::next_utility) {
+                    if(definition.target) destination=game_.board().position_of(*definition.target);
+                    auto steps=(destination+count-from)%count;
+                    if(!steps) steps=count;
+                    path=TravelPath{*actor,old->location,player.location,TravelKind::forward,steps,player.jailed};
+                } else if(definition.action==CardAction::backward) {
+                    path=TravelPath{*actor,old->location,player.location,TravelKind::backward,
+                        static_cast<std::size_t>(definition.amount),player.jailed};
+                } else if(definition.action==CardAction::jail) {
+                    path=TravelPath{*actor,old->location,player.location,TravelKind::direct,0,true};
+                }
+            }
+            if(!path&&(old->location!=player.location||old->jailed!=player.jailed))
+                path=TravelPath{*actor,old->location,player.location,TravelKind::direct,0,player.jailed};
+        }
+    }
+    std::optional<RentPayment> payment;
+    if(const auto& settlement=game_.last_debt_settlement();settlement&&last_settlement_id_!=settlement->obligation.id) {
+        last_settlement_id_=settlement->obligation.id;
+        const auto& obligation=settlement->obligation;
+        if(obligation.cause==PaymentCause::rent&&obligation.recipient&&settlement->paid>0)
+            payment=RentPayment{obligation.payer,*obligation.recipient,settlement->paid};
+    }
+    events_.push_back({actor,action,details.dice,details.movement,before,snapshot(game_),
+        card,details.trade_reason,bid_amount,path,payment});
+    card_ack_=flow_==TurnFlow::interactive&&card&&card->card;
+    delay_ms_=delay_for(preferences_,auction);
+    if(flow_==TurnFlow::interactive&&!auction&&actor) {
+        // Routine payments are immediate; AI deliberation has its own delay.
+        const bool routine=action==D::resolve_owned||action==D::resolve_tax||action==D::tax_flat||
+            action==D::tax_percentage||action==D::debt_pay||action==D::continue_turn;
+        if(routine) delay_ms_=0;
+        else if(game_.player(*actor).setup.controller!=ControllerKind::human) delay_ms_=preferences_.ai_delay_ms;
+        else delay_ms_=preferences_.animations&&preferences_.speed!=Speed::very_fast?300:0;
+    }
+    dice_remaining_ms_=details.dice&&preferences_.dice_animation?dice_duration_ms:0;
+    delay_ms_+=dice_remaining_ms_;
     travel_.reset();
     const auto step=preferences_.animations?movement_step_ms(preferences_.speed):0;
-    if(!auction&&step&&details.movement&&details.movement->forward_distance&&*details.movement->forward_distance>0) {
-        const auto& move=*details.movement;
-        const auto old=std::find_if(before.players.begin(),before.players.end(),
-            [&](const auto& p){return p.id==move.player;});
+    if(!auction&&step&&path) {
+        const auto old=std::find_if(before.players.begin(),before.players.end(),[&](const auto& p){return p.id==path->player;});
         if(old!=before.players.end()) {
             Travel travel;
             travel.step_ms=step;
-            travel.frames.push_back({move.player,move.from,old->jailed});
-            const auto start=game_.board().position_of(move.from);
-            const auto count=game_.board().spaces().size();
-            for(std::size_t i=1;i<=*move.forward_distance;++i)
-                travel.frames.push_back({move.player,game_.board().at_position((start+i)%count).id,false});
-            const auto& player=game_.player(move.player);
-            if(travel.frames.back().location!=player.location||player.jailed)
-                travel.frames.push_back({move.player,player.location,player.jailed});
-            delay_ms_+=step*(travel.frames.size()-1);
-            travel_=std::move(travel);
+            travel.frames.push_back({path->player,path->from,old->jailed});
+            const auto start=game_.board().position_of(path->from);
+            for(std::size_t i=1;i<=path->steps;++i) {
+                const auto position=path->kind==TravelKind::backward?(start+count-i%count)%count:(start+i)%count;
+                travel.frames.push_back({path->player,game_.board().at_position(position).id,false});
+            }
+            if(travel.frames.back().location!=path->destination||travel.frames.back().jailed!=path->jailed)
+                travel.frames.push_back({path->player,path->destination,path->jailed});
+            if(travel.frames.size()>1) {
+                delay_ms_+=step*(travel.frames.size()-1);
+                travel_=std::move(travel);
+            }
         }
     }
 }
@@ -353,6 +424,7 @@ bool Controller::respond_trade(PlayerId actor,std::uint64_t offer_id,bool accept
     game_=std::move(next);record(before,actor,accept?D::trade_accept:D::trade_reject,{},false);return true;
 }
 bool Controller::advance() {
+    if(card_ack_) return acknowledge_card();
     if(paused_||transaction_open_) return false;
     if(!ready()) {
         if(!auction_phase(game_.phase())) skip_delay();
@@ -371,11 +443,13 @@ bool Controller::advance() {
 
 void Controller::update(std::uint64_t elapsed_ms) {
     settle_host_requests();
-    if(paused_||transaction_open_) return;
+    if(paused_||transaction_open_||card_ack_) return;
+    const auto dice_elapsed=std::min(dice_remaining_ms_,elapsed_ms);
+    dice_remaining_ms_-=dice_elapsed;
     delay_ms_ -= std::min(delay_ms_, elapsed_ms);
     if(travel_) {
         const auto duration=travel_->step_ms*(travel_->frames.size()-1);
-        travel_->elapsed_ms+=std::min(elapsed_ms,duration-travel_->elapsed_ms);
+        travel_->elapsed_ms+=std::min(elapsed_ms-dice_elapsed,duration-travel_->elapsed_ms);
         if(travel_->elapsed_ms==duration) travel_.reset();
     }
     // Host time advances independently of animation speed and input locks.
