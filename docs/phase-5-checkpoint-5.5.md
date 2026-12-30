@@ -112,6 +112,15 @@ repetition are reserved for 5.9.
 The approved light-center visual correction uses white backgrounds in the
 Players, Turn and Property areas, light grey information panels and controls,
 black primary text, muted dark grey secondary text, dark teal headings and
-amber focus outlines. Perimeter colors, ownership fills, menus and dialogs
-retain the dark palette. SDL smoke checks actual rendered pixels for the
+amber focus outlines. Perimeter colors, ownership fills, menus and other
+in-game dialogs retain the dark palette. SDL smoke checks actual rendered pixels for the
 light/dark separation and that the palette does not leak into dialogs.
+
+
+The New Game screen and all its rule/preset pages now use the same light
+palette, retaining the dark surrounding board. Escape exits fullscreen
+before any dialog cancellation or shortcut routing, preserves the current
+draft or active game, and ignores key repeat. Windowed cancellation and the
+configurable fullscreen toggle remain unchanged. SDL smoke checks the setup
+and rule/preset palette, and exercises the F11/Escape transition without
+discarding the New Game configuration.

@@ -10,8 +10,8 @@ inline constexpr SDL_Color background{0,0,0,255}, panel{12,17,23,255},
     border{111,125,139,255}, ink{230,230,224,255}, muted{137,145,153,255},
     accent{114,220,185,255}, focus_color{255,211,117,255};
 
-// The perimeter and dialogs retain the original dark palette. The gameplay
-// information panels use a distinct, high-contrast light palette.
+// The perimeter and in-game dialogs retain the original dark palette. The
+// gameplay information panels and New Game pages use the light palette.
 struct Palette {
     SDL_Color surface, control, border, ink, muted, accent, focus, selected_ink, text_selection;
 };
@@ -43,7 +43,8 @@ public:
     void fill(SDL_FRect rect, SDL_Color color);
     void outline(SDL_FRect rect, SDL_Color color);
     void outline(SDL_FRect rect) { outline(rect,colors().border); }
-    void text(float x,float y,std::string_view value,SDL_Color color=ink,int max_chars=0);
+    void text(float x,float y,std::string_view value,SDL_Color color,int max_chars=0);
+    void text(float x,float y,std::string_view value) { text(x,y,value,colors().ink); }
     void text_scaled(float x,float y,std::string_view value,SDL_Color color,float scale);
     // Custom-rendered controls use the same event consumption/focus system.
     bool hit(std::string_view id,SDL_FRect rect,std::string_view help={});

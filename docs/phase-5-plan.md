@@ -93,7 +93,7 @@ The menu bar is normally hidden, revealed by Alt or moving the mouse to the uppe
 | Shortcut     | Action                          |
 | ------------ | ------------------------------- |
 | Space        | Contextual gameplay progression |
-| Escape       | Close or cancel current dialog  |
+| Escape       | Exit fullscreen first; otherwise close or cancel current dialog |
 | Alt          | Reveal menu bar                 |
 | Ctrl+N       | New game                        |
 | Ctrl+O       | Load game                       |
@@ -196,7 +196,7 @@ Doubles, jail decisions, card choices, Speed Die decisions and other exceptional
 
 The 5.5 desktop correction ensures both Chance and Community Chest edition selectors wrap through the available editions in either direction, omitting Custom when its own deck has not been loaded. Imported custom definitions remain available for reselection within the current New Game draft without being embedded in built-in deck settings. Actual drawn card descriptions from both human and AI turns must appear in the game log. The separate graphical card acknowledgement is scheduled for 5.9.
 
-The approved gameplay layout uses a white center (Players, Turn, Property) with black text, light grey controls, dark teal headings and amber focus outlines. Retain the existing dark board perimeter, player ownership colors, menu bar and dialogs.
+The approved gameplay layout uses a white center (Players, Turn, Property) with black text, light grey controls, dark teal headings and amber focus outlines. The New Game screen, rule categories and preset pages use the same light palette. Retain the existing dark board perimeter, player ownership colors, menu bar and other in-game dialogs.
 
 Holding Space must never advance multiple gameplay stages. Repeated keyboard events are ignored where a fresh deliberate press is required.
 

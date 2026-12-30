@@ -71,7 +71,8 @@ bool Ui::hit(std::string_view id,SDL_FRect r,std::string_view help) {
     return pressed||(focused(id)&&key(SDLK_RETURN));
 }
 void Ui::dialog(SDL_FRect r,std::string_view title) {
-    fill(r,colors().control);outline(r,colors().accent);fill({r.x+1,r.y+1,r.w-2,22},colors().border);
+    fill(r,palette_mode_==PaletteMode::light_center?colors().surface:colors().control);
+    outline(r,colors().accent);fill({r.x+1,r.y+1,r.w-2,22},colors().border);
     text(r.x+10,r.y+8,title,colors().selected_ink,static_cast<int>((r.w-20)/8));
 }
 bool Ui::target(std::string_view id,SDL_FRect r,bool enabled,std::string_view help) {

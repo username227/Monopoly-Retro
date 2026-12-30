@@ -280,15 +280,21 @@ NewGameScreen::Result NewGameScreen::draw(Ui& ui,Canvas canvas) {
     const float w=std::min(static_cast<float>(canvas.width)-18,std::max(620.0F,l.interior.w-8));
     const float h=std::min(static_cast<float>(canvas.height)-24,std::max(432.0F,l.interior.h-8));
     const SDL_FRect area{(static_cast<float>(canvas.width)-w)/2,(static_cast<float>(canvas.height)-h)/2,w,h};
-    if(page_==Page::main) return main(ui,area);
-    if(page_==Page::category) category(ui,area);else if(page_==Page::choose_preset) pick_preset(ui,area);else preset_dialog(ui,area);
-    return Result::none;
+    ui.set_palette(PaletteMode::light_center);
+    ui.fill(l.interior,ui.colors().surface);
+    auto result=Result::none;
+    if(page_==Page::main) result=main(ui,area);
+    else if(page_==Page::category) category(ui,area);
+    else if(page_==Page::choose_preset) pick_preset(ui,area);
+    else preset_dialog(ui,area);
+    ui.set_palette(PaletteMode::dark);
+    return result;
 }
 NewGameScreen::Result NewGameScreen::main(Ui& ui,SDL_FRect r) {
-    ui.fill(r,panel);ui.outline(r,accent);
-    ui.fill({r.x+1,r.y+1,r.w-2,24},background);
-    ui.text_scaled(r.x+(r.w-8*12.0F)/2,r.y+5,"NEW GAME",accent,1.5F);
-    ui.fill({r.x+1,r.y+25,r.w-2,1},border);
+    ui.fill(r,ui.colors().surface);ui.outline(r,ui.colors().accent);
+    ui.fill({r.x+1,r.y+1,r.w-2,24},ui.colors().control);
+    ui.text_scaled(r.x+(r.w-8*12.0F)/2,r.y+5,"NEW GAME",ui.colors().accent,1.5F);
+    ui.fill({r.x+1,r.y+25,r.w-2,1},ui.colors().border);
     const float x=r.x+12,w=r.w-24,y=r.y+30;
     ui.text(x,y+7,"Board:");
     (void)ui.cycle("setup-board",{x+64,y,w*0.32F,24},{"USA - Classic","UK - Classic"},draft_.lineup.board);
@@ -300,7 +306,7 @@ NewGameScreen::Result NewGameScreen::main(Ui& ui,SDL_FRect r) {
     const std::array<float,6> cols{x,x+name,x+name+control,x+name+control+persona,x+name+control+persona+difficulty,x+name+control+persona+difficulty+color};
     const std::array<float,6> widths{name,control,persona,difficulty,color,shape};
     const std::array<const char*,6> labels{"Player name","Control","Personality","Level","Color","Token"};
-    for(std::size_t j=0;j<cols.size();++j) ui.text(cols[j]+3,top,labels[j],accent);
+    for(std::size_t j=0;j<cols.size();++j) ui.text(cols[j]+3,top,labels[j],ui.colors().accent);
     for(std::size_t i=0;i<draft_.lineup.count;++i) {
         auto& s=draft_.lineup.seats[i];
         const float yy=top+head+static_cast<float>(i)*row;
@@ -344,8 +350,8 @@ NewGameScreen::Result NewGameScreen::main(Ui& ui,SDL_FRect r) {
             if(i<7) {select_category(static_cast<C>(i));ui.reset_focus();return Result::none;}
             draft_.rules={};reset_loaded_custom();preset_index_=1;status_="Factory rules restored";
         }
-        fit_text(ui,{b.x+2,b.y+2,b.w-4,12},short_labels[i],ink,true);
-        fit_text(ui,{b.x+2,b.y+15,b.w-4,12},second[i],ink,true);
+        fit_text(ui,{b.x+2,b.y+2,b.w-4,12},short_labels[i],ui.colors().ink,true);
+        fit_text(ui,{b.x+2,b.y+15,b.w-4,12},second[i],ui.colors().ink,true);
     }
     const float bottom=r.y+r.h-32;
     if(ui.button("save-all-default",{x,bottom,w*0.32F,24},"Save All as Default")) {
@@ -357,15 +363,15 @@ NewGameScreen::Result NewGameScreen::main(Ui& ui,SDL_FRect r) {
     if(ui.button("setup-cancel",{x+w*0.50F,bottom,w*0.20F,24},"Cancel")) return Result::cancel;
     const SDL_FRect start{x+w*0.72F,bottom,w*0.28F,24};
     const bool begin=ui.button("setup-start",start,"");
-    ui.fill({start.x+2,start.y+2,start.w-4,start.h-4},{24,76,40,255});
-    fit_text(ui,{start.x+4,start.y+2,start.w-8,start.h-4},"START GAME",ink,true);
+    ui.fill({start.x+2,start.y+2,start.w-4,start.h-4},{205,233,213,255});
+    fit_text(ui,{start.x+4,start.y+2,start.w-8,start.h-4},"START GAME",ui.colors().ink,true);
     if(begin) {
         try {pending_game_=draft_.build();return Result::start;}
         catch(const std::exception& e){status_=e.what();}
     }
     const auto summary=status_.empty()&&draft_.rules.cheating_enabled?
         "Rent evasion enabled: payment delays can be challenged by the owner. Up to "+std::to_string(draft_.rules.max_cheat_attempts)+" attempts per seat; at most one human.":status_;
-    fit_text(ui,{x,category_y+67,w,std::max(13.0F,bottom-category_y-70)},summary,focus_color);
+    fit_text(ui,{x,category_y+67,w,std::max(13.0F,bottom-category_y-70)},summary,ui.colors().focus);
     return Result::none;
 }
 void NewGameScreen::category(Ui& ui,SDL_FRect r) {
@@ -382,7 +388,7 @@ void NewGameScreen::category(Ui& ui,SDL_FRect r) {
         if(apply_field()) {field_index_=next;refresh_value();}
     }
     const auto& f=rule_fields()[category_fields_[field_index_]];
-    fit_text(ui,{x,edit_y,w,15},f.label,accent);
+    fit_text(ui,{x,edit_y,w,15},f.label,ui.colors().accent);
     if(f.choices.empty()) {
         (void)ui.entry("rule-value",{x,edit_y+18,w*0.65F,26},value_,24);
         if(ui.button("apply-rule",{x+w*0.67F,edit_y+18,w*0.33F,26},"Apply Value")) (void)apply_field();
@@ -403,7 +409,7 @@ void NewGameScreen::category(Ui& ui,SDL_FRect r) {
     if(help.empty()&&category_==C::special) help="Luck is authorized via Advanced Game Controls; per-player luck editing is separate.";
     if(help.empty()&&category_==C::advanced)
         help="Advanced controls permit explicit game-state edits and audit logging.";
-    fit_text(ui,{x,edit_y+47,w,34},help,focus_color);
+    fit_text(ui,{x,edit_y+47,w,34},help,ui.colors().focus);
     const float bw=(w-12)/4;
     if(ui.button("rule-ok",{x,button_y,bw,24},"OK")) {
         if(apply_field()) try {
@@ -448,9 +454,9 @@ void NewGameScreen::preset_dialog(Ui& ui,SDL_FRect r) {
     const bool named=preset_index_>=base_count&&preset_index_-base_count<presets_.size();
     ui.dialog(r,page_==Page::save_preset?"Save named preset":page_==Page::rename_preset?"Rename preset":page_==Page::import_preset?"Import rule configuration":"Delete preset");
     const float x=r.x+16,y=r.y+50,w=r.w-32;
-    if(page_==Page::delete_preset) fit_text(ui,{x,y,w,48},"Delete saved preset "+preset_name_+"? Active rules are unchanged.",ink);
+    if(page_==Page::delete_preset) fit_text(ui,{x,y,w,48},"Delete saved preset "+preset_name_+"? Active rules are unchanged.",ui.colors().ink);
     else {ui.text(x,y,page_==Page::import_preset?"Path to native rule configuration:":"Preset name:");(void)ui.entry("preset-name",{x,y+20,w,28},preset_name_,page_==Page::import_preset?1024U:48U);}
-    fit_text(ui,{x,y+65,w,40},status_,focus_color);
+    fit_text(ui,{x,y+65,w,40},status_,ui.colors().focus);
     if(ui.button("preset-cancel",{x,r.y+r.h-36,w*0.45F,26},"Cancel")) {page_=Page::main;ui.reset_focus();status_.clear();return;}
     if(ui.button("preset-confirm",{x+w*0.52F,r.y+r.h-36,w*0.48F,26},page_==Page::delete_preset?"Delete":"Save")) {
         try {

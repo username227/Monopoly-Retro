@@ -134,11 +134,15 @@ struct Shell {
         int w{},h{};if(SDL_GetWindowSize(window,&w,&h)) {settings.width=w;settings.height=h;}
         int x{},y{};if(SDL_GetWindowPosition(window,&x,&y)) {settings.x=x;settings.y=y;settings.positioned=true;}
     }
-    void set_fullscreen() {
-        if(!settings.fullscreen) window_state();
-        if(SDL_SetWindowFullscreen(window,!settings.fullscreen)) settings.fullscreen=!settings.fullscreen;
+    [[nodiscard]] bool fullscreen_active() const {
+        return settings.fullscreen||(SDL_GetWindowFlags(window)&SDL_WINDOW_FULLSCREEN)!=0;
+    }
+    void set_fullscreen(bool enabled) {
+        if(enabled&&!fullscreen_active()) window_state();
+        if(SDL_SetWindowFullscreen(window,enabled)) settings.fullscreen=enabled;
         else {notice=SDL_GetError();show(Modal::notice);}
     }
+    void set_fullscreen() {set_fullscreen(!fullscreen_active());}
     void show(Modal m) {
         if(modal==Modal::transaction&&m!=Modal::transaction) controller.close_transaction();
         modal=m;open_menu.reset();menu_key=false;capture=false;ui.reset_focus();help_offset=0;
@@ -245,7 +249,10 @@ struct Shell {
     }
     bool keyboard(const SDL_KeyboardEvent& e) {
         // Repeated editing keys must reach the field; other controls retain single-press activation.
-        if(e.repeat) return !ui.editing() || capture;
+        if(e.repeat) return e.key==SDLK_ESCAPE || !ui.editing() || capture;
+        // Escape always leaves fullscreen before any dialog/shortcut handling.
+        // A second deliberate press in windowed mode can cancel as usual.
+        if(e.key==SDLK_ESCAPE&&fullscreen_active()) {set_fullscreen(false);return true;}
         if(ui.editing() && (e.key==SDLK_BACKSPACE||e.key==SDLK_DELETE||e.key==SDLK_LEFT||e.key==SDLK_RIGHT||
             e.key==SDLK_HOME||e.key==SDLK_END||((e.mod&SDL_KMOD_CTRL)!=0 &&
             (e.key==SDLK_A||e.key==SDLK_C||e.key==SDLK_X||e.key==SDLK_V)))) return false;
@@ -634,7 +641,7 @@ struct Shell {
             }
             ui.text(x,y+245,binding_status,retro::accent,62);
         } else if(modal==Modal::help) {
-            std::vector<std::string> hints{"Keyboard and mouse controls","Tab / Shift+Tab: move focus","Enter: activate focused control","Up / Down: select list item","Mouse: select and click controls","Menu: Alt or move pointer to top edge",""};
+            std::vector<std::string> hints{"Keyboard and mouse controls","Tab / Shift+Tab: move focus","Enter: activate focused control","Up / Down: select list item","Mouse: select and click controls","Menu: Alt or move pointer to top edge","Escape: leave fullscreen first",""};
             for(std::size_t i=0;i<retro::command_count;++i)
                 hints.push_back(retro::chord_name(settings.shortcuts[i])+" : "+std::string(retro::command_name(static_cast<Command>(i))));
             ui.scroll_panel("help-text",{x,y,512,263},hints,help_offset);
@@ -850,7 +857,58 @@ void center_palette_smoke(Shell& shell) {
     expect_pixel(surface.get(),layout.interior.x+9,layout.interior.y+40,
         retro::panel,"Portfolio dialog must remain dark");
     shell.close();
+
+    shell.open_setup();
+    shell.draw(nullptr,false);
+    surface=capture();
+    const float setup_w=std::min(static_cast<float>(shell.canvas.width)-18,std::max(620.0F,layout.interior.w-8));
+    const float setup_h=std::min(static_cast<float>(shell.canvas.height)-24,std::max(432.0F,layout.interior.h-8));
+    const float setup_x=(static_cast<float>(shell.canvas.width)-setup_w)/2;
+    const float setup_y=(static_cast<float>(shell.canvas.height)-setup_h)/2;
+    expect_pixel(surface.get(),setup_x+5,setup_y+45,retro::center_palette.surface,"New Game background must be white");
+    expect_pixel(surface.get(),setup_x+8,setup_y+12,retro::center_palette.control,"New Game heading must be light grey");
+    expect_pixel(surface.get(),layout.cells[20].x+10,layout.cells[20].y+10,retro::background,"New Game perimeter must remain dark");
+    check(&shell.ui.colors()==&retro::dark_palette,"Setup palette leaked after rendering");
+    const float category_y=setup_y+30+31+18+6*26+5+33;
+    SDL_Event click{};click.type=SDL_EVENT_MOUSE_BUTTON_DOWN;click.button.button=SDL_BUTTON_LEFT;
+    click.button.x=setup_x+25;click.button.y=category_y+10;
+    shell.draw(&click,false);
+    shell.draw(nullptr,false);
+    surface=capture();
+    expect_pixel(surface.get(),setup_x+5,setup_y+45,retro::center_palette.surface,"Rules page background must be white");
+    expect_pixel(surface.get(),setup_x+setup_w-30,setup_y+100,retro::center_palette.control,"Rules list must be light grey");
+    check(shell.setup.cancel_page(shell.ui),"Expected rule category to be open");
+    shell.draw(nullptr,false);
+    click.button.x=setup_x+130;
+    // Preset row is 33 logical pixels above the category buttons.
+    click.button.y=category_y-33+10;
+    shell.draw(&click,false);shell.draw(nullptr,false);
+    surface=capture();
+    expect_pixel(surface.get(),setup_x+5,setup_y+45,retro::center_palette.surface,"Preset page background must be white");
+    check(shell.setup.cancel_page(shell.ui),"Expected preset chooser to be open");
+    shell.close();
     shell.settings.pinned_menu=pinned;
+    shell.restart();
+}
+
+void fullscreen_escape_smoke(Shell& shell) {
+    shell.restart();
+    shell.open_setup();
+    const auto lineup=shell.setup.draft().lineup;
+    SDL_KeyboardEvent key{};key.key=SDLK_F11;
+    check(shell.keyboard(key)&&shell.settings.fullscreen,"F11 failed to enter fullscreen");
+    require(SDL_SyncWindow(shell.window));
+    key.key=SDLK_ESCAPE;
+    check(shell.keyboard(key)&&!shell.settings.fullscreen,"Escape failed to exit fullscreen");
+    require(SDL_SyncWindow(shell.window));
+    check(!shell.fullscreen_active(),"Native fullscreen flag remained set");
+    check(shell.modal==Modal::new_game&&shell.setup.draft().lineup==lineup&&shell.running,
+        "Fullscreen Escape cancelled New Game");
+    key.repeat=true;
+    check(shell.keyboard(key)&&shell.modal==Modal::new_game,"Held Escape cancelled setup");
+    key.repeat=false;
+    check(shell.keyboard(key)&&shell.modal==Modal::none,"Windowed Escape failed to cancel setup");
+    shell.resize();
     shell.restart();
 }
 
@@ -1264,6 +1322,7 @@ int run(bool smoke) {
         shell.close();shell.command(Command::menu);shell.draw();
         toolkit_smoke(shell);
         center_palette_smoke(shell);
+        fullscreen_escape_smoke(shell);
         board_smoke(shell);
         movement_smoke(shell);
         flow_smoke(shell);
