@@ -45,6 +45,7 @@ struct TradeOpportunity {
     DecisionContext context;
     std::vector<TradeQuote> quotes;
     unsigned bank_owned_deed_percent{}; // public supply of unpurchased deeds
+    std::array<std::optional<Money>,10> cheapest_bank_deed{}; // public asking price by canonical group
 };
 
 inline constexpr std::uint32_t ai_trade_round_limit=4;

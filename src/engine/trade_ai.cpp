@@ -55,7 +55,7 @@ Money group_value(const TradeGroupFacts& g,const AiPersonality& p,const Advanced
     Money base=percent(g.price,w);
     const auto tuning=detail::strategy(p.difficulty,s.stupid);
     Money premium=0;
-    if(complete(g)) premium=percent(base,tuning.trade_complete+(g.group==GroupId::railroad?tuning.trade_railroad:0U));
+    if(complete(g)) premium=percent(base,tuning.trade_complete);
     else if(g.owned>1) premium=percent(base,tuning.trade_partial);
     // Actual group-wide potential rent plus tracked capital basis. In
     // particular, do not conceal a redistribution rent loss behind a face cap.
@@ -127,37 +127,49 @@ Money bargaining_margin(const TradeQuote& q,const AiPersonality& p,const Advance
     return q.negotiation_round>=3U?std::max(Money{1},initial/2):initial;
 }
 
-// Initiative is more selective than responding to a genuine offer. A sale
-// should relieve an actual liquidity shortage, and a purchase/exchange should
-// advance an existing group, not merely exploit preference-weight noise.
-// Relative surplus is measured in whole currency units, not moves or clocks.
+// A completed street group offers a different strategic opportunity from
+// passive railroad/utility rent: immediately fundable construction.
+bool productive_completion(const TradeSideFacts& side) {
+    for(std::size_t i=0;i<side.before.groups.size();++i) {
+        const auto& after=side.after.groups[i];
+        if(!complete(side.before.groups[i]) && complete(after) &&
+           after.group!=GroupId::railroad && after.group!=GroupId::utility &&
+           after.affordable_development_gain>0) return true;
+    }
+    return false;
+}
+
+// Initiative is more selective than responding to a genuine offer. Consider
+// what the player could acquire at face value by continuing ordinary play,
+// using only public unowned deeds and cash above the player's reserve.
 bool worth_initiating(const TradeQuote& q, const TradeEvaluation& own,
-                      const TradeEvaluation& peer, unsigned bank_owned_deed_percent) {
+                      const TradeEvaluation& peer, const TradeOpportunity& market) {
     if(q.action.kind!=D::trade_propose || own.debt_funded) return true;
     const auto& us=q.actor;
     const auto& them=q.peer;
-    const bool completion=newly_completed(us)>0;
-    bool progress=false;
+    const bool completion=productive_completion(us);
+    bool blocked_progress=false;
+    const auto capital=std::max(Money{0},us.before.cash-us.before.reserve);
     for(std::size_t i=0;i<us.before.groups.size();++i) {
         const auto& before=us.before.groups[i];const auto& after=us.after.groups[i];
-        if(before.owned>0 && after.owned>before.owned && after.owned>=2U)
-            progress=true;
+        if(after.owned<=before.owned || (before.owned==0 && !complete(after))) continue;
+        // If buying an unowned deed can advance this same group while
+        // preserving reserves, retain that option rather than initiating a
+        // speculative exchange. A complete group cannot have this alternative.
+        const auto& bank_price=market.cheapest_bank_deed[i];
+        if(complete(after) || !bank_price || *bank_price>capital) blocked_progress=true;
     }
     const auto shortage=shortfall(us.before.cash,us.before.reserve);
     const auto improvement=shortage-shortfall(us.after.cash,us.after.reserve);
     try {
-        // A meaningful reduction in a real shortage, not just a cash sale.
         const auto relief=shortage>0 && improvement>=
             std::min(shortage,std::max(Money{1},percent(q.negotiation_value,25)));
-        if(!completion && !progress && !relief) return false;
-        const bool reciprocal=completion && newly_completed(them)>0;
-        // When the bank still has abundant deeds, preserve cash and portfolio
-        // flexibility: buying at face value is a better alternative to most
-        // marginal negotiated acquisitions. The opportunity cost falls
-        // smoothly as supply dries up, rather than after a fixed turn count.
-        // Reciprocal completions are exceptional opportunities; keep them
-        // available even early, as well as genuinely funded debt rescues.
-        const auto supply=static_cast<Money>(std::min(100U,bank_owned_deed_percent));
+        if(!completion && !blocked_progress && !relief) return false;
+        const bool reciprocal=completion && productive_completion(them);
+        // When many deeds remain, acquiring them without giving a rival
+        // assets is valuable. Only reciprocal fundable street completions
+        // bypass the market premium; passive rent sets do not.
+        const auto supply=static_cast<Money>(std::min(100U,market.bank_owned_deed_percent));
         const auto availability=supply*supply;
         const Money own_premium=reciprocal?0:((completion?12:relief?6:20)*availability)/10000;
         const Money peer_premium=reciprocal?0:((relief?4:8)*availability)/10000;
@@ -616,7 +628,13 @@ std::optional<TradeOpportunity> trade_opportunity(const GameState& g) {
     for(const auto& space:g.board().spaces()) {
         if(!space.deed) continue;
         ++deeds;
-        if(!g.property(space.id).owner) ++bank_owned;
+        if(!g.property(space.id).owner) {
+            ++bank_owned;
+            if(supported_group(space.deed->group)) {
+                auto& price=result.cheapest_bank_deed[index(space.deed->group)];
+                if(!price || space.deed->price<*price) price=space.deed->price;
+            }
+        }
     }
     if(deeds!=0U) result.bank_owned_deed_percent=static_cast<unsigned>(
         100ULL*bank_owned/deeds);
@@ -689,7 +707,7 @@ std::optional<DecisionAction> RuleBasedTradePolicy::choose_with_trade(const AiPe
         // Estimate counterpart from public assets/reserve, never their real
         // personality or settings. They remain free to reject or counter.
         const auto other=score(q,neutral,neutral_settings,true);
-        if(!other.acceptable || !worth_initiating(q,own,other,op.bank_owned_deed_percent)) continue;
+        if(!other.acceptable || !worth_initiating(q,own,other,op)) continue;
         if(!best || own.debt_funded>best_score.debt_funded ||
             (own.debt_funded==best_score.debt_funded && own.margin>best_score.margin)) {
             best=&q;best_score=own;

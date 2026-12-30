@@ -189,3 +189,14 @@ TEST_CASE("All built-in AI difficulties start with neutral luck","[ai][personali
         }
     }
 }
+
+TEST_CASE("Default preferences rank railroads third without overriding custom orders","[ai][personality]") {
+    const auto order=default_ai_preferences();
+    REQUIRE(order.size()==10U);
+    CHECK(order[0]==GroupId::orange);
+    CHECK(order[1]==GroupId::light_blue);
+    CHECK(order[2]==GroupId::railroad);
+    CHECK(order[3]==GroupId::brown);
+    for(const auto name:{"easy","normal","hard"})
+        CHECK(make_predefined_ai_profile(name).personality.preferences==order);
+}

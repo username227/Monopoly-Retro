@@ -15,3 +15,10 @@
 Application regressions cover arbitrary bids, rejected amounts/actors, zero/default delay, bidder-only asset funding and protected leading bids, debtor-only mortgages, automatic debt payment following a mortgage or accepted trade, and matching bankruptcy confirmation. AI regression compares a contested raise to the engine's minimum and strategic ceiling and checks save/restore determinism. SDL smoke drives actual custom-bid controls, minimum/withdrawal shortcuts, bankruptcy cancellation and confirmation; preference round trip includes auction delay. Jail and tax keyboard smoke checks compare the result with the corresponding engine decision and reject repeating or unavailable choices.
 
 Manual acceptance: decline a property into auction, submit a larger bid, withdraw, inspect AI raises and timing, finance an auction bid, raise money during debt via mortgages/sales/trades, and cancel or confirm bankruptcy. Check board visibility and readability at supported sizes.
+
+### AI trade refinement after manual testing
+
+- Default group preference places orange and light blue first, railroads third and brown fourth. Explicit custom and saved preferences remain intact.
+- Remove the railroad-specific 15% completion premium; ordinary completion value and actual group-wide rent still reward four railroads.
+- For voluntary proposals, consider affordable bank-owned deeds in the targeted group before negotiating for partial progress. A deed affordable above the reserve is an alternative to giving cash or property to an opponent. The global bank-supply margin still applies; only reciprocal street completions with immediately fundable development bypass it. Funded debt rescues and responses to incoming offers retain their existing treatment. No move count, cooldown, or random trade limiter is introduced.
+- Local strict build passed; focused trade and personality assertions passed. Mixed-human calibration (normal AI, seeds 101–130, 30 moves each): 121 unsolicited proposals across 900 moves, zero in the first four moves of any game, no capped runs. This is a sample, not a guaranteed per-game frequency.

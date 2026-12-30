@@ -8,7 +8,7 @@ namespace property_game {
 
 std::vector<GroupId> default_ai_preferences() {
     using G=GroupId;
-    return {G::railroad,G::orange,G::light_blue,G::brown,G::pink,G::utility,
+    return {G::orange,G::light_blue,G::railroad,G::brown,G::pink,G::utility,
             G::dark_blue,G::red,G::yellow,G::green};
 }
 

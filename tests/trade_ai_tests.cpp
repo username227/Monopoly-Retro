@@ -410,7 +410,16 @@ TEST_CASE("Trade valuation increases willingness under liquidity pressure and re
     const auto third=evaluate_trade(rail,personality,settings).gain;
     rail.actor.before.groups[8]=rail.actor.after.groups[8];
     rail.actor.after.groups[8]={GroupId::railroad,4,4,800,0,0,800};
-    CHECK(evaluate_trade(rail,personality,settings).gain>third);
+    const auto fourth=evaluate_trade(rail,personality,settings).gain;
+    CHECK(fourth>third);
+    // Identical public rent and asset facts at the same preference rank:
+    // no railroad-only bonus beyond ordinary completion and actual rent.
+    auto street=rail;
+    street.actor.before.groups[8].group=GroupId::brown;
+    street.actor.after.groups[8].group=GroupId::brown;
+    auto equivalent=personality;
+    equivalent.preferences[1]=GroupId::brown;
+    CHECK(evaluate_trade(street,equivalent,settings).gain==fourth);
 }
 
 TEST_CASE("Omitted groups are not actively sought but a favorable unsolicited acquisition can be accepted","[ai][trade]") {
@@ -588,9 +597,18 @@ TEST_CASE("Abundant bank deeds discourage marginal trades until the market tight
             g.player(a).advanced,market.context,{},market);
     };
     CHECK_FALSE(choose(*op));
+    CHECK(op->cheapest_bank_deed[1]==120);
     op->bank_owned_deed_percent=40;
+    CHECK_FALSE(choose(*op));
+    // An unaffordable bank deed cannot substitute for an exchange.
+    op->cheapest_bank_deed[1]=g.player(a).cash+1;
+    CHECK(choose(*op));
+    // The same partial group is now blocked by rival ownership; the bank
+    // no longer offers a route to it, making negotiation worthwhile.
+    op->cheapest_bank_deed[1].reset();
     CHECK(choose(*op));
     op->bank_owned_deed_percent=0;
+    op->cheapest_bank_deed={};
     CHECK(choose(*op));
 }
 
