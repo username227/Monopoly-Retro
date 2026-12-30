@@ -71,13 +71,13 @@ target_link_libraries(monopoly PRIVATE property_game::engine)
 property_game_warnings(monopoly)
 
 add_executable(monopoly-simulate tools/ai_simulate.cpp)
-target_link_libraries(monopoly-simulate PRIVATE property_game::engine)
 property_game_warnings(monopoly-simulate)
 
 # The application controller has no SDL dependency and is tested headlessly.
 add_library(property_game_application STATIC src/app/application.cpp)
 target_link_libraries(property_game_application PUBLIC property_game::engine)
 add_library(property_game::application ALIAS property_game_application)
+target_link_libraries(monopoly-simulate PRIVATE property_game::application)
 property_game_warnings(property_game_application)
 
 install(TARGETS monopoly monopoly-simulate RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
@@ -169,6 +169,8 @@ if(BUILD_TESTING)
 
     add_test(NAME ai.simulator_smoke COMMAND monopoly-simulate 1 42 1000 timed)
     set_tests_properties(ai.simulator_smoke PROPERTIES PASS_REGULAR_EXPRESSION "completed=1 capped=0")
+    add_test(NAME ai.mixed_trade_calibration_smoke COMMAND monopoly-simulate 1 101 1000 mixed-human)
+    set_tests_properties(ai.mixed_trade_calibration_smoke PROPERTIES PASS_REGULAR_EXPRESSION "mixed-human moves=30.*capped=0")
     add_test(NAME cli.version COMMAND monopoly --version)
     set_tests_properties(cli.version PROPERTIES PASS_REGULAR_EXPRESSION "monopoly ${PROJECT_VERSION}")
     add_test(NAME cli.help COMMAND monopoly --help)

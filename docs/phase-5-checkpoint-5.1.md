@@ -91,12 +91,15 @@ completion), higher for speculative partial progress, and intermediate for
 liquidity relief. Receiving an unsolicited offer and genuine debt rescue retain
 their existing decision paths; human trade legality is unchanged.
 
-The latest rejected unsolicited asset offer per directed seat pair is remembered
-in native saves (v12, with v1–v11 migration). Repeating the same asset exchange
-requires a material improvement in price to the recipient, a substantial
-liquidity change relative to the asset, or a change to the affected property
-groups. Meaningfully different bundles, genuine debt emergencies and valid
-counters are not blocked. No elapsed-move threshold or random lottery was added.
+The latest rejected unsolicited asset offer for each directed seat pair and
+strategic objective is remembered in native saves (v13, with migration of
+v1–v12). The objective prioritizes actual group completion and existing group
+progress rather than incidental deeds in a compensation bundle. Reopening it
+requires a changed target group, a material change in recipient liquidity, a
+substantially better price, or a new reciprocal completion. Simply cycling
+different compensation bundles is not a sufficient reason. Genuine debt
+emergencies and valid counters are not blocked. No elapsed-move threshold
+or random lottery was added.
 
 Reproducible aggregate four-AI comparison, historical preset, seed 101–112,
 30,000 action ceiling, native transaction windows enabled:
@@ -104,10 +107,23 @@ Reproducible aggregate four-AI comparison, historical preset, seed 101–112,
 | Version | Completed/capped | Moves | Initiated offers | Offers / 100 moves |
 |---|---:|---:|---:|---:|
 | Before | 12/0 | 1,777 | 1,516 | 85.31 |
-| Strategic initiative + rejection memory | 12/0 | 1,707 | 311 | 18.22 |
+| Strategic initiative + objective-aware rejection memory | 12/0 | 1,564 | 233 | 14.90 |
 
-This is one proposal per 5.49 completed moves across the table, including
-emergency offers. Results are aggregate, not per-seat guarantees; game paths
+This is one proposal per 6.71 completed moves across the table, including
+emergency offers. In a second manual-controller simulation, twelve two-seat
+games (seeds 101–112, first 30 completed moves, one Normal AI, one scripted
+human prioritizing purchases and rejecting every trade) produced 75 unsolicited
+proposals over 360 moves: one per 4.80 moves. Across the first four moves of each
+game, there were just two proposals in total and no game had more than one.
+Reproduce using:
+
+```sh
+monopoly-simulate 12 101 30000 natural
+monopoly-simulate 12 101 30000 mixed-human
+```
+
+In `mixed-human` mode, the action limit still applies and each run stops
+after 30 completed moves (or earlier if the game ends). Results are aggregate, not per-seat guarantees; game paths
 change with policy. The small seeded run is not a new difficulty calibration
 or a substitute for mixed human/AI manual testing. Counteroffers are counted
 separately. Baseline and revised engine were compiled locally using GCC 14.2

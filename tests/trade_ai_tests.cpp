@@ -577,12 +577,18 @@ TEST_CASE("Rejected AI offer is reconsidered for economic changes not elapsed mo
     park(restored,a);park(restored,b);
     CHECK(restored.can_ai_propose_trade(a,b));
     CHECK(restored.repeats_rejected_ai_trade(t));
-    auto better=t;better.offered.cash=25;
+    auto better=t;better.offered.cash=50;
     CHECK_FALSE(restored.repeats_rejected_ai_trade(better));
     const auto op=trade_opportunity(restored);REQUIRE(op);
     CHECK(std::none_of(op->quotes.begin(),op->quotes.end(),[&](const auto& q) {
         return q.action.trade_terms==t;
     }));
+    // Changing the cash balance while still solvent is not a reason to
+    // bombard the same recipient with alternate compensation bundles.
     restored.advanced_set_cash(b,restored.player(b).cash+100);
+    CHECK(restored.repeats_rejected_ai_trade(t));
+    auto alternative=t;alternative.offered.deeds={at(16)};
+    CHECK(restored.repeats_rejected_ai_trade(alternative));
+    restored.mortgage(a,at(16)); // affected orange group changes
     CHECK_FALSE(restored.repeats_rejected_ai_trade(t));
 }

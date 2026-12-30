@@ -258,13 +258,14 @@ struct AiTradeWindow {
     std::vector<PlayerId> approached;
 };
 
-// Last rejected unsolicited asset offer for a directed pair. This records
+// Last rejected unsolicited asset offer for a directed pair and strategic objective. This records
 // public economic facts only, not elapsed moves or private opponent settings.
 struct AiTradeRebuff {
     TradeTerms terms;
     std::uint64_t group_signature{};
     Money actor_cash{};
     Money peer_cash{};
+    GroupId goal{};
 };
 
 struct DebtSettlement {
@@ -599,6 +600,7 @@ private:
     std::uint64_t last_trade_id_{};
     std::optional<AiTradeWindow> ai_trade_window_;
     std::vector<AiTradeRebuff> ai_trade_rebuffs_;
+    [[nodiscard]] GroupId ai_trade_goal(const TradeTerms&) const;
     [[nodiscard]] TradePreview stage_trade(const TradeTerms& terms);
     void redistribute_trade_groups(const std::vector<std::pair<PlayerId, SpaceId>>& groups,
                                    TradePreview& preview);

@@ -6,6 +6,7 @@
 #include <string_view>
 #include <limits>
 #include <set>
+#include <tuple>
 
 namespace property_game {
 namespace {
@@ -255,12 +256,12 @@ void SaveCodec::validate(const GameState& g) {
         for (const auto peer : w.approached)
             require(known(peer) && peer != w.actor, "Invalid automated trade peer");
     }
-    std::set<std::pair<PlayerId,PlayerId>> rebuffed_pairs;
-    require(g.ai_trade_rebuffs_.size()<=count*(count-1U),"Too many rejected AI trade records");
-    for(const auto& r:g.ai_trade_rebuffs_) {
-        const auto& t=r.terms;
+    std::set<std::tuple<PlayerId,PlayerId,bool,GroupId>> rebuffed_goals;
+    require(g.ai_trade_rebuffs_.size()<=count*(count-1U)*2U*(BoardDefinition::space_count+1U),"Too many rejected AI trade records");
+    for(const auto& rebuff:g.ai_trade_rebuffs_) {
+        const auto& t=rebuff.terms;
         require(known(t.proposer) && known(t.recipient) && t.proposer!=t.recipient &&
-                rebuffed_pairs.emplace(t.proposer,t.recipient).second && r.actor_cash>=0 && r.peer_cash>=0,
+                rebuff.actor_cash>=0 && rebuff.peer_cash>=0,
                 "Invalid rejected AI trade record");
         for(const auto* bundle:{&t.offered,&t.requested}) {
             require(bundle->cash>=0 && unique(bundle->deeds),"Invalid historical trade assets");
@@ -268,6 +269,14 @@ void SaveCodec::validate(const GameState& g) {
             for(const auto& card:bundle->jail_cards) require(card.card_id>0,"Invalid historical trade card");
         }
         for(const auto& choice:t.mortgage_choices) check_deed(choice.space);
+        const bool buying=!t.requested.deeds.empty() || !t.requested.jail_cards.empty();
+        const auto& goals=(buying?t.requested:t.offered).deeds;
+        require((goals.empty() && rebuff.goal==GroupId{}) ||
+                std::any_of(goals.begin(),goals.end(),[&](SpaceId id) {
+                    return g.board_.by_id(id).deed.value().group==rebuff.goal;
+                }),"Invalid rejected trade objective group");
+        require(rebuffed_goals.emplace(t.proposer,t.recipient,buying,rebuff.goal).second,
+                "Duplicate rejected AI trade objective");
     }
     const auto& trade = g.pending_trade_;
     require((g.phase_ == P::awaiting_trade) == trade.has_value(),"Trade phase mismatch");

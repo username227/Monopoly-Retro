@@ -295,6 +295,7 @@ SaveBytes SaveCodec::encode(const GameState& game) {
     ar(g.rules_.cheating_enabled,g.rules_.max_cheat_attempts,g.cheating_rng_,g.pending_rent_challenge_);
     ar(g.rules_.construction_timing,g.rules_.trade_timing,g.transaction_windows_enabled_,g.building_auction_resume_);
     ar(g.ai_trade_rebuffs_);
+    for(auto& rebuff:g.ai_trade_rebuffs_) ar(rebuff.goal);
     SaveBytes out(magic.begin(),magic.end());
     header_number(out,save_format_version);
     header_number(out,static_cast<std::uint64_t>(ar.output.size()));
@@ -393,6 +394,8 @@ GameState SaveCodec::decode(std::span<const std::uint8_t> bytes) {
     }
     if (format>=11) ar(g.rules_.construction_timing,g.rules_.trade_timing,g.transaction_windows_enabled_,g.building_auction_resume_);
     if (format>=12) ar(g.ai_trade_rebuffs_);
+    if (format>=13) for(auto& rebuff:g.ai_trade_rebuffs_) ar(rebuff.goal);
+    else if(format==12) for(auto& rebuff:g.ai_trade_rebuffs_) rebuff.goal=g.ai_trade_goal(rebuff.terms);
     if (ar.remaining() != 0) invalid("Trailing data in save payload");
     validate(g);
     return g;

@@ -390,7 +390,7 @@ TEST_CASE("Version-four saves migrate with speed die disabled and independent se
     CHECK(serialize_game(restored)==current);
 }
 
-TEST_CASE("Version-five sessions migrate to version twelve without changing the saved state","[save][rule_changes]") {
+TEST_CASE("Version-five sessions migrate to version thirteen without changing the saved state","[save][rule_changes]") {
     const auto current=serialize_game(started());
     auto old=current;
     old.resize(old.size()-fixture_v7_v8_extension);

@@ -7,6 +7,7 @@
 #include <set>
 #include <stdexcept>
 #include <utility>
+#include <tuple>
 
 namespace property_game {
 namespace {
@@ -89,14 +90,15 @@ struct GroupWork {
 
 // Only groups implicated by the offer matter. The deterministic signature
 // changes if ownership, mortgage obligations or development actually change.
-std::uint64_t trade_group_signature(const GameState& g,const TradeTerms& terms) {
-    std::set<GroupId> groups;
-    for(const auto* bundle:{&terms.offered,&terms.requested})
-        for(const auto id:bundle->deeds) groups.insert(g.board().by_id(id).deed.value().group);
+bool trade_is_acquisition(const TradeTerms& terms) {
+    return !terms.requested.deeds.empty() || !terms.requested.jail_cards.empty();
+}
+
+std::uint64_t trade_group_signature(const GameState& g,GroupId goal) {
     std::uint64_t h=UINT64_C(14695981039346656037);
     const auto mix=[&](std::uint64_t value) { h^=value;h*=UINT64_C(1099511628211); };
     for(const auto& space:g.board().spaces()) {
-        if(!space.deed || !groups.contains(space.deed->group)) continue;
+        if(!space.deed || space.deed->group!=goal) continue;
         const auto& p=g.property(space.id);
         mix(static_cast<std::uint64_t>(space.id));
         mix(static_cast<std::uint64_t>(p.owner.value_or(PlayerId{})));
@@ -435,32 +437,85 @@ bool GameState::can_ai_propose_trade(PlayerId actor, PlayerId peer) const {
     return std::find(peers.begin(), peers.end(), peer) == peers.end();
 }
 
+GroupId GameState::ai_trade_goal(const TradeTerms& terms) const {
+    const auto& assets=trade_is_acquisition(terms)?terms.requested:terms.offered;
+    GroupId goal{};
+    std::tuple<bool,bool,std::size_t,std::size_t> best{};
+    for(const auto id:assets.deeds) {
+        const auto group=board_.by_id(id).deed.value().group;
+        std::size_t total=0,owned=0,after=0;
+        for(const auto& space:board_.spaces()) {
+            if(!space.deed || space.deed->group!=group) continue;
+            ++total;
+            const bool held=property(space.id).owner==terms.proposer;
+            if(held) ++owned;
+            const auto includes=[&](const auto& ids) {
+                return std::find(ids.begin(),ids.end(),space.id)!=ids.end();
+            };
+            if(includes(terms.requested.deeds) || (held && !includes(terms.offered.deeds))) ++after;
+        }
+        // A completed or already-progressed group is the actual strategic
+        // objective, even when a bundle contains unrelated extra deeds.
+        const auto rank=std::tuple{after==total && after>owned,after>owned && owned>0,
+                                   owned,after};
+        if(goal==GroupId{} || rank>best || (rank==best && group<goal)) {
+            goal=group;best=rank;
+        }
+    }
+    return goal;
+}
+
 bool GameState::repeats_rejected_ai_trade(const TradeTerms& terms) const {
     if(pending_debt_ || !has_trade_assets(terms)) return false;
     if(terms.offered.cash<0 || terms.requested.cash<0) return true;
+    const auto goal=ai_trade_goal(terms);
     const auto previous=std::find_if(ai_trade_rebuffs_.begin(),ai_trade_rebuffs_.end(),[&](const auto& r) {
-        return r.terms.proposer==terms.proposer && r.terms.recipient==terms.recipient;
+        return r.terms.proposer==terms.proposer && r.terms.recipient==terms.recipient &&
+            r.goal==goal && trade_is_acquisition(r.terms)==trade_is_acquisition(terms);
     });
-    if(previous==ai_trade_rebuffs_.end() || !same_trade_assets(terms,previous->terms) ||
-        trade_group_signature(*this,terms)!=previous->group_signature) return false;
-    // A new price must genuinely improve the recipient's deal, or a balance
-    // change must be material relative to the assets in question.
+    if(previous==ai_trade_rebuffs_.end() ||
+        trade_group_signature(*this,goal)!=previous->group_signature) return false;
+    // A refused strategic objective is not reopened merely by cycling
+    // compensation bundles. A substantially better actual price or a new
+    // reciprocal group completion can justify returning to the negotiation.
     Money scale=1;
     for(const auto* bundle:{&terms.offered,&terms.requested}) {
         for(const auto id:bundle->deeds) scale=std::max(scale,board_.by_id(id).deed.value().price);
         if(!bundle->jail_cards.empty()) scale=std::max(scale,rules_.jail_fine);
     }
-    const auto changed=[](Money a,Money b,Money amount) {
-        return std::max(a,b)-std::min(a,b)>=amount;
-    };
-    const auto liquidity_change=std::max(Money{1},scale/4);
-    if(changed(player(terms.proposer).cash,previous->actor_cash,liquidity_change) ||
-       changed(player(terms.recipient).cash,previous->peer_cash,liquidity_change)) return false;
     const auto old_net=previous->terms.offered.cash-previous->terms.requested.cash;
     const auto new_net=terms.offered.cash-terms.requested.cash;
-    const auto improvement=std::max(Money{1},scale/20);
-    // Avoid overflow for extreme signed cash differences.
-    return old_net>std::numeric_limits<Money>::max()-improvement || new_net<old_net+improvement;
+    // A recipient now short of cash may genuinely want a cash-generating
+    // sale; a recipient who regained purchasing power may want to buy.
+    const auto cash=player(terms.recipient).cash;
+    if((new_net>0 && previous->peer_cash>=scale && cash<scale) ||
+       (new_net<0 && previous->peer_cash<scale && cash>=scale)) return false;
+    if(same_trade_assets(terms,previous->terms)) {
+        const auto improvement=std::max(Money{1},scale/5);
+        if(old_net<=std::numeric_limits<Money>::max()-improvement && new_net>=old_net+improvement)
+            return false;
+    }
+    // A different bundle can bring a genuinely new reciprocal completion.
+    const auto completes_for_peer=[&](GroupId group,const TradeTerms& offer) {
+        bool found=false,missing=false;
+        for(const auto& space:board_.spaces()) {
+            if(!space.deed || space.deed->group!=group) continue;
+            found=true;
+            const auto owner=property(space.id).owner;
+            const auto included=[](const auto& ids,SpaceId id) {
+                return std::find(ids.begin(),ids.end(),id)!=ids.end();
+            };
+            if(owner!=terms.recipient) missing=true;
+            if(included(offer.requested.deeds,space.id) ||
+               (owner!=terms.recipient && !included(offer.offered.deeds,space.id))) return false;
+        }
+        return found && missing;
+    };
+    for(const auto id:terms.offered.deeds) {
+        const auto group=board_.by_id(id).deed.value().group;
+        if(completes_for_peer(group,terms) && !completes_for_peer(group,previous->terms)) return false;
+    }
+    return true;
 }
 
 void GameState::propose_ai_trade(const TradeTerms& terms, const TradePreview& confirmed) {
@@ -530,11 +585,13 @@ void GameState::reject_trade(PlayerId id, std::uint64_t offer_id) {
         std::find(ai_trade_window_->approached.begin(),ai_trade_window_->approached.end(),id)!=ai_trade_window_->approached.end() &&
         player(terms.proposer).setup.controller!=ControllerKind::human && has_trade_assets(terms)) {
         auto& history=next.ai_trade_rebuffs_;
+        const auto goal=ai_trade_goal(terms);
         auto previous=std::find_if(history.begin(),history.end(),[&](const auto& r) {
-            return r.terms.proposer==terms.proposer && r.terms.recipient==terms.recipient;
+            return r.terms.proposer==terms.proposer && r.terms.recipient==terms.recipient &&
+                r.goal==goal && trade_is_acquisition(r.terms)==trade_is_acquisition(terms);
         });
-        const AiTradeRebuff record{terms,trade_group_signature(*this,terms),
-            player(terms.proposer).cash,player(terms.recipient).cash};
+        const AiTradeRebuff record{terms,trade_group_signature(*this,goal),
+            player(terms.proposer).cash,player(terms.recipient).cash,goal};
         if(previous==history.end()) history.push_back(record);
         else *previous=record;
     }
