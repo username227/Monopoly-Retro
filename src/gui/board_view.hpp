@@ -21,7 +21,8 @@ std::vector<std::string> portfolio_details(const property_game::GameState& game,
 struct HoldingSummary {std::size_t deeds{},mortgaged{},houses{},hotels{};};
 HoldingSummary holdings(const property_game::GameState& game,property_game::PlayerId id);
 std::optional<property_game::SpaceId> draw_board(Ui& ui,const BoardLayout& layout,
-    const property_game::GameState& game,std::optional<property_game::SpaceId> selected);
+    const property_game::GameState& game,std::optional<property_game::SpaceId> selected,
+    std::optional<property_game::app::TokenPosition> moving={});
 std::optional<property_game::PlayerId> draw_players(Ui& ui,SDL_FRect rect,
     const property_game::GameState& game);
 std::vector<std::string> wrap_lines(const std::vector<std::string>& lines,float width);

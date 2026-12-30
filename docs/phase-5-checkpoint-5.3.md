@@ -46,3 +46,31 @@ house/hotel markers, overlapping tokens, jail separation, resizing and
 fullscreen, dice and event log behavior, and read-only property and portfolio
 navigation. Dummy-driver coverage does not substitute for physical desktop
 legibility and interaction checks.
+
+## Desktop-feedback correction
+
+The dice are centered as a pair, approximately doubled in size on the
+widescreen layout (adaptively smaller on compact layouts), with the move
+counter below. Tokens use illuminated upper-left faces, dark right/lower
+bevels and contrast outlines, preserving seat shapes and colors; the maximum
+token size is slightly larger, with multiple occupants still fitting.
+
+The movement pacing portion of 5.9 was brought forward in response to
+desktop feedback. Actual forward distance is returned by the engine for
+ordinary dice and speed-die movement. The application renders each traversed
+square using a read-only token override while preventing further decisions;
+the engine itself commits the move atomically exactly once. The display
+shows Go To Jail before the jail transfer, not a fabricated perimeter route
+to Jail. Direct relocations and non-dice effects without movement metadata
+still update instantly; richer card/express follow-up animation remains
+5.9. The per-square delays are Instant / 80 / 200 / 350 / 500 ms, in speed
+order, plus the existing ordinary action pacing. Space can dismiss the
+presentation without executing another decision, pause/menu/dialog freeze
+the animation, and switching animations off or selecting Very Fast dismisses
+an active path. Auction pacing is unchanged. No engine RNG, rule behavior,
+or save format changed.
+
+Regression tests cover exact per-square dwell and clockwise wraparound,
+all five speeds, disabled/skipped movement, the Go To Jail transfer, and
+a full 40-square roll. The GUI smoke covers paused movement, read-only
+animation, and final placement.

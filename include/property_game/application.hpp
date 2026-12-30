@@ -41,6 +41,13 @@ struct Snapshot {
     bool finished{};
     bool operator==(const Snapshot&) const = default;
 };
+struct TokenPosition {
+    PlayerId player{};
+    SpaceId location{};
+    bool jailed{};
+};
+[[nodiscard]] std::uint64_t movement_step_ms(Speed speed) noexcept;
+
 struct Event {
     std::optional<PlayerId> actor;
     std::optional<DecisionKind> action;
@@ -65,7 +72,7 @@ public:
     explicit Controller(GameState game, Preferences preferences = {});
     [[nodiscard]] const GameState& game() const noexcept { return game_; }
     [[nodiscard]] const Preferences& preferences() const noexcept { return preferences_; }
-    void set_preferences(Preferences preferences) noexcept { preferences_ = preferences; }
+    void set_preferences(Preferences preferences) noexcept;
     void replace_game(GameState game);
     [[nodiscard]] bool ready() const noexcept;
     [[nodiscard]] std::vector<DecisionAction> human_actions() const;
@@ -74,7 +81,9 @@ public:
     void update(std::uint64_t elapsed_ms);
     [[nodiscard]] std::optional<Event> take_event();
     // Dismiss presentation only, never advance a timer or execute a decision.
-    void skip_delay() noexcept { delay_ms_ = 0; }
+    void skip_delay() noexcept;
+    // Read-only display override; game() always contains the authoritative destination.
+    [[nodiscard]] std::optional<TokenPosition> displayed_token() const noexcept;
 
 private:
     void record(const Snapshot& before, std::optional<PlayerId> actor,
@@ -84,6 +93,11 @@ private:
     Preferences preferences_;
     std::deque<Event> events_;
     std::uint64_t delay_ms_{};
+    struct Travel {
+        std::vector<TokenPosition> frames;
+        std::uint64_t step_ms{}, elapsed_ms{};
+    };
+    std::optional<Travel> travel_;
 };
 
 } // namespace property_game::app

@@ -29,7 +29,13 @@ std::string net_worth(const GameState& game,PlayerId id) {
     return wealth?"Net worth: "+money(game,*wealth):"Net worth: unavailable";
 }
 SDL_FRect inset(SDL_FRect r,float amount) {return {r.x+amount,r.y+amount,r.w-2*amount,r.h-2*amount};}
-void shape(Ui& ui,SDL_FRect r,std::size_t seat,SDL_Color c) {
+SDL_Color mix(SDL_Color a,SDL_Color b,float t) {
+    const auto channel=[t](Uint8 x,Uint8 y) {
+        return static_cast<Uint8>(std::clamp(static_cast<float>(x)+(static_cast<float>(y)-static_cast<float>(x))*t,0.0F,255.0F));
+    };
+    return {channel(a.r,b.r),channel(a.g,b.g),channel(a.b,b.b),255};
+}
+void shape(Ui& ui,SDL_FRect r,std::size_t seat,SDL_Color c,bool shaded=false) {
     const auto n=std::max(1,static_cast<int>(std::floor(r.h)));
     for(int i=0;i<n;++i) {
         const float p=(static_cast<float>(i)+0.5F)/static_cast<float>(n);
@@ -43,25 +49,40 @@ void shape(Ui& ui,SDL_FRect r,std::size_t seat,SDL_Color c) {
         case 5: factor=std::min(1.0F,0.48F+2.0F*std::min(p,1-p));break;
         }
         const float width=std::max(1.0F,r.w*factor);
-        ui.fill({r.x+(r.w-width)/2,r.y+static_cast<float>(i)*r.h/static_cast<float>(n),width,r.h/static_cast<float>(n)},c);
+        const float x=r.x+(r.w-width)/2,y=r.y+static_cast<float>(i)*r.h/static_cast<float>(n);
+        // Overlap adjacent scan strips so fractional logical scaling cannot
+        // expose thin gaps from independently rounded SDL rectangles.
+        const float h=std::min(r.y+r.h-y,r.h/static_cast<float>(n)+0.8F);
+        if(!shaded) {ui.fill({x,y,width,h},c);continue;}
+        // A bright upper-left face and a dark lower-right bevel retain the
+        // silhouette on both black and same-owner backgrounds.
+        const auto face=mix(mix(c,white,0.55F),mix(c,background,0.40F),p);
+        ui.fill({x,y,width,h},face);
+        const float edge=std::min(1.5F,width/3);
+        if(p<0.8F) ui.fill({x,y,edge,h},mix(face,white,0.45F));
+        ui.fill({x+width-edge,y,edge,h},mix(face,background,0.55F));
     }
 }
-void tokens(Ui& ui,SDL_FRect area,const GameState& game,SpaceId id,std::optional<bool> jailed={}) {
+void tokens(Ui& ui,SDL_FRect area,const GameState& game,SpaceId id,std::optional<bool> jailed,std::optional<app::TokenPosition> moving) {
     std::vector<std::size_t> seats;
     for(std::size_t i=0;i<game.players().size();++i) {
         const auto& p=game.players()[i];
-        if(p.active&&p.location==id&&(!jailed||p.jailed==*jailed)) seats.push_back(i);
+        const bool override=moving&&moving->player==p.id;
+        const auto location=override?moving->location:p.location;
+        const bool in_jail=override?moving->jailed:p.jailed;
+        if(p.active&&location==id&&(!jailed||in_jail==*jailed)) seats.push_back(i);
     }
     if(seats.empty()) return;
     const auto cols=std::min(seats.size(),area.w>=area.h?std::size_t{3}:std::size_t{2});
     const auto rows=(seats.size()+cols-1)/cols;
     const float cw=area.w/static_cast<float>(cols),ch=area.h/static_cast<float>(rows);
-    const float size=std::min({cw-1,ch-1,13.0F});
+    const float size=std::min({cw-1,ch-1,18.0F});
     for(std::size_t i=0;i<seats.size();++i) {
         const auto seat=seats[i];
         const float x=area.x+(static_cast<float>(i%cols)+0.5F)*cw-size/2;
         const float y=area.y+(static_cast<float>(i/cols)+0.5F)*ch-size/2;
-        token(ui,{x,y,size,size},seat,game.players()[seat].jailed);
+        const auto& player=game.players()[seat];
+        token(ui,{x,y,size,size},seat,moving&&moving->player==player.id?moving->jailed:player.jailed);
     }
 }
 void buildings(Ui& ui,SDL_FRect area,const GameState& game,const PropertyState& p) {
@@ -146,8 +167,12 @@ SDL_Color group_color(GroupId group) {
     return id>=1U&&id<=groups.size()?groups[id-1]:muted;
 }
 void token(Ui& ui,SDL_FRect r,std::size_t seat,bool jailed) {
+    if(r.w<4||r.h<4) {shape(ui,r,seat,jailed?focus_color:white);return;}
+    const float bevel=std::min(2.0F,r.w*0.12F);
     shape(ui,r,seat,jailed?focus_color:white);
-    shape(ui,inset(r,1),seat,player_color(seat));
+    const auto body=inset(r,0.8F);
+    shape(ui,body,seat,mix(player_color(seat),background,0.65F));
+    shape(ui,{body.x,body.y,body.w-bevel,body.h-bevel},seat,player_color(seat),true);
 }
 void draw_die(Ui& ui,SDL_FRect r,std::uint32_t value) {
     ui.fill(r,white);ui.outline(r,border);
@@ -254,7 +279,7 @@ std::vector<std::string> wrap_lines(const std::vector<std::string>& lines,float 
     return result;
 }
 std::optional<SpaceId> draw_board(Ui& ui,const BoardLayout& layout,const GameState& game,
-                                 std::optional<SpaceId> selected) {
+                                 std::optional<SpaceId> selected,std::optional<app::TokenPosition> moving) {
     std::optional<SpaceId> picked;
     for(std::size_t pos=0;pos<layout.cells.size();++pos) {
         const auto r=layout.cells[pos];const auto& space=game.board().at_position(pos);
@@ -273,13 +298,13 @@ std::optional<SpaceId> draw_board(Ui& ui,const BoardLayout& layout,const GameSta
             ui.outline({r.x+2,r.y+2,r.w-4,half-2},border);
             fit_text(ui,{r.x+4,r.y+3,r.w*0.42F-4,half-5},"Jail",focus_color,true);
             fit_text(ui,{r.x+4,r.y+half+2,r.w*0.42F-4,half-4},"Just Visiting",grey,true);
-            tokens(ui,{r.x+r.w*0.45F,r.y+3,r.w*0.53F,half-4},game,space.id,true);
-            tokens(ui,{r.x+r.w*0.45F,r.y+half+2,r.w*0.53F,half-4},game,space.id,false);
+            tokens(ui,{r.x+r.w*0.45F,r.y+3,r.w*0.53F,half-4},game,space.id,true,moving);
+            tokens(ui,{r.x+r.w*0.45F,r.y+half+2,r.w*0.53F,half-4},game,space.id,false,moving);
         } else if(side) {
             if(space.deed) ui.fill({r.x+2,r.y+2,5,r.h-4},group_color(space.deed->group));
             const float token_width=28;
             fit_text(ui,{r.x+9,r.y+2,r.w-token_width-12,r.h-4-(property&&!property->development_costs.empty()?4.0F:0.0F)},space.name,text_color);
-            tokens(ui,{r.x+r.w-token_width-2,r.y+2,token_width,r.h-4},game,space.id);
+            tokens(ui,{r.x+r.w-token_width-2,r.y+2,token_width,r.h-4},game,space.id,{},moving);
             if(property&&!property->development_costs.empty())
                 buildings(ui,{r.x+9,r.y+r.h-5,r.w-token_width-12,3},game,*property);
         } else {
@@ -292,7 +317,7 @@ std::optional<SpaceId> draw_board(Ui& ui,const BoardLayout& layout,const GameSta
                     fit_text(ui,{r.x+3,r.y+r.h-34,r.w-6,11},money(game,space.deed->price),text_color,true);
                 else buildings(ui,{r.x+4,r.y+r.h-33,r.w-8,8},game,*property);
             }
-            tokens(ui,{r.x+3,r.y+r.h-21,r.w-6,19},game,space.id);
+            tokens(ui,{r.x+3,r.y+r.h-21,r.w-6,19},game,space.id,{},moving);
         }
         if(selected==space.id||picked==space.id) ui.outline(inset(r,2),accent);
         if(ui.has_focus(control)) ui.outline(inset(r,1),focus_color);

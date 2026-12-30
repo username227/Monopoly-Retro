@@ -129,3 +129,92 @@ TEST_CASE("Application hides only the historical income-tax chooser's net worth"
     CHECK_FALSE(net_worth_hidden(game,a));
     CHECK(visible_net_worth(game,a)==game.book_net_worth(a));
 }
+
+TEST_CASE("Movement presentation uses actual square steps and blocks subsequent decisions", "[app][pacing]") {
+    SetupRules rules;rules.advanced_controls_enabled=true;
+    auto g=setup(false,rules);start(g);
+    const auto pos=[&](std::size_t i){return g.board().at_position(i).id;};
+    g.advanced_relocate(a,pos(37));
+    g.advanced_set_next_throw(a,DiceRoll{3,4});
+    const auto expected=[&] {auto next=g;(void)next.roll_movement(a);return serialize_game(next);}();
+    for(const auto speed:{Speed::very_fast,Speed::fast,Speed::normal,Speed::slow,Speed::very_slow}) {
+        Controller app(g,{speed,true});
+        REQUIRE(app.submit(*decision_context(app.game()),{DecisionKind::roll_movement}));
+        REQUIRE(app.take_event());
+        CHECK(serialize_game(app.game())==expected);
+        CHECK(app.game().player(a).location==pos(4));
+        const auto delay=movement_step_ms(speed);
+        if(delay==0) {CHECK_FALSE(app.displayed_token());CHECK(app.ready());continue;}
+        REQUIRE(app.displayed_token());
+        CHECK(app.displayed_token()->location==pos(37));
+        for(std::size_t i=1;i<7;++i) {
+            app.update(delay-1);
+            REQUIRE(app.displayed_token());
+            CHECK(app.displayed_token()->location==pos((37+i-1)%40));
+            app.update(1);
+            REQUIRE(app.displayed_token());
+            CHECK(app.displayed_token()->location==pos((37+i)%40));
+            CHECK(app.human_actions().empty());
+        }
+        app.update(delay);
+        CHECK_FALSE(app.displayed_token());
+        CHECK(serialize_game(app.game())==expected);
+        CHECK_FALSE(app.ready()); // ordinary post-movement presentation delay
+        app.skip_delay();
+        CHECK(app.ready());
+    }
+    CHECK(movement_step_ms(Speed::normal)==200);
+    Controller disabled(g,{Speed::very_slow,false});
+    REQUIRE(disabled.submit(*decision_context(disabled.game()),{DecisionKind::roll_movement}));
+    REQUIRE(disabled.take_event());
+    CHECK_FALSE(disabled.displayed_token());
+    CHECK(disabled.ready());
+
+    Controller skipped(g);
+    REQUIRE(skipped.submit(*decision_context(skipped.game()),{DecisionKind::roll_movement}));
+    REQUIRE(skipped.take_event());
+    REQUIRE(skipped.displayed_token());
+    skipped.skip_delay();
+    CHECK_FALSE(skipped.displayed_token());
+    CHECK(skipped.ready());
+    CHECK(serialize_game(skipped.game())==expected);
+}
+
+TEST_CASE("Movement presentation reaches Go To Jail before the jail transfer", "[app][pacing]") {
+    SetupRules rules;rules.advanced_controls_enabled=true;
+    auto g=setup(false,rules);start(g);
+    const auto pos=[&](std::size_t i){return g.board().at_position(i).id;};
+    g.advanced_relocate(a,pos(27));
+    g.advanced_set_next_throw(a,DiceRoll{1,2});
+    Controller app(g);
+    REQUIRE(app.submit(*decision_context(app.game()),{DecisionKind::roll_movement}));
+    auto event=app.take_event();
+    REQUIRE(event);
+    REQUIRE(event->movement);
+    CHECK(event->movement->forward_distance==3);
+    CHECK(app.game().player(a).jailed);
+    app.update(600);
+    REQUIRE(app.displayed_token());
+    CHECK(app.displayed_token()->location==pos(30));
+    CHECK_FALSE(app.displayed_token()->jailed);
+    app.update(200);
+    CHECK_FALSE(app.displayed_token());
+    CHECK(app.game().player(a).location==pos(10));
+}
+
+TEST_CASE("A full circuit does not collapse movement presentation to zero", "[app][pacing]") {
+    SetupRules rules;rules.advanced_controls_enabled=true;rules.dice_sides=20;
+    auto g=setup(false,rules);start(g);
+    g.advanced_set_next_throw(a,DiceRoll{20,20});
+    Controller app(g,{Speed::fast,true});
+    REQUIRE(app.submit(*decision_context(app.game()),{DecisionKind::roll_movement}));
+    REQUIRE(app.take_event());
+    REQUIRE(app.displayed_token());
+    const auto first=app.displayed_token()->location;
+    CHECK(app.game().player(a).location==first);
+    app.update(80*39);
+    REQUIRE(app.displayed_token());
+    CHECK(app.displayed_token()->location==g.board().at_position(39).id);
+    app.update(80);
+    CHECK_FALSE(app.displayed_token());
+}

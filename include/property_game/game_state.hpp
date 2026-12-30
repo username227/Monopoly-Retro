@@ -63,6 +63,8 @@ struct MovementResult {
     RewardPayment go_bonus{};
     RewardPayment snake_eyes_bonus{};
     std::optional<SpeedFace> speed_face{};
+    // Actual perimeter steps; absent for direct transfers and moves with no travel.
+    std::optional<std::size_t> forward_distance{};
 };
 struct ParkingPayout {
     RewardPayment fixed{};

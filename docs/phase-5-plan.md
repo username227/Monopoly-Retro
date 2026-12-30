@@ -282,14 +282,14 @@ Optional square-by-square movement, without elaborate transitions or bouncing ef
 
 | Movement speed     | Proposed delay per square |
 | ------------------ | ------------------------- |
-| Very Fast          | 20 ms                     |
-| Fast               | 40 ms                     |
-| Normal (default)   | 80 ms                     |
-| Slow               | 150 ms                    |
-| Very Slow          | 250 ms                    |
+| Very Fast          | Instant                   |
+| Fast               | 80 ms                     |
+| Normal (default)   | 200 ms                    |
+| Slow               | 350 ms                    |
+| Very Slow          | 500 ms                    |
 | Animation disabled | Instant                   |
 
-These timings are provisional and may be refined through actual graphical usability testing.
+These timings were revised after 5.3 desktop feedback; initial square-by-square dice movement was implemented in the 5.3 correction. The remaining 5.9 work retains its original scope, including richer movement metadata for cards and other special movements.
 
 Dice animation is independently configurable. Disabling token movement animation does not require disabling dice animation or financial transaction graphics.
 

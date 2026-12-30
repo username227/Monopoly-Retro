@@ -264,16 +264,19 @@ struct Shell {
         const auto r=layout.center;
         const float x=r.x+4,y=r.y+4,width=r.w-8;
         ui.outline(r);ui.text(x,y,"TURN",retro::accent);
-        const float die=27;
-        retro::draw_die(ui,{x,y+14,die,die},dice?dice->first:0);
-        retro::draw_die(ui,{x+die+5,y+14,die,die},dice?dice->second:0);
-        retro::fit_text(ui,{x+2*die+9,y+14,width-2*die-9,die},
-            std::to_string(game.completed_moves())+" moves",retro::muted);
+        const float die=std::min({54.0F,width*0.39F,r.h*0.15F});
+        const float gap=8;
+        const float dice_left=x+(width-2*die-gap)/2;
+        retro::draw_die(ui,{dice_left,y+14,die,die},dice?dice->first:0);
+        retro::draw_die(ui,{dice_left+die+gap,y+14,die,die},dice?dice->second:0);
+        retro::fit_text(ui,{x,y+16+die,width,13},
+            std::to_string(game.completed_moves())+" moves",retro::muted,true);
         const auto context=decision_context(game);
-        std::string current=game.phase()==TurnPhase::finished?"Game finished":
+        std::string current=controller.displayed_token()?"Moving...":game.phase()==TurnPhase::finished?"Game finished":
             game.phase()==TurnPhase::awaiting_rent_challenge?"Resolving rent...":
             context?"Decision: "+game.player(context->actor).setup.name:"Waiting...";
-        retro::fit_text(ui,{x,y+44,width,23},current,retro::ink);
+        const float action_y=y+die+48;
+        retro::fit_text(ui,{x,y+die+30,width,16},current,retro::ink);
         std::vector<std::string> labels;
         for(const auto& a:actions) {
             std::string label=action_name(a.kind);
@@ -281,10 +284,10 @@ struct Shell {
             if(a.amount) label+=" "+std::to_string(*a.amount);
             labels.push_back(std::move(label));
         }
-        const float action_height=std::clamp(r.h*0.24F,55.0F,130.0F);
-        if(labels.empty()) retro::fit_text(ui,{x,y+69,width,action_height},message,retro::muted);
-        else (void)ui.list("actions",{x,y+69,width,action_height},labels,selection,action_offset);
-        const float buttons_y=y+72+action_height;
+        const float action_height=std::clamp(r.h*0.20F,40.0F,112.0F);
+        if(labels.empty()) retro::fit_text(ui,{x,action_y,width,action_height},message,retro::muted);
+        else (void)ui.list("actions",{x,action_y,width,action_height},labels,selection,action_offset);
+        const float buttons_y=action_y+3+action_height;
         const float half=(width-3)/2;
         if(ui.button("confirm",{x,buttons_y,half,22},"OK",!actions.empty(),"Confirm selected action")) dispatch(false);
         if(ui.button("advance",{x+half+3,buttons_y,half,22},"Next",!actions.empty()||!controller.ready(),"Safe ordinary progress (Space by default)")) dispatch(true);
@@ -299,7 +302,7 @@ struct Shell {
         log_follow=log_offset+rows>=lines.size();
 
         if(!selected_space) selected_space=game.board().at_position(0).id;
-        if(const auto selected=retro::draw_board(ui,layout,game,selected_space)) {
+        if(const auto selected=retro::draw_board(ui,layout,game,selected_space,controller.displayed_token())) {
             selected_space=selected;detail_offset=0;
         }
         if(const auto player=retro::draw_players(ui,layout.players,game)) {
@@ -381,14 +384,14 @@ struct Shell {
             ui.text(x,y+44,"Sound effects arrive in checkpoint 5.9.",retro::muted);
         } else if(modal==Modal::animation) {
             (void)ui.checkbox("animations",{x,y,480,24},"Enable presentation animations",settings.gameplay.animations);
-            ui.text(x,y+44,"Full animation rendering arrives in checkpoint 5.9.",retro::muted);
+            ui.text(x,y+44,"Token movement is optional; dice effects arrive in 5.9.",retro::muted);
         } else if(modal==Modal::pacing) {
             const std::vector<std::string> speeds{"Very fast","Fast","Normal","Slow","Very slow"};
             auto speed=static_cast<std::size_t>(settings.gameplay.speed);
             ui.text(x,y,"Presentation speed");
             if(ui.dropdown("speed",{x,y+24,248,30},speeds,speed)) settings.gameplay.speed=static_cast<Speed>(speed);
             ui.progress({x,y+180,248,16},static_cast<float>(speed+1)/5);
-            ui.text(x,y+207,"Changes presentation delays, not game rules.",retro::muted);
+            ui.text(x,y+207,"Changes movement and presentation speed, not rules.",retro::muted);
         } else if(modal==Modal::shortcuts) {
             std::vector<std::string> rows;
             for(std::size_t i=0;i<retro::command_count;++i)
@@ -596,6 +599,33 @@ void board_smoke(Shell& shell) {
     shell.resize();shell.restart();
 }
 
+void movement_smoke(Shell& shell) {
+    const auto a=static_cast<PlayerId>(1),b=static_cast<PlayerId>(2);
+    SetupRules rules;rules.advanced_controls_enabled=true;
+    GameState game(make_us_board(),rules,{{"Alice",ControllerKind::human,{}},{"Bob",ControllerKind::human,{}}},42);
+    game.roll_for_order(a,DiceRoll{5,6});game.roll_for_order(b,DiceRoll{1,2});
+    game.advanced_relocate(a,game.board().at_position(37).id);
+    game.advanced_set_next_throw(a,DiceRoll{3,4});
+    shell.restart();shell.controller.replace_game(game);
+    shell.settings.gameplay={Speed::normal,true,true};shell.controller.set_preferences(shell.settings.gameplay);
+    shell.tick(0);shell.dispatch(true);shell.tick(0);
+    check(shell.controller.displayed_token()&&shell.controller.displayed_token()->location==game.board().at_position(37).id,"Movement start");
+    shell.draw();
+    shell.tick(199);
+    check(shell.controller.displayed_token()&&shell.controller.displayed_token()->location==game.board().at_position(37).id,"Movement dwell");
+    shell.tick(1);
+    check(shell.controller.displayed_token()&&shell.controller.displayed_token()->location==game.board().at_position(38).id,"Movement step");
+    const auto before=serialize_game(shell.controller.game());
+    shell.paused=true;shell.tick(1000);shell.draw();
+    check(shell.controller.displayed_token()&&shell.controller.displayed_token()->location==game.board().at_position(38).id,"Paused movement");
+    shell.paused=false;shell.tick(1000);shell.draw();
+    check(shell.controller.displayed_token()&&shell.controller.displayed_token()->location==game.board().at_position(3).id,"Movement crosses GO");
+    shell.tick(200);shell.draw();
+    check(!shell.controller.displayed_token()&&shell.controller.game().player(a).location==game.board().at_position(4).id,"Movement destination");
+    check(serialize_game(shell.controller.game())==before,"Presentation altered engine state");
+    shell.restart();
+}
+
 int run(bool smoke) {
     require(SDL_Init(SDL_INIT_VIDEO));
     struct Quit {~Quit(){SDL_Quit();}} quit;
@@ -641,6 +671,7 @@ int run(bool smoke) {
         shell.close();shell.command(Command::menu);shell.draw();
         toolkit_smoke(shell);
         board_smoke(shell);
+        movement_smoke(shell);
         std::cout<<"SDL3 foundation smoke OK\n";return 0;
     }
     auto last=SDL_GetTicks();

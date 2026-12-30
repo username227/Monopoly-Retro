@@ -86,6 +86,17 @@ void execute(GameState& game, PlayerId id, const DecisionAction& action,
 }
 } // namespace
 
+std::uint64_t movement_step_ms(Speed speed) noexcept {
+    switch(speed) {
+    case Speed::very_fast: return 0;
+    case Speed::fast: return 80;
+    case Speed::normal: return 200;
+    case Speed::slow: return 350;
+    case Speed::very_slow: return 500;
+    }
+    return 200;
+}
+
 Snapshot snapshot(const GameState& game) {
     Snapshot view;
     view.turn_player = game.current_player();
@@ -120,7 +131,21 @@ Controller::Controller(GameState game, Preferences preferences)
 void Controller::replace_game(GameState game) {
     game_ = std::move(game);
     events_.clear();
-    delay_ms_ = 0;
+    skip_delay();
+}
+void Controller::skip_delay() noexcept {
+    delay_ms_=0;
+    travel_.reset();
+}
+void Controller::set_preferences(Preferences preferences) noexcept {
+    preferences_=preferences;
+    if(travel_&&(!preferences.animations||movement_step_ms(preferences.speed)==0)) skip_delay();
+}
+std::optional<TokenPosition> Controller::displayed_token() const noexcept {
+    if(!travel_) return std::nullopt;
+    const auto index=travel_->elapsed_ms/travel_->step_ms;
+    if(index>=travel_->frames.size()-1) return std::nullopt;
+    return travel_->frames[static_cast<std::size_t>(index)];
 }
 bool Controller::ready() const noexcept { return events_.empty() && delay_ms_ == 0; }
 
@@ -153,10 +178,36 @@ void Controller::record(const Snapshot& before, std::optional<PlayerId> actor,
         action = D::resolve_owned;
     events_.push_back({actor, action, details.dice, details.movement, before, snapshot(game_)});
     delay_ms_ = delay_for(preferences_, auction);
+    travel_.reset();
+    const auto step=preferences_.animations?movement_step_ms(preferences_.speed):0;
+    if(!auction&&step&&details.movement&&details.movement->forward_distance&&*details.movement->forward_distance>0) {
+        const auto& move=*details.movement;
+        const auto old=std::find_if(before.players.begin(),before.players.end(),
+            [&](const auto& p){return p.id==move.player;});
+        if(old!=before.players.end()) {
+            Travel travel;
+            travel.step_ms=step;
+            travel.frames.push_back({move.player,move.from,old->jailed});
+            const auto start=game_.board().position_of(move.from);
+            const auto count=game_.board().spaces().size();
+            for(std::size_t i=1;i<=*move.forward_distance;++i)
+                travel.frames.push_back({move.player,game_.board().at_position((start+i)%count).id,false});
+            const auto& player=game_.player(move.player);
+            if(travel.frames.back().location!=player.location||player.jailed)
+                travel.frames.push_back({move.player,player.location,player.jailed});
+            delay_ms_+=step*(travel.frames.size()-1);
+            travel_=std::move(travel);
+        }
+    }
 }
 
 void Controller::update(std::uint64_t elapsed_ms) {
     delay_ms_ -= std::min(delay_ms_, elapsed_ms);
+    if(travel_) {
+        const auto duration=travel_->step_ms*(travel_->frames.size()-1);
+        travel_->elapsed_ms+=std::min(elapsed_ms,duration-travel_->elapsed_ms);
+        if(travel_->elapsed_ms==duration) travel_.reset();
+    }
     // Host time advances independently of animation speed and input locks.
     const auto before = snapshot(game_);
     const auto phase = game_.phase();

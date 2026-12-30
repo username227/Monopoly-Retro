@@ -251,7 +251,8 @@ RewardPayment GameState::pay_bank_reward(PlayerId id, Money amount, Money Player
 MovementResult GameState::move_forward(PlayerState& p, DiceRoll roll, bool extra_roll, bool ordinary_movement,
                                        std::optional<std::size_t> distance) {
     const auto from = p.location;
-    const auto total_position = board_.position_of(from) + distance.value_or(roll.total());
+    const auto steps = distance.value_or(roll.total());
+    const auto total_position = board_.position_of(from) + steps;
     const auto& destination = board_.at_position(total_position % board_.spaces().size());
     Money salary_paid = 0;
     Money shortfall = 0;
@@ -286,12 +287,12 @@ MovementResult GameState::move_forward(PlayerState& p, DiceRoll roll, bool extra
     }
     if (destination.kind == SpaceKind::go_to_jail) {
         send_to_jail(p);
-        return {p.id, roll, from, p.location, MoveOutcome::sent_to_jail, salary_paid, shortfall, go_bonus, snake_eyes};
+        return {p.id, roll, from, p.location, MoveOutcome::sent_to_jail, salary_paid, shortfall, go_bonus, snake_eyes, {}, steps};
     }
     p.location = destination.id;
     pending_landing_ = PendingLanding{p.id, p.location, roll, extra_roll};
     phase_ = TurnPhase::awaiting_landing;
-    return {p.id, roll, from, p.location, MoveOutcome::landed, salary_paid, shortfall, go_bonus, snake_eyes};
+    return {p.id, roll, from, p.location, MoveOutcome::landed, salary_paid, shortfall, go_bonus, snake_eyes, {}, steps};
 }
 
 MovementResult GameState::roll_movement(PlayerId id, std::optional<DiceRoll> forced,
