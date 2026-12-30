@@ -59,31 +59,63 @@ void dice_rattle(std::vector<float>& out,float level) {
     }
 }
 
-// A heavy steel door impact with a short, separate latch clank. Inharmonic
-// decaying resonances sound metallic rather than like a descending beep.
+// Steel against steel: one abrupt heavy slam, bar/frame vibration, and
+// a much shorter latch bounce. Wide, inharmonic modes with independent
+// damping and phase avoid the pitched electronic "descending beep" sound.
 void cell_door(std::vector<float>& out,float level) {
-    constexpr unsigned milliseconds=310;
+    constexpr unsigned milliseconds=540;
     out.assign(static_cast<unsigned>(rate)*milliseconds/1000U,0.0F);
-    const auto strike=[&](unsigned offset,float strength,float scale,float decay) {
+    struct Mode {float hz,amplitude,damping,phase;};
+    constexpr std::array modes{
+        Mode{156,0.23F,85,0.1F},Mode{291,0.17F,57,1.4F},
+        Mode{539,0.31F,24,0.4F},Mode{813,0.28F,31,2.2F},
+        Mode{1171,0.21F,17,1.1F},Mode{1637,0.25F,24,0.8F},
+        Mode{2093,0.16F,29,2.9F},Mode{2879,0.14F,40,1.9F},
+        Mode{3761,0.10F,52,0.2F},Mode{4837,0.08F,74,2.5F}
+    };
+    const auto strike=[&](unsigned offset,float strength,float scale,float damping) {
         const auto start=static_cast<unsigned>(rate)*offset/1000U;
         std::uint32_t seed=0x51e21U+offset;
+        float previous=0;
         for(unsigned i=0;start+i<out.size();++i) {
             const float t=static_cast<float>(i)/static_cast<float>(rate);
-            if(t>0.16F) break;
             seed=seed*1664525U+1013904223U;
             const float noise=static_cast<float>((seed>>16U)&65535U)/32768.0F-1.0F;
-            const float attack=std::min(1.0F,t*3800.0F);
-            const auto mode=[&](float hz,float damp){return std::cos(tau*hz*scale*t)*std::exp(-t*damp*decay);};
-            const float metal=0.37F*mode(118,42)+0.23F*mode(263,54)+0.18F*mode(487,36)
-                +0.12F*mode(907,63)+0.10F*mode(1483,85);
-            const float tail=std::min(1.0F,(0.16F-t)*500.0F);
-            out[start+i]+=level*strength*attack*tail*(metal+0.20F*noise*std::exp(-t*1400.0F));
+            // Bright, broadband contact transient plus the weight of the door.
+            const float contact=(noise-previous)*0.48F*std::exp(-t*270.0F*damping);
+            previous=noise;
+            const float weight=0.40F*std::cos(tau*87.0F*t)*std::exp(-t*85.0F*damping);
+            float metal=0;
+            for(const auto& mode:modes)
+                metal+=mode.amplitude*std::sin(tau*mode.hz*scale*t+mode.phase)
+                    *std::exp(-t*mode.damping*damping);
+            const float attack=std::min(1.0F,t*6500.0F);
+            out[start+i]+=strength*attack*(contact+weight+metal);
         }
     };
-    strike(0,1.0F,1.0F,1.0F);
-    strike(126,0.56F,2.25F,2.1F);
-    strike(148,0.38F,1.75F,2.5F);
+    strike(0,1.0F,1.0F,1.0F);      // frame slam
+    strike(13,0.44F,1.07F,1.8F);   // bars flex against the frame
+    strike(32,0.26F,0.96F,2.8F);
+    strike(78,0.55F,1.21F,2.4F);   // latch snaps home
+    strike(101,0.24F,1.35F,3.5F);  // short latch bounce
+
+    // Quiet early reflections suggest a hard cell wall without a long echo.
+    constexpr auto delay1=static_cast<unsigned>(rate)*19U/1000U;
+    constexpr auto delay2=static_cast<unsigned>(rate)*43U/1000U;
+    for(auto i=out.size();i-->delay1;) {
+        out[i]+=0.17F*out[i-delay1];
+        if(i>=delay2) out[i]+=0.10F*out[i-delay2];
+    }
+    float peak=0;
+    for(auto& sample:out) peak=std::max(peak,std::abs(sample));
+    // A jail impact is intentionally more prominent than a token step.
+    // Fade the near-silent tail and bound the peak even at maximum volume.
+    const auto gain=peak>0?level*1.8F/peak:0.0F;
+    constexpr auto fade=static_cast<unsigned>(rate)*50U/1000U;
+    for(std::size_t i=0;i<out.size();++i)
+        out[i]*=gain*std::min(1.0F,static_cast<float>(out.size()-1U-i)/static_cast<float>(fade));
 }
+
 }
 Effects::~Effects() {if(stream_) SDL_DestroyAudioStream(stream_);}
 void Effects::configure(const property_game::app::Preferences& settings) {

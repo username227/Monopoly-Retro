@@ -625,6 +625,18 @@ struct Shell {
                             controller.game().board().by_id(property.space).name);
                 }
             }
+            if(event->tax_payment) {
+                const auto& tax=*event->tax_payment;
+                const auto currency=controller.game().board().currency();
+                const auto amount=currency+std::to_string(tax.paid)+" paid"+
+                    (tax.written_off?" ("+currency+std::to_string(tax.written_off)+" unpaid)":"");
+                if(event->action==D::tax_flat||event->action==D::tax_percentage||event->action==D::resolve_tax)
+                    entry+=" - "+amount;
+                else {
+                    const auto name=tax.obligation.cause==PaymentCause::income_tax?"Income tax: ":"Luxury tax: ";
+                    add_log(controller.game().player(tax.obligation.payer).setup.name+": "+name+amount);
+                }
+            }
             add_log(std::move(entry));
             for(const auto& after:event->after.players) {
                 const auto before=std::find_if(event->before.players.begin(),event->before.players.end(),
@@ -2051,9 +2063,12 @@ void jail_tax_shortcut_smoke(Shell& shell) {
         const auto before=serialize_game(shell.controller.game());
         check(key(k,true)&&serialize_game(shell.controller.game())==before,"Repeated tax shortcut acted");
         check(key(k),"Tax shortcut unhandled");
-        auto expected=tax;(void)expected.resolve_tax_landing(a,k==SDLK_F?TaxChoice::flat:TaxChoice::percentage);
+        auto expected=tax;const auto charge=expected.resolve_tax_landing(a,k==SDLK_F?TaxChoice::flat:TaxChoice::percentage);
         check(serialize_game(shell.controller.game())==serialize_game(expected),"Tax shortcut selected wrong payment");
         shell.tick(0);
+        const auto log_entry=std::string("Alice: ")+(k==SDLK_F?"Pay flat tax":"Pay percentage tax")+
+            " - "+tax.board().currency()+std::to_string(charge.amount)+" paid";
+        check(std::find(shell.game_log.begin(),shell.game_log.end(),log_entry)!=shell.game_log.end(),"Actual tax payment missing from game log");
     }
     auto jail=game;
     jail.roll_movement(a,DiceRoll{3,4});(void)jail.draw_card(a);end(jail);visit(jail);

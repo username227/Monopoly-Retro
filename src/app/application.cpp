@@ -259,14 +259,17 @@ void Controller::record(const Snapshot& before, std::optional<PlayerId> actor,
         }
     }
     std::optional<RentPayment> payment;
+    std::optional<DebtSettlement> tax_payment;
     if(const auto& settlement=game_.last_debt_settlement();settlement&&last_settlement_id_!=settlement->obligation.id) {
         last_settlement_id_=settlement->obligation.id;
         const auto& obligation=settlement->obligation;
         if(obligation.cause==PaymentCause::rent&&obligation.recipient&&settlement->paid>0)
             payment=RentPayment{obligation.payer,*obligation.recipient,settlement->paid};
+        if(obligation.cause==PaymentCause::income_tax||obligation.cause==PaymentCause::luxury_tax)
+            tax_payment=*settlement;
     }
     events_.push_back({actor,action,details.dice,details.movement,before,snapshot(game_),
-        card,details.trade_reason,bid_amount,path,payment});
+        card,details.trade_reason,bid_amount,path,payment,tax_payment});
     card_ack_=flow_==TurnFlow::interactive&&card&&card->card;
     delay_ms_=delay_for(preferences_,auction);
     if(flow_==TurnFlow::interactive&&!auction&&actor) {

@@ -574,7 +574,10 @@ TEST_CASE("Debt financing is debtor-only and auto pays after sufficient mortgage
     app.request_transaction(TransactionKind::mortgage);REQUIRE(app.open_transaction());
     CHECK_FALSE(app.submit_transaction(b,{D::debt_mortgage,at(5)}));
     REQUIRE(app.submit_transaction(a,{D::debt_mortgage,at(5)}));drain(app);
-    CHECK_FALSE(app.open_transaction());step(app);
+    CHECK_FALSE(app.open_transaction());app.update(0);
+    const auto paid=app.take_event();REQUIRE(paid);REQUIRE(paid->tax_payment);
+    CHECK(paid->tax_payment->obligation.cause==PaymentCause::income_tax);
+    CHECK(paid->tax_payment->paid==200);
     CHECK_FALSE(app.game().pending_debt());
     CHECK(app.game().player(a).cash==50);
 }
@@ -692,4 +695,28 @@ TEST_CASE("A rent event reports actual settlement exactly once","[app][pacing]")
     if(const auto next=app.take_event()) CHECK_FALSE(next->rent_payment);
     app.replace_game(app.game());app.update(0);
     if(const auto next=app.take_event()) CHECK_FALSE(next->rent_payment);
+}
+
+
+TEST_CASE("Percentage income tax reports the actual amount after choice only","[app][tax]") {
+    SetupRules rules;rules.advanced_controls_enabled=true;rules.income_tax_mode=IncomeTaxMode::choice;
+    auto g=setup(false,rules);start(g);
+    g.advanced_set_cash(a,1170);
+    g.advanced_relocate(a,g.board().at_position(1).id);
+    g.roll_movement(a,DiceRoll{1,2});
+    auto app=interactive(g);
+    CHECK(net_worth_hidden(app.game(),a));
+    CHECK_FALSE(app.take_event());
+    REQUIRE(app.submit(*decision_context(app.game()),{D::tax_percentage}));
+    const auto event=app.take_event();REQUIRE(event);REQUIRE(event->tax_payment);
+    CHECK(event->tax_payment->obligation.payer==a);
+    CHECK(event->tax_payment->obligation.cause==PaymentCause::income_tax);
+    CHECK(event->tax_payment->paid==117);
+    CHECK(event->tax_payment->written_off==0);
+    CHECK(app.game().player(a).cash==1053);
+    CHECK_FALSE(net_worth_hidden(app.game(),a));
+    REQUIRE(app.advance());app.update(0);
+    if(const auto next=app.take_event()) CHECK_FALSE(next->tax_payment);
+    app.replace_game(app.game());app.update(0);
+    if(const auto next=app.take_event()) CHECK_FALSE(next->tax_payment);
 }

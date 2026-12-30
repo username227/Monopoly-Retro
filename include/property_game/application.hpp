@@ -79,6 +79,7 @@ struct Event {
     std::optional<Money> bid_amount;
     std::optional<TravelPath> path;
     std::optional<RentPayment> rent_payment;
+    std::optional<DebtSettlement> tax_payment; // actual settlement, never a pre-choice quote
 };
 
 [[nodiscard]] Snapshot snapshot(const GameState& game);
