@@ -135,8 +135,6 @@ struct Shell {
         else {notice=SDL_GetError();show(Modal::notice);}
     }
     void show(Modal m) {
-        if(modal==Modal::new_game&&m!=Modal::new_game) (void)SDL_StopTextInput(window);
-        if(m==Modal::new_game&&modal!=Modal::new_game) require(SDL_StartTextInput(window));
         modal=m;open_menu.reset();menu_key=false;capture=false;ui.reset_focus();help_offset=0;
     }
     void close() {
@@ -205,7 +203,11 @@ struct Shell {
         } else if(menu==6 && row==3) show(Modal::about);
     }
     bool keyboard(const SDL_KeyboardEvent& e) {
-        if(e.repeat) return true;
+        // Repeated editing keys must reach the field; other controls retain single-press activation.
+        if(e.repeat) return !ui.editing() || capture;
+        if(ui.editing() && (e.key==SDLK_BACKSPACE||e.key==SDLK_DELETE||e.key==SDLK_LEFT||e.key==SDLK_RIGHT||
+            e.key==SDLK_HOME||e.key==SDLK_END||((e.mod&SDL_KMOD_CTRL)!=0 &&
+            (e.key==SDLK_A||e.key==SDLK_C||e.key==SDLK_X||e.key==SDLK_V)))) return false;
         if(capture) {
             const auto c=retro::chord(e);
             if(shortcut_index!=static_cast<std::size_t>(Command::cancel) &&
@@ -484,13 +486,73 @@ void toolkit_smoke(Shell& shell) {
     frame(&key,[&] {check(!ui.checkbox("test-check",{10,10,120,24},"Check",checked),"Repeated key activated control");});
     key.key.repeat=false;
 
+    // Exercise the same editor through real toolkit events and the shell's
+    // keyboard routing, including repeat (ordinary buttons must not repeat).
+    ui.reset_focus();
+    std::string name="Player 1", other="Player 2";
+    const auto edit_frame=[&](const SDL_Event* e=nullptr) {
+        frame(e,[&] {
+            (void)ui.entry("text-a",{10,10,86,24},name,24);
+            (void)ui.entry("text-b",{10,40,86,24},other,24);
+        });
+    };
+    edit_frame();
+    const auto press=[&](SDL_Keycode code,SDL_Keymod mod=0,bool repeat=false) {
+        SDL_Event event{};event.type=SDL_EVENT_KEY_DOWN;event.key.key=code;event.key.mod=mod;event.key.repeat=repeat;
+        check(!shell.keyboard(event.key),"Shell intercepted text editing key");
+        edit_frame(&event);
+    };
+    const auto type=[&](const char* value) {
+        SDL_Event event{};event.type=SDL_EVENT_TEXT_INPUT;event.text.text=value;edit_frame(&event);
+    };
+    const auto mouse=[&](Uint32 kind,float x,float y,Uint8 clicks=1) {
+        SDL_Event event{};event.type=kind;
+        if(kind==SDL_EVENT_MOUSE_MOTION) {event.motion.x=x;event.motion.y=y;event.motion.state=SDL_BUTTON_LMASK;}
+        else {event.button.x=x;event.button.y=y;event.button.button=SDL_BUTTON_LEFT;event.button.clicks=clicks;}
+        edit_frame(&event);
+    };
+    edit_frame();press(SDLK_END);press(SDLK_BACKSPACE);press(SDLK_BACKSPACE,0,true);
+    check(name=="Player","Held Backspace did not delete repeatedly");
+    press(SDLK_HOME);press(SDLK_DELETE);press(SDLK_DELETE,0,true);
+    check(name=="ayer","Held Delete failed");
+    press(SDLK_RIGHT);type("X");check(name=="aXyer","Insertion at caret failed");
+    press(SDLK_LEFT,SDL_KMOD_SHIFT);type("B");check(name=="aByer","Keyboard selection replacement failed");
+    press(SDLK_A,SDL_KMOD_CTRL);check(name=="aByer","Select All erased text");
+    press(SDLK_C,SDL_KMOD_CTRL);press(SDLK_END);press(SDLK_V,SDL_KMOD_CTRL);
+    check(name=="aByeraByer","Clipboard copy/paste failed");
+    press(SDLK_HOME);
+    mouse(SDL_EVENT_MOUSE_BUTTON_DOWN,17,20);
+    mouse(SDL_EVENT_MOUSE_MOTION,41,20);
+    mouse(SDL_EVENT_MOUSE_BUTTON_UP,41,20);
+    press(SDLK_X,SDL_KMOD_CTRL);check(name=="eraByer","Mouse selection/cut failed");
+    press(SDLK_V,SDL_KMOD_CTRL);check(name=="aByeraByer","Cut clipboard paste failed");
+    press(SDLK_A,SDL_KMOD_CTRL);type("Alice Bob");
+    press(SDLK_HOME);
+    mouse(SDL_EVENT_MOUSE_BUTTON_DOWN,25,20,2);
+    mouse(SDL_EVENT_MOUSE_BUTTON_UP,25,20,2);
+    type("Eve");check(name=="Eve Bob","Double-click word selection failed");
+    press(SDLK_A,SDL_KMOD_CTRL);type("ABCDEFGHIJKLMNOPQRSTUVWXYZ");
+    check(name=="ABCDEFGHIJKLMNOPQRSTUVWX","Maximum length not enforced");
+    press(SDLK_HOME);press(SDLK_RIGHT);press(SDLK_DELETE);
+    check(name=="ACDEFGHIJKLMNOPQRSTUVWX","Scrolled field caret navigation failed");
+    mouse(SDL_EVENT_MOUSE_BUTTON_DOWN,25,50);mouse(SDL_EVENT_MOUSE_BUTTON_UP,25,50);
+    press(SDLK_A,SDL_KMOD_CTRL);type("Bob");
+    check(other=="Bob"&&name=="ACDEFGHIJKLMNOPQRSTUVWX","Selection leaked between fields");
+    // A programmatic replacement (rule restore, switching rule row) resets the caret safely.
+    other="Q";edit_frame();press(SDLK_END);type("Z");check(other=="QZ","External text replacement retained stale cursor");
+    ui.reset_focus();
+
     int number=100;
-    frame(&click,[&] {(void)ui.numeric("number",{10,10,140,28},number,75,125,5);});
-    for(const auto k:{SDLK_1,SDLK_1,SDLK_0,SDLK_RETURN}) {
-        key.key.key=k;
-        frame(&key,[&] {(void)ui.numeric("number",{10,10,140,28},number,75,125,5);});
-    }
+    click.button.x=60;
+    const auto numeric_frame=[&](const SDL_Event* e){
+        frame(e,[&] {(void)ui.numeric("number",{10,10,140,28},number,75,125,5);});
+    };
+    numeric_frame(&click);
+    key.key.key=SDLK_A;key.key.mod=SDL_KMOD_CTRL;numeric_frame(&key);
+    SDL_Event input{};input.type=SDL_EVENT_TEXT_INPUT;input.text.text="110";numeric_frame(&input);
+    key.key.key=SDLK_RETURN;key.key.mod=0;numeric_frame(&key);
     check(number==110,"Numeric direct entry failed");
+    click.button.x=20;
     std::size_t selected=0;
     const std::vector<std::string> choices{"One","Two","Three"};
     frame(&click,[&] {(void)ui.dropdown("test-dropdown",{10,10,140,28},choices,selected);});

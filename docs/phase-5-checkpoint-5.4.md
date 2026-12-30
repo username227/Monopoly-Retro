@@ -77,3 +77,17 @@ Inspect built-in and named presets. Verify invalid rules cannot start a game
 and cancelling New Game does not replace the current session. Dummy-driver
 checks cannot certify actual monitor legibility, OS text input or window
 interactions.
+
+## Desktop text-editing correction
+
+The shared single-line editor now handles insertion at the caret, repeated
+Backspace/Delete, mouse drag and double-click selection, Shift navigation,
+Home/End, Ctrl+A/C/X/V and replacement of selected text. Long values scroll
+horizontally with the caret. Selection resets on focus or external value
+changes; text input is enabled only while an editable field has focus.
+Player names, rule values, preset names and import paths share the editor;
+the display-scale numeric control uses it too, retaining explicit Enter
+to apply and +/- or up/down to adjust. Printable ASCII and existing field
+length limits remain unchanged. Repeated gameplay/button shortcuts are
+still suppressed. GUI smoke exercises the key routing and editor events,
+including copy/cut/paste, field isolation, scrolling and length limits.

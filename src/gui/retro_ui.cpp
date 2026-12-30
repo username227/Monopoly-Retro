@@ -22,7 +22,8 @@ void Ui::advance_focus(bool backwards) {
     else focus_=it+1==previous_.end()?previous_.front():*(it+1);
 }
 void Ui::begin(const SDL_Event* e) {
-    event_=e; consumed_=false; interactive_=true; current_.clear(); help_.clear();
+    event_=e; consumed_=false; interactive_=true; current_.clear(); help_.clear(); edit_seen_=false;
+    if(e && e->type==SDL_EVENT_WINDOW_FOCUS_LOST) dragging_=false;
     if(e && e->type==SDL_EVENT_MOUSE_MOTION) {mouse_x_=e->motion.x;mouse_y_=e->motion.y;}
     if(e && e->type==SDL_EVENT_MOUSE_BUTTON_DOWN) {mouse_x_=e->button.x;mouse_y_=e->button.y;}
     if(e && e->type==SDL_EVENT_KEY_DOWN && !e->key.repeat && e->key.key==SDLK_TAB) {
@@ -33,8 +34,15 @@ void Ui::end() {
     if(std::find(current_.begin(),current_.end(),focus_)==current_.end())
         focus_=current_.empty()?"":current_.front();
     previous_=current_;
+    if(!edit_seen_ || focus_!=edit_id_) clear_edit();
+    if(auto* window=SDL_GetRenderWindow(renderer_)) {
+        if(editing()&&!SDL_TextInputActive(window)) (void)SDL_StartTextInput(window);
+        else if(!editing()&&SDL_TextInputActive(window)) (void)SDL_StopTextInput(window);
+    }
+    if(focus_!=numeric_id_) {numeric_id_.clear();numeric_buffer_.clear();}
 }
-void Ui::reset_focus() {focus_.clear();previous_.clear();dropdown_.clear();numeric_id_.clear();numeric_buffer_.clear();}
+void Ui::clear_edit() {edit_id_.clear();edit_snapshot_.clear();caret_=anchor_=scroll_=0;dragging_=false;}
+void Ui::reset_focus() {clear_edit();focus_.clear();previous_.clear();dropdown_.clear();numeric_id_.clear();numeric_buffer_.clear();}
 void Ui::clear() {require(SDL_SetRenderDrawColor(renderer_,0,0,0,255));require(SDL_RenderClear(renderer_));}
 void Ui::fill(SDL_FRect r,SDL_Color c) {
     require(SDL_SetRenderDrawColor(renderer_,c.r,c.g,c.b,c.a));require(SDL_RenderFillRect(renderer_,&r));
@@ -162,32 +170,110 @@ bool Ui::dropdown(std::string_view id,SDL_FRect r,const std::vector<std::string>
     } else if(dropdown_==id) dropdown_.clear();
     return old!=selected;
 }
-bool Ui::entry(std::string_view id,SDL_FRect r,std::string& value,std::size_t maximum) {
+bool Ui::edit(std::string_view id,SDL_FRect r,std::string& value,std::size_t maximum,bool pressed,bool digits_only) {
     const auto old=value;
-    (void)target(id,r,true,"Type text, Backspace or Ctrl+A to replace");
-    if(focused(id)&&event_&&!consumed_) {
-        if(event_->type==SDL_EVENT_TEXT_INPUT) {
-            if(event_->text.text) for(const char c:std::string_view(event_->text.text))
-                if(c>=32&&c<=126&&value.size()<maximum) value.push_back(c);
-            consumed_=true;
-        } else if(event_->type==SDL_EVENT_KEY_DOWN) {
-            if(event_->key.key==SDLK_BACKSPACE) {if(!value.empty()) value.pop_back();consumed_=true;}
-            else if(event_->key.key==SDLK_A&&(event_->key.mod&SDL_KMOD_CTRL)!=0) {value.clear();consumed_=true;}
-            else if(event_->key.key==SDLK_V&&(event_->key.mod&SDL_KMOD_CTRL)!=0) {
-                if(char* clipboard=SDL_GetClipboardText()) {
-                    for(const char c:std::string_view(clipboard))
-                        if(c>=32&&c<=126&&value.size()<maximum) value.push_back(c);
-                    SDL_free(clipboard);
-                }
+    const auto columns=static_cast<std::size_t>(std::max(1.0F,std::floor((r.w-14)/8)));
+    const bool active=focused(id);
+    if(active) {
+        edit_seen_=true;
+        if(edit_id_!=id || edit_snapshot_!=value) {
+            clear_edit();edit_id_=id;caret_=anchor_=value.size();
+            scroll_=!pressed&&value.size()>=columns?value.size()-columns+1:0;
+        }
+        const auto point=[&](float x) {
+            const float column=std::floor((x-r.x-7)/8+0.5F);
+            if(column<0) return scroll_>0?scroll_-1:std::size_t{0};
+            return std::min(value.size(),scroll_+static_cast<std::size_t>(column));
+        };
+        const auto range=[&] {return std::minmax(caret_,anchor_);};
+        const auto replace=[&](std::string_view input,bool erase_empty=false) {
+            const auto [lo,hi]=range();
+            std::string accepted;
+            const auto remaining=value.size()-(hi-lo);
+            for(const char c:input) {
+                if(remaining+accepted.size()>=maximum) break;
+                if(digits_only?(c>='0'&&c<='9'):(c>=32&&c<=126)) accepted.push_back(c);
+            }
+            if(accepted.empty()&&!erase_empty) return;
+            value.replace(lo,hi-lo,accepted);caret_=anchor_=lo+accepted.size();
+        };
+        if(pressed) {
+            const auto p=point(event_->button.x);
+            caret_=p;
+            if((SDL_GetModState()&SDL_KMOD_SHIFT)==0) anchor_=p;
+            if(event_->button.clicks>=2) {
+                const auto word=[](char c){return c!=' ';};
+                anchor_=caret_;
+                while(anchor_>0&&word(value[anchor_-1])) --anchor_;
+                while(caret_<value.size()&&word(value[caret_])) ++caret_;
+            }
+            dragging_=true;
+        } else if(event_&&!consumed_) {
+            if(event_->type==SDL_EVENT_MOUSE_MOTION&&dragging_) {
+                if((event_->motion.state&SDL_BUTTON_LMASK)!=0) caret_=point(event_->motion.x);
+                else dragging_=false;
                 consumed_=true;
+            } else if(event_->type==SDL_EVENT_MOUSE_BUTTON_UP&&event_->button.button==SDL_BUTTON_LEFT&&dragging_) {
+                dragging_=false;consumed_=true;
+            } else if(event_->type==SDL_EVENT_TEXT_INPUT) {
+                if(event_->text.text) replace(event_->text.text);
+                consumed_=true;
+            } else if(event_->type==SDL_EVENT_KEY_DOWN) {
+                const auto code=event_->key.key;
+                const bool ctrl=(event_->key.mod&SDL_KMOD_CTRL)!=0, shift=(event_->key.mod&SDL_KMOD_SHIFT)!=0;
+                const auto move=[&](std::size_t p){caret_=p;if(!shift) anchor_=p;};
+                const auto left=[&] {
+                    auto p=caret_;
+                    if(p>0) --p;
+                    if(ctrl) {while(p>0&&value[p]==' ') --p;while(p>0&&value[p-1]!=' ') --p;}
+                    return p;
+                };
+                const auto right=[&] {
+                    auto p=caret_;
+                    if(p<value.size()) ++p;
+                    if(ctrl) {while(p<value.size()&&value[p]!=' ') ++p;while(p<value.size()&&value[p]==' ') ++p;}
+                    return p;
+                };
+                bool handled=true;
+                if(ctrl&&code==SDLK_A) {anchor_=0;caret_=value.size();}
+                else if(ctrl&&(code==SDLK_C||code==SDLK_X)) {
+                    const auto [lo,hi]=range();
+                    if(lo!=hi&&SDL_SetClipboardText(value.substr(lo,hi-lo).c_str())&&code==SDLK_X) replace("",true);
+                } else if(ctrl&&code==SDLK_V) {
+                    if(char* clipboard=SDL_GetClipboardText()) {replace(clipboard);SDL_free(clipboard);}
+                } else if(code==SDLK_LEFT) move(!shift&&caret_!=anchor_?range().first:left());
+                else if(code==SDLK_RIGHT) move(!shift&&caret_!=anchor_?range().second:right());
+                else if(code==SDLK_HOME) move(0);
+                else if(code==SDLK_END) move(value.size());
+                else if(code==SDLK_BACKSPACE||code==SDLK_DELETE) {
+                    if(caret_==anchor_) anchor_=code==SDLK_BACKSPACE?left():right();
+                    replace("",true);
+                } else handled=false;
+                if(handled) consumed_=true;
             }
         }
+        // Reserve a pixel for the caret; keep selection and cursor in view.
+        if(caret_<scroll_) scroll_=caret_;
+        if(caret_>=scroll_+columns) scroll_=caret_-columns+1;
+        scroll_=std::min(scroll_,value.size());
+        edit_snapshot_=value;
     }
     background_control(id,r,true);
-    const auto columns=static_cast<std::size_t>(std::max(1.0F,(r.w-14)/8));
-    const auto visible=value.size()>columns?value.substr(value.size()-columns):value;
-    text(r.x+7,r.y+(r.h-8)/2,visible,ink);
+    const auto start=active?scroll_:std::size_t{0};
+    const float x=r.x+7,y=r.y+(r.h-8)/2;
+    const auto visible=value.substr(start,columns);
+    if(active) {
+        const auto lo=std::max(std::min(caret_,anchor_),start);
+        const auto hi=std::min(std::max(caret_,anchor_),start+visible.size());
+        if(lo<hi) fill({x+static_cast<float>(lo-start)*8,y-2,static_cast<float>(hi-lo)*8,12},{43,79,121,255});
+    }
+    text(x,y,visible);
+    if(active) fill({x+static_cast<float>(caret_-start)*8,y-2,1,12},focus_color);
     return old!=value;
+}
+bool Ui::entry(std::string_view id,SDL_FRect r,std::string& value,std::size_t maximum) {
+    const bool pressed=target(id,r,true,"Type, drag to select, Ctrl+A/C/X/V, arrows, Home/End");
+    return edit(id,r,value,maximum,pressed);
 }
 bool Ui::cycle(std::string_view id,SDL_FRect r,const std::vector<std::string>& items,std::size_t& selected,bool enabled) {
     if(items.empty()) return false;
@@ -205,34 +291,27 @@ bool Ui::cycle(std::string_view id,SDL_FRect r,const std::vector<std::string>& i
 }
 bool Ui::numeric(std::string_view id,SDL_FRect r,int& value,int minimum,int maximum,int step) {
     const auto old=value;value=std::clamp(value,minimum,maximum);
-    const bool pressed=target(id,r,true,"Click +/- or type digits; arrows adjust");
-    const bool increase=(pressed && event_->button.x>=r.x+r.w-24) ||
-        (focused(id) && (key(SDLK_UP)||key(SDLK_RIGHT)));
-    const bool decrease=(pressed && event_->button.x<r.x+24) ||
-        (focused(id) && (key(SDLK_DOWN)||key(SDLK_LEFT)));
+    const bool pressed=target(id,r,true,"Click +/- or edit number; Enter applies, up/down adjusts");
+    const SDL_FRect field{r.x+24,r.y,r.w-48,r.h};
+    const bool increase=(pressed&&event_->button.x>=r.x+r.w-24)||(focused(id)&&key(SDLK_UP));
+    const bool decrease=(pressed&&event_->button.x<r.x+24)||(focused(id)&&key(SDLK_DOWN));
     if(increase) value=static_cast<int>(std::min(static_cast<long long>(maximum),static_cast<long long>(value)+step));
     if(decrease) value=static_cast<int>(std::max(static_cast<long long>(minimum),static_cast<long long>(value)-step));
-    if(!focused(id)||increase||decrease) {if(numeric_id_==id) {numeric_id_.clear();numeric_buffer_.clear();}}
-    if(focused(id) && !consumed_ && event_ && event_->type==SDL_EVENT_KEY_DOWN && !event_->key.repeat) {
-        const auto code=event_->key.key;
-        if(code>=SDLK_0 && code<=SDLK_9) {
-            if(numeric_id_!=id) {numeric_id_=id;numeric_buffer_.clear();}
-            if(numeric_buffer_.size()<10) numeric_buffer_.push_back(static_cast<char>('0'+code-SDLK_0));
-            consumed_=true;
-        } else if(code==SDLK_BACKSPACE && numeric_id_==id) {
-            if(!numeric_buffer_.empty()) numeric_buffer_.pop_back();
-            consumed_=true;
-        } else if(code==SDLK_RETURN && numeric_id_==id) {
+    if(focused(id)) {
+        if(numeric_id_!=id||increase||decrease) {numeric_id_=id;numeric_buffer_=std::to_string(value);}
+        if(key(SDLK_RETURN)) {
             long long candidate=0;
             for(const auto digit:numeric_buffer_) candidate=candidate*10+(digit-'0');
             if(!numeric_buffer_.empty()) value=static_cast<int>(std::clamp(candidate,static_cast<long long>(minimum),static_cast<long long>(maximum)));
-            numeric_id_.clear();numeric_buffer_.clear();consumed_=true;
+            numeric_buffer_=std::to_string(value);
         }
     }
     background_control(id,r,true);
     text(r.x+8,r.y+(r.h-8)/2,"-",accent);
-    text(r.x+30,r.y+(r.h-8)/2,numeric_id_==id?numeric_buffer_:std::to_string(value));
     text(r.x+r.w-16,r.y+(r.h-8)/2,"+",accent);
+    auto display=focused(id)?numeric_buffer_:std::to_string(value);
+    (void)edit(id,field,display,10,pressed&&!increase&&!decrease,true);
+    if(focused(id)) numeric_buffer_=std::move(display);
     return old!=value;
 }
 void Ui::progress(SDL_FRect r,float fraction) {

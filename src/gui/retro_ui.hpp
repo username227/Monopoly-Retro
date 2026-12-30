@@ -49,6 +49,7 @@ public:
                       std::size_t& offset);
     [[nodiscard]] std::string_view help() const { return help_; }
     [[nodiscard]] bool consumed() const { return consumed_; }
+    [[nodiscard]] bool editing() const { return !edit_id_.empty() && focus_==edit_id_; }
     [[nodiscard]] bool has_focus(std::string_view id) const { return focus_==id; }
 private:
     bool target(std::string_view id,SDL_FRect rect,bool enabled,std::string_view help);
@@ -56,12 +57,17 @@ private:
     bool key(SDL_Keycode code);
     bool focused(std::string_view id) const { return interactive_ && focus_==id; }
     void advance_focus(bool backwards);
+    bool edit(std::string_view id,SDL_FRect rect,std::string& value,std::size_t maximum,bool pressed,bool digits_only=false);
+    void clear_edit();
     void background_control(std::string_view id,SDL_FRect rect,bool enabled);
     SDL_Renderer* renderer_;
     const SDL_Event* event_{};
     bool interactive_{true}, consumed_{};
     float mouse_x_{-1},mouse_y_{-1};
     std::string focus_, help_, dropdown_, numeric_id_, numeric_buffer_;
+    std::string edit_id_, edit_snapshot_;
+    std::size_t caret_{}, anchor_{}, scroll_{};
+    bool dragging_{}, edit_seen_{};
     std::vector<std::string> previous_, current_;
 };
 } // namespace retro
