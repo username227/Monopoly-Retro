@@ -1,0 +1,469 @@
+#include "new_game.hpp"
+#include <algorithm>
+#include <charconv>
+#include <fstream>
+#include <iomanip>
+#include <limits>
+#include <set>
+#include <stdexcept>
+#include <type_traits>
+
+namespace retro {
+using namespace property_game;
+namespace {
+using C=RuleCategory;
+constexpr std::array<const char*,7> categories{"General & Economic","Property & Construction","Jail & Trading","Cards & Decks","Game Length & Victory","Special Rules","Advanced Game Controls"};
+const std::vector<std::string> controls{"Human","AI"};
+const std::vector<std::string> personalities{"Random","Easy","Normal","Hard","Stupid"};
+const std::vector<std::string> difficulties{"Easy","Normal","Hard"};
+const std::vector<std::string> colors{"Blue","Red","Green","Gold","Purple","Teal"};
+const std::vector<std::string> shapes{"Square","Round","Diamond","Triangle","Cross","Hexagon"};
+const std::array<std::string,4> profile_ids{"easy","normal","hard","stupid"};
+template<class T> T number(std::string_view value) {
+    T result{};
+    const auto [end,err]=std::from_chars(value.data(),value.data()+value.size(),result);
+    if(err!=std::errc{}||end!=value.data()+value.size()) throw std::invalid_argument("Enter a valid whole number");
+    if constexpr(std::is_signed_v<T>) if(result<0) throw std::invalid_argument("Enter a nonnegative number");
+    return result;
+}
+template<class T> struct optional_type { static constexpr bool value=false; };
+template<class T> struct optional_type<std::optional<T>> { static constexpr bool value=true;using type=T; };
+template<auto M> RuleField field(RuleId id,C category,const char* label,std::vector<std::string> choices={}) {
+    using T=std::remove_cvref_t<decltype(SetupRules{}.*M)>;
+    if constexpr(std::is_same_v<T,bool>) choices={"No","Yes"};
+    auto get=[choices](const SetupRules& r) -> std::string {
+        const auto& v=r.*M;
+        if constexpr(std::is_same_v<T,bool>||std::is_enum_v<T>) return choices.at(static_cast<std::size_t>(v));
+        else if constexpr(optional_type<T>::value) return v?std::to_string(*v):"default";
+        else return std::to_string(v);
+    };
+    auto set=[choices](SetupRules& r,std::string_view v) {
+        if constexpr(std::is_same_v<T,bool>||std::is_enum_v<T>) {
+            const auto it=std::find(choices.begin(),choices.end(),v);
+            if(it==choices.end()) throw std::invalid_argument("Invalid choice");
+            r.*M=static_cast<T>(it-choices.begin());
+            if constexpr(std::is_same_v<T,VictoryMode>) {
+                if(r.victory_mode==VictoryMode::timed&&r.time_limit_ms==0) r.time_limit_ms=default_timed_game_ms;
+                if(r.victory_mode!=VictoryMode::timed) r.time_limit_ms=0;
+                if(r.victory_mode!=VictoryMode::last_survivor) r.continue_with_sole_survivor=false;
+            }
+        } else if constexpr(optional_type<T>::value) {
+            if(v.empty()||v=="default"||v=="none") (r.*M).reset();
+            else r.*M=number<typename optional_type<T>::type>(v);
+        } else r.*M=number<T>(v);
+    };
+    return {id,category,label,std::move(choices),std::move(get),std::move(set),
+        [](SetupRules& to,const SetupRules& from){to.*M=from.*M;}};
+}
+template<DeckSetup SetupRules::* M> RuleField deck_field(RuleId id,const char* label,bool edition) {
+    const std::vector<std::string> choices=edition?std::vector<std::string>{"Original","2008","Latest","Custom"}:
+        std::vector<std::string>{"Cycle","Reshuffle after draw"};
+    return {id,C::cards,label,choices,
+        [edition,choices](const SetupRules& r){return choices.at(edition?static_cast<std::size_t>((r.*M).edition):static_cast<std::size_t>((r.*M).shuffle));},
+        [edition,choices](SetupRules& r,std::string_view v) {
+            const auto i=std::find(choices.begin(),choices.end(),v);
+            if(i==choices.end()) throw std::invalid_argument("Invalid deck option");
+            auto& d=r.*M;
+            const auto n=static_cast<std::size_t>(i-choices.begin());
+            if(edition) {
+                if(n==3&&d.custom_cards.empty()) throw std::invalid_argument("Load a named preset containing custom cards first");
+                d.edition=static_cast<CardEdition>(n);
+                if(d.edition!=CardEdition::custom) d.custom_cards.clear();
+            } else d.shuffle=static_cast<ShuffleMode>(n);
+        },[](SetupRules& to,const SetupRules& from){to.*M=from.*M;}};
+}
+void validate_lineup(const Lineup& l) {
+    if(l.board>1||l.count<2||l.count>6) throw std::invalid_argument("Invalid board or player count");
+    std::set<std::size_t> used_colors,used_shapes;
+    for(std::size_t i=0;i<l.seats.size();++i) {
+        const auto& s=l.seats[i];
+        if(s.name.size()>24||s.control>1||s.personality>=personalities.size()||s.difficulty>2||s.color>5||s.shape>5)
+            throw std::invalid_argument("Invalid player setup");
+        if(i<l.count&&(s.name.find_first_not_of(' ')==std::string::npos||
+            std::any_of(s.name.begin(),s.name.end(),[](char c){return c<32||c>126;})))
+            throw std::invalid_argument("Players need nonblank printable names");
+        if(!used_colors.insert(s.color).second||!used_shapes.insert(s.shape).second)
+            throw std::invalid_argument("Players need distinct colors and tokens");
+    }
+}
+std::filesystem::path preset_path(const std::filesystem::path& directory,std::string_view name) {
+    if(name.empty()||name.size()>48||name.find_first_not_of(' ')==std::string_view::npos) throw std::invalid_argument("Enter a preset name (1-48 characters)");
+    constexpr std::string_view hex="0123456789abcdef";
+    std::string filename;
+    for(const char raw:name) {
+        const auto c=static_cast<unsigned char>(raw);
+        filename.push_back(hex[c>>4U]);filename.push_back(hex[c&15U]);
+    }
+    return directory/"presets"/(filename+".rules");
+}
+void swap_appearance(Lineup& lineup,std::size_t seat,std::size_t SeatSetup::*member,std::size_t previous) {
+    const auto selected=lineup.seats[seat].*member;
+    for(std::size_t j=0;j<lineup.seats.size();++j) if(j!=seat&&lineup.seats[j].*member==selected) {
+        // caller has already advanced by one; exchange with prior value
+        lineup.seats[j].*member=previous;return;
+    }
+}
+} // namespace
+
+const std::vector<RuleField>& rule_fields() {
+    using R=SetupRules;
+    using I=RuleId;
+#define F(m,c,l) field<&R::m>(I::m,C::c,l)
+#define E(m,c,l,...) field<&R::m>(I::m,C::c,l,{__VA_ARGS__})
+    static const std::vector<RuleField> data{
+        F(starting_cash,economics,"Starting cash"),F(go_salary,economics,"GO salary"),
+        F(bank_budget,economics,"Total bank supply (default = unlimited)"),
+        E(income_tax_mode,economics,"Income tax","Player choice","Flat","Percentage","Lower amount"),
+        F(income_flat,economics,"Fixed income tax (default = board)"),F(income_percent,economics,"Income tax percent (default = board)"),
+        F(modern_luxury_tax,economics,"Modern luxury tax"),F(luxury_tax,economics,"Luxury tax (default = board)"),
+        F(free_parking_fixed_reward,economics,"Free Parking reward (default = none)"),
+        F(free_parking_tax_jackpot,economics,"Free Parking tax pot"),F(go_landing_bonus,economics,"Double salary for landing on GO"),
+        F(auctions_enabled,property,"Property auctions"),F(auction_opening,property,"Minimum opening bid"),
+        F(auction_increment,property,"Minimum bid increment"),F(bankruptcy_auctions_enabled,property,"Bankruptcy auctions"),
+        F(first_circuit_required,property,"First circuit before purchasing"),F(group_bonus_includes_mortgages,property,"Group rent includes mortgaged deeds"),
+        E(utility_roll_mode,property,"Utility dice","Movement roll","Fresh roll"),F(require_complete_group,property,"Require complete group to build"),
+        F(require_even_building,property,"Require even building"),F(house_limit,property,"House supply (0 = unlimited)"),
+        F(hotel_limit,property,"Hotel supply (0 = unlimited)"),F(houses_before_hotel,property,"Houses before hotel (3 or 4)"),
+        F(mortgage_interest_percent,property,"Mortgage interest percent"),
+        E(mortgage_transfer_mode,property,"Mortgage transfer","Historical choice","Redeem now","Defer"),
+        E(construction_timing,property,"Construction timing","Before roll","Own turn","Between and own turn"),
+        F(jail_fine,jail_trade,"Jail fine"),F(jail_attempt_limit,jail_trade,"Jail roll attempts"),
+        F(jailed_can_auction,jail_trade,"Jailed players may bid"),F(jailed_receive_rent,jail_trade,"Jailed players receive rent"),
+        F(jailed_can_build_sell,jail_trade,"Jailed players may build/sell"),F(jailed_can_mortgage_redeem,jail_trade,"Jailed players may mortgage/redeem"),
+        F(jailed_can_trade,jail_trade,"Jailed players may trade"),E(trade_timing,jail_trade,"Trade timing","Before roll","Own turn","Between and own turn"),
+        deck_field<&R::chance_deck>(I::chance_deck,"Chance edition",true),deck_field<&R::chance_deck>(I::chance_deck,"Chance shuffle",false),
+        deck_field<&R::community_chest_deck>(I::community_chest_deck,"Community Chest edition",true),deck_field<&R::community_chest_deck>(I::community_chest_deck,"Community Chest shuffle",false),
+        E(victory_mode,length,"Victory mode","Last survivor","First bankruptcy","Timed"),F(time_limit_ms,length,"Time limit (milliseconds)"),
+        F(starting_deeds_per_player,length,"Starting deeds per player"),F(starting_deeds_paid,length,"Pay for starting deeds"),
+        F(continue_with_sole_survivor,length,"Continue with sole survivor"),F(first_stalemate_enabled,length,"150-move stalemate intervention"),
+        F(second_stalemate_enabled,length,"Long-game stalemate intervention"),
+        F(dice_sides,special,"Regular die sides (2-20)"),F(speed_die_enabled,special,"Speed Die"),F(speed_die_extra_cash,special,"Speed Die extra cash"),
+        F(snake_eyes_reward,special,"Snake-eyes reward (default = none)"),F(cheating_enabled,special,"Enable rent evasion (opt-in)"),
+        F(max_cheat_attempts,special,"Maximum cheat attempts per seat"),
+        F(advanced_controls_enabled,advanced,"Authorize advanced game controls"),F(diagnostic_log_enabled,advanced,"Diagnostic log")
+    };
+#undef F
+#undef E
+    return data;
+}
+void copy_category(SetupRules& to,const SetupRules& from,C category) {
+    for(const auto& f:rule_fields()) if(f.category==category) f.copy(to,from);
+}
+Lineup factory_lineup() {
+    Lineup l;
+    for(std::size_t i=0;i<l.seats.size();++i) l.seats[i]={i==0?"Local player":"Computer "+std::to_string(i),i==0?0U:1U,0,1,i,i};
+    return l;
+}
+Appearance NewGameDraft::appearance() const {
+    Appearance a;
+    for(std::size_t i=0;i<lineup.seats.size();++i) {a.colors[i]=lineup.seats[i].color;a.shapes[i]=lineup.seats[i].shape;}
+    return a;
+}
+GameState NewGameDraft::build() const {
+    validate_lineup(lineup);
+    auto board=lineup.board==0?make_us_board():make_uk_board();
+    (void)validate_new_game_rules(board,rules,lineup.count);
+    std::vector<PlayerSetup> players;
+    for(std::size_t i=0;i<lineup.count;++i) {
+        const auto& s=lineup.seats[i];
+        PlayerSetup p{s.name,ControllerKind::human,{}};
+        if(s.control==1) {
+            const auto difficulty=static_cast<AiDifficulty>(s.difficulty);
+            if(s.personality==0) {p.controller=ControllerKind::random_ai;p.random_difficulty=difficulty;}
+            else {
+                p.controller=ControllerKind::predefined_ai;p.personality_id=profile_ids.at(s.personality-1);
+                p.profile=make_predefined_ai_profile(*p.personality_id);p.profile->personality.difficulty=difficulty;
+            }
+        }
+        players.push_back(std::move(p));
+    }
+    GameState game(std::move(board),rules,std::move(players));
+    game.enable_transaction_windows();
+    return game;
+}
+Lineup load_lineup(const std::filesystem::path& file) {
+    std::ifstream in(file);
+    Lineup l;std::string magic;
+    if(!(in>>magic>>l.board>>l.count)||magic!="lineup-1") throw std::runtime_error("Invalid lineup file");
+    for(auto& s:l.seats) if(!(in>>std::quoted(s.name)>>s.control>>s.personality>>s.difficulty>>s.color>>s.shape))
+        throw std::runtime_error("Invalid lineup row");
+    validate_lineup(l);return l;
+}
+void save_lineup(const Lineup& lineup,const std::filesystem::path& file) {
+    validate_lineup(lineup);
+    auto temp=file;temp+=".tmp";
+    {std::ofstream out(temp,std::ios::trunc);out<<"lineup-1 "<<lineup.board<<' '<<lineup.count<<'\n';
+    for(const auto& s:lineup.seats) out<<std::quoted(s.name)<<' '<<s.control<<' '<<s.personality<<' '<<s.difficulty<<' '<<s.color<<' '<<s.shape<<'\n';
+    out.close();if(!out) throw std::runtime_error("Could not save lineup");}
+    std::error_code ec;std::filesystem::rename(temp,file,ec);
+    if(ec) {std::filesystem::remove(temp);throw std::runtime_error("Could not replace lineup: "+ec.message());}
+}
+
+NewGameScreen::NewGameScreen(std::filesystem::path directory):directory_(std::move(directory)) {}
+void NewGameScreen::refresh_presets() {
+    presets_.clear();
+    if(directory_.empty()) return;
+    const auto folder=directory_/"presets";
+    if(!std::filesystem::exists(folder)) return;
+    for(const auto& item:std::filesystem::directory_iterator(folder)) if(item.is_regular_file()&&item.path().extension()==".rules") {
+        try {
+            auto config=load_rule_configuration(item.path());
+            if(preset_path(directory_,config.name)==item.path()) presets_.push_back(std::move(config));
+        } catch(const std::exception&) {status_="Some saved presets were invalid and ignored";}
+    }
+    std::sort(presets_.begin(),presets_.end(),[](const auto& a,const auto& b){return a.name<b.name;});
+}
+void NewGameScreen::open() {
+    page_=Page::main;status_.clear();preset_index_=0;pending_game_.reset();
+    if(!directory_.empty()) {
+        try {
+            if(std::filesystem::exists(directory_/"local-default.rules"))
+                local_defaults_=load_rule_configuration(directory_/"local-default.rules").rules;
+        } catch(const std::exception&) {local_defaults_={};status_="Invalid local defaults; using factory rules";}
+        try {
+            if(std::filesystem::exists(directory_/"lineup.cfg")) remembered_=load_lineup(directory_/"lineup.cfg");
+        } catch(const std::exception&) {remembered_=factory_lineup();status_="Invalid saved lineup; using factory lineup";}
+        try {refresh_presets();}catch(const std::exception& e){status_=e.what();}
+    }
+    draft_={remembered_,local_defaults_};
+}
+void NewGameScreen::remember() {
+    remembered_=draft_.lineup;
+    if(!directory_.empty()) {
+        std::filesystem::create_directories(directory_);
+        save_lineup(remembered_,directory_/"lineup.cfg");
+    }
+}
+GameState NewGameScreen::create_game() {
+    if(!pending_game_) throw std::logic_error("No validated new game");
+    auto game=std::move(*pending_game_);pending_game_.reset();return game;
+}
+void NewGameScreen::save_defaults(const SetupRules& rules) {
+    validate_rule_configuration({"Local Default",rules});
+    if(!directory_.empty()) {
+        std::filesystem::create_directories(directory_);
+        save_rule_configuration({"Local Default",rules},directory_/"local-default.rules");
+    }
+    local_defaults_=rules;
+}
+void NewGameScreen::select_category(C category) {
+    category_=category;category_rules_=draft_.rules;category_fields_.clear();
+    for(std::size_t i=0;i<rule_fields().size();++i) if(rule_fields()[i].category==category) category_fields_.push_back(i);
+    field_index_=field_offset_=0;refresh_value();page_=Page::category;status_.clear();
+}
+void NewGameScreen::refresh_value() {
+    value_=rule_fields().at(category_fields_.at(field_index_)).get(category_rules_);
+}
+bool NewGameScreen::apply_field() {
+    try {
+        const auto& field=rule_fields().at(category_fields_.at(field_index_));
+        field.set(category_rules_,value_);
+        status_.clear();return true;
+    } catch(const std::exception& e) {status_=e.what();return false;}
+}
+bool NewGameScreen::cancel_page(Ui& ui) {
+    if(page_==Page::main) return false;
+    page_=Page::main;status_.clear();ui.reset_focus();return true;
+}
+NewGameScreen::Result NewGameScreen::draw(Ui& ui,Canvas canvas) {
+    const auto l=board_layout(canvas);
+    const float w=std::min(static_cast<float>(canvas.width)-18,std::max(620.0F,l.interior.w-8));
+    const float h=std::min(static_cast<float>(canvas.height)-24,std::max(432.0F,l.interior.h-8));
+    const SDL_FRect area{(static_cast<float>(canvas.width)-w)/2,(static_cast<float>(canvas.height)-h)/2,w,h};
+    if(page_==Page::main) return main(ui,area);
+    if(page_==Page::category) category(ui,area);else if(page_==Page::choose_preset) pick_preset(ui,area);else preset_dialog(ui,area);
+    return Result::none;
+}
+NewGameScreen::Result NewGameScreen::main(Ui& ui,SDL_FRect r) {
+    ui.fill(r,panel);ui.outline(r,accent);
+    ui.fill({r.x+1,r.y+1,r.w-2,24},background);
+    ui.text_scaled(r.x+(r.w-8*12.0F)/2,r.y+5,"NEW GAME",accent,1.5F);
+    ui.fill({r.x+1,r.y+25,r.w-2,1},border);
+    const float x=r.x+12,w=r.w-24,y=r.y+30;
+    ui.text(x,y+7,"Board:");
+    (void)ui.cycle("setup-board",{x+64,y,w*0.32F,24},{"USA - Classic","UK - Classic"},draft_.lineup.board);
+    ui.text(x+w*0.58F,y+7,"Players:");
+    auto count=draft_.lineup.count-2;
+    if(ui.cycle("setup-count",{x+w*0.76F,y,w*0.24F,24},{"2","3","4","5","6"},count)) draft_.lineup.count=count+2;
+    const float top=y+31,head=18, row=26;
+    const float name=w*0.29F,control=w*0.15F,persona=w*0.18F,difficulty=w*0.15F,color=w*0.12F,shape=w-name-control-persona-difficulty-color;
+    const std::array<float,6> cols{x,x+name,x+name+control,x+name+control+persona,x+name+control+persona+difficulty,x+name+control+persona+difficulty+color};
+    const std::array<float,6> widths{name,control,persona,difficulty,color,shape};
+    const std::array<const char*,6> labels{"Player name","Control","Personality","Level","Color","Token"};
+    for(std::size_t j=0;j<cols.size();++j) ui.text(cols[j]+3,top,labels[j],accent);
+    for(std::size_t i=0;i<draft_.lineup.count;++i) {
+        auto& s=draft_.lineup.seats[i];
+        const float yy=top+head+static_cast<float>(i)*row;
+        const auto id="seat-"+std::to_string(i);
+        const auto rect=[&](std::size_t c){return SDL_FRect{cols[c]+1,yy,widths[c]-3,24};};
+        (void)ui.entry(id+"-name",rect(0),s.name,24);
+        (void)ui.cycle(id+"-control",rect(1),controls,s.control);
+        (void)ui.cycle(id+"-personality",rect(2),personalities,s.personality,s.control==1);
+        (void)ui.cycle(id+"-difficulty",rect(3),difficulties,s.difficulty,s.control==1);
+        const auto old_color=s.color,old_shape=s.shape;
+        if(ui.cycle(id+"-color",rect(4),colors,s.color)) swap_appearance(draft_.lineup,i,&SeatSetup::color,old_color);
+        const auto tr=rect(5);
+        if(ui.button(id+"-shape",tr,"",true,"Token: "+shapes[s.shape]+"; click to change")) {
+            s.shape=(s.shape+1)%6;swap_appearance(draft_.lineup,i,&SeatSetup::shape,old_shape);
+        }
+        token(ui,{tr.x+(tr.w-15)/2,tr.y+4,15,15},i,false,draft_.appearance());
+    }
+    // Preset row stays at a fixed position as lineup grows or shrinks.
+    const float preset_y=top+head+6*row+5;
+    std::vector<std::string> names{"Local Default","Factory Default"};
+    for(const auto& p:rule_presets()) names.emplace_back(p.name);
+    for(const auto& p:presets_) names.push_back(p.name);
+    const auto base_count=2+rule_presets().size();
+    ui.text(x,preset_y+7,"Rule preset:");
+    if(ui.button("setup-preset",{x+100,preset_y,w*0.36F,24},names.at(preset_index_)+"  >",true,"Choose a factory, local, built-in or named preset")) {
+        preset_choice_=preset_index_;preset_offset_=0;page_=Page::choose_preset;ui.reset_focus();return Result::none;
+    }
+    const bool named=preset_index_>=base_count;
+    const float buttons=x+100+w*0.36F+4,width=(x+w-buttons-8)/3;
+    const auto open_preset=[&](Page page) {page_=page;status_.clear();preset_name_=named?presets_[preset_index_-base_count].name:"";ui.reset_focus();};
+    if(ui.button("save-preset",{buttons,preset_y,width,24},"Save",!directory_.empty())) {open_preset(Page::save_preset);return Result::none;}
+    if(ui.button("rename-preset",{buttons+width+4,preset_y,width,24},"Rename",named)) {open_preset(Page::rename_preset);return Result::none;}
+    if(ui.button("delete-preset",{buttons+2*(width+4),preset_y,width,24},"Delete",named)) {open_preset(Page::delete_preset);return Result::none;}
+    const float category_y=preset_y+33;
+    const float bw=(w-12)/4;
+    const std::array<const char*,8> short_labels{"General &","Property &","Jail &","Cards &","Game Length &","Special","Advanced Game","Restore Factory"};
+    const std::array<const char*,8> second{"Economic","Construction","Trading","Decks","Victory","Rules","Controls","Defaults"};
+    for(std::size_t i=0;i<8;++i) {
+        const SDL_FRect b{x+static_cast<float>(i%4)*(bw+4),category_y+static_cast<float>(i/4)*33,bw,30};
+        if(ui.button("category-"+std::to_string(i),b,"",true,i<7?categories[i]:"Restore every category to factory rules")) {
+            if(i<7) {select_category(static_cast<C>(i));ui.reset_focus();return Result::none;}
+            draft_.rules={};preset_index_=1;status_="Factory rules restored";
+        }
+        fit_text(ui,{b.x+2,b.y+2,b.w-4,12},short_labels[i],ink,true);
+        fit_text(ui,{b.x+2,b.y+15,b.w-4,12},second[i],ink,true);
+    }
+    const float bottom=r.y+r.h-32;
+    if(ui.button("save-all-default",{x,bottom,w*0.32F,24},"Save All as Default")) {
+        try {save_defaults(draft_.rules);status_="Local defaults saved";}catch(const std::exception& e){status_=e.what();}
+    }
+    if(ui.button("import-preset",{x+w*0.33F,bottom,w*0.16F,24},"Import",!directory_.empty())) {
+        page_=Page::import_preset;preset_name_.clear();status_.clear();ui.reset_focus();return Result::none;
+    }
+    if(ui.button("setup-cancel",{x+w*0.50F,bottom,w*0.20F,24},"Cancel")) return Result::cancel;
+    const SDL_FRect start{x+w*0.72F,bottom,w*0.28F,24};
+    const bool begin=ui.button("setup-start",start,"");
+    ui.fill({start.x+2,start.y+2,start.w-4,start.h-4},{24,76,40,255});
+    fit_text(ui,{start.x+4,start.y+2,start.w-8,start.h-4},"START GAME",ink,true);
+    if(begin) {
+        try {pending_game_=draft_.build();return Result::start;}
+        catch(const std::exception& e){status_=e.what();}
+    }
+    const auto summary=status_.empty()&&draft_.rules.cheating_enabled?
+        "Rent evasion enabled: payment delays can be challenged by the owner. Up to "+std::to_string(draft_.rules.max_cheat_attempts)+" attempts per seat; at most one human.":status_;
+    fit_text(ui,{x,category_y+67,w,std::max(13.0F,bottom-category_y-70)},summary,focus_color);
+    return Result::none;
+}
+void NewGameScreen::category(Ui& ui,SDL_FRect r) {
+    ui.dialog(r,categories[static_cast<std::size_t>(category_)]);
+    const float x=r.x+12,y=r.y+31,w=r.w-24;
+    const float edit_y=r.y+r.h-122,button_y=r.y+r.h-32;
+    std::vector<std::string> rows;
+    for(auto i:category_fields_) {
+        const auto& f=rule_fields()[i];rows.push_back(f.label+" : "+f.get(category_rules_));
+    }
+    const auto old=field_index_;
+    if(ui.list("rule-list",{x,y,w,edit_y-y-8},rows,field_index_,field_offset_)) {
+        const auto next=field_index_;field_index_=old;
+        if(apply_field()) {field_index_=next;refresh_value();}
+    }
+    const auto& f=rule_fields()[category_fields_[field_index_]];
+    fit_text(ui,{x,edit_y,w,15},f.label,accent);
+    if(f.choices.empty()) {
+        (void)ui.entry("rule-value",{x,edit_y+18,w*0.65F,26},value_,24);
+        if(ui.button("apply-rule",{x+w*0.67F,edit_y+18,w*0.33F,26},"Apply Value")) (void)apply_field();
+    } else {
+        const auto i=std::find(f.choices.begin(),f.choices.end(),value_);
+        auto selected=i==f.choices.end()?0U:static_cast<std::size_t>(i-f.choices.begin());
+        if(ui.cycle("rule-choice",{x,edit_y+18,w,26},f.choices,selected)) {
+            const auto previous=value_;value_=f.choices[selected];
+            if(!apply_field()) value_=previous;
+        }
+    }
+    std::string help=status_;
+    if(help.empty()&&category_==C::special&&category_rules_.cheating_enabled)
+        help="Rent evasion enabled; delayed payment can be challenged by the owner. At most one human seat.";
+    if(help.empty()&&category_==C::special) help="Luck is authorized via Advanced Game Controls; per-player luck editing is separate.";
+    if(help.empty()&&category_==C::advanced)
+        help="Advanced controls permit explicit game-state edits and audit logging.";
+    fit_text(ui,{x,edit_y+47,w,34},help,focus_color);
+    const float bw=(w-12)/4;
+    if(ui.button("rule-ok",{x,button_y,bw,24},"OK")) {
+        if(apply_field()) try {
+            auto candidate=draft_.rules;copy_category(candidate,category_rules_,category_);validate_rule_values(candidate);
+            draft_.rules=std::move(candidate);page_=Page::main;ui.reset_focus();status_="Rules updated";
+        }catch(const std::exception& e){status_=e.what();}
+    }
+    if(ui.button("rule-cancel",{x+bw+4,button_y,bw,24},"Cancel")) {page_=Page::main;ui.reset_focus();status_.clear();}
+    if(ui.button("rule-restore",{x+2*(bw+4),button_y,bw,24},"Restore Defaults")) {
+        copy_category(category_rules_,SetupRules{},category_);refresh_value();status_="Factory defaults for this category restored";
+    }
+    if(ui.button("rule-save-default",{x+3*(bw+4),button_y,bw,24},"Save as Default")) {
+        if(apply_field()) try {
+            auto updated=local_defaults_;copy_category(updated,category_rules_,category_);save_defaults(updated);
+            status_="Only this category saved as local default";
+        }catch(const std::exception& e){status_=e.what();}
+    }
+}
+void NewGameScreen::pick_preset(Ui& ui,SDL_FRect r) {
+    ui.dialog(r,"Choose rule preset");
+    const float x=r.x+12,y=r.y+31,w=r.w-24,button_y=r.y+r.h-32;
+    std::vector<std::string> names{"Local Default","Factory Default"};
+    for(const auto& p:rule_presets()) names.emplace_back(p.name);
+    for(const auto& p:presets_) names.push_back(p.name);
+    (void)ui.list("preset-list",{x,y,w,button_y-y-8},names,preset_choice_,preset_offset_);
+    if(ui.button("preset-pick-cancel",{x,button_y,w*0.45F,24},"Cancel")) {page_=Page::main;ui.reset_focus();return;}
+    if(ui.button("preset-pick-use",{x+w*0.52F,button_y,w*0.48F,24},"Use Preset")) {
+        const auto base_count=2+rule_presets().size();preset_index_=preset_choice_;
+        if(preset_index_==0) draft_.rules=local_defaults_;
+        else if(preset_index_==1) draft_.rules={};
+        else if(preset_index_<base_count) draft_.rules=make_rule_preset(rule_presets()[preset_index_-2].id).rules;
+        else draft_.rules=presets_[preset_index_-base_count].rules;
+        page_=Page::main;status_="Preset loaded";ui.reset_focus();
+    }
+}
+void NewGameScreen::preset_dialog(Ui& ui,SDL_FRect r) {
+    const auto base_count=2+rule_presets().size();
+    const bool named=preset_index_>=base_count&&preset_index_-base_count<presets_.size();
+    ui.dialog(r,page_==Page::save_preset?"Save named preset":page_==Page::rename_preset?"Rename preset":page_==Page::import_preset?"Import rule configuration":"Delete preset");
+    const float x=r.x+16,y=r.y+50,w=r.w-32;
+    if(page_==Page::delete_preset) fit_text(ui,{x,y,w,48},"Delete saved preset "+preset_name_+"? Active rules are unchanged.",ink);
+    else {ui.text(x,y,page_==Page::import_preset?"Path to native rule configuration:":"Preset name:");(void)ui.entry("preset-name",{x,y+20,w,28},preset_name_,page_==Page::import_preset?1024U:48U);}
+    fit_text(ui,{x,y+65,w,40},status_,focus_color);
+    if(ui.button("preset-cancel",{x,r.y+r.h-36,w*0.45F,26},"Cancel")) {page_=Page::main;ui.reset_focus();status_.clear();return;}
+    if(ui.button("preset-confirm",{x+w*0.52F,r.y+r.h-36,w*0.48F,26},page_==Page::delete_preset?"Delete":"Save")) {
+        try {
+            if(page_==Page::import_preset) {
+                auto imported=load_rule_configuration(std::filesystem::path(preset_name_));
+                const auto path=preset_path(directory_,imported.name);
+                if(std::filesystem::exists(path)) throw std::runtime_error("That preset name already exists");
+                std::filesystem::create_directories(path.parent_path());save_rule_configuration(imported,path);
+                draft_.rules=imported.rules;preset_name_=imported.name;
+            } else {
+            const auto path=preset_path(directory_,preset_name_);
+            if(page_==Page::delete_preset) {
+                if(!named||!std::filesystem::remove(preset_path(directory_,presets_[preset_index_-base_count].name))) throw std::runtime_error("Preset not found");
+            } else {
+                const bool renaming=page_==Page::rename_preset;
+                const auto old=renaming?preset_path(directory_,presets_.at(preset_index_-base_count).name):std::filesystem::path{};
+                const bool updating=page_==Page::save_preset&&named&&path==preset_path(directory_,presets_[preset_index_-base_count].name);
+                if(std::filesystem::exists(path)&&path!=old&&!updating) throw std::runtime_error("That preset name already exists");
+                std::filesystem::create_directories(path.parent_path());
+                save_rule_configuration({preset_name_,renaming?presets_.at(preset_index_-base_count).rules:draft_.rules},path);
+                if(renaming&&old!=path) std::filesystem::remove(old);
+            }
+            }
+            refresh_presets();preset_index_=0;
+            if(page_!=Page::delete_preset) {
+                const auto i=std::find_if(presets_.begin(),presets_.end(),[&](const auto& p){return p.name==preset_name_;});
+                if(i!=presets_.end()) preset_index_=base_count+static_cast<std::size_t>(i-presets_.begin());
+            }
+            page_=Page::main;ui.reset_focus();status_="Preset updated";
+        }catch(const std::exception& e){status_=e.what();}
+    }
+}
+} // namespace retro

@@ -189,4 +189,21 @@ BoardDefinition make_us_board() {
     }}};
 }
 
+BoardDefinition make_uk_board() {
+    auto spaces=make_us_board().spaces();
+    const std::array<std::pair<std::size_t,const char*>,28> names{{
+        {1,"Old Kent Road"},{3,"Whitechapel Road"},{5,"King's Cross Station"},
+        {6,"The Angel Islington"},{8,"Euston Road"},{9,"Pentonville Road"},
+        {11,"Pall Mall"},{12,"Electric Company"},{13,"Whitehall"},{14,"Northumberland Avenue"},
+        {15,"Marylebone Station"},{16,"Bow Street"},{18,"Marlborough Street"},{19,"Vine Street"},
+        {21,"Strand"},{23,"Fleet Street"},{24,"Trafalgar Square"},{25,"Fenchurch Street Station"},
+        {26,"Leicester Square"},{27,"Coventry Street"},{28,"Water Works"},{29,"Piccadilly"},
+        {31,"Regent Street"},{32,"Oxford Street"},{34,"Bond Street"},{35,"Liverpool Street Station"},
+        {37,"Park Lane"},{39,"Mayfair"}
+    }};
+    for(const auto& [position,name]:names) spaces[position].name=name;
+    spaces[38].name="Super Tax";
+    return BoardDefinition{"uk-classic",1,"GBP ",std::move(spaces),{200,10,100,100}};
+}
+
 } // namespace property_game

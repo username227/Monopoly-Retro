@@ -40,6 +40,9 @@ public:
               std::size_t& selected,std::size_t& offset);
     bool dropdown(std::string_view id,SDL_FRect rect,const std::vector<std::string>& items,
                   std::size_t& selected);
+    bool entry(std::string_view id,SDL_FRect rect,std::string& value,std::size_t maximum=32);
+    bool cycle(std::string_view id,SDL_FRect rect,const std::vector<std::string>& items,
+               std::size_t& selected,bool enabled=true);
     bool numeric(std::string_view id,SDL_FRect rect,int& value,int minimum,int maximum,int step=1);
     void progress(SDL_FRect rect,float fraction);
     void scroll_panel(std::string_view id,SDL_FRect rect,const std::vector<std::string>& lines,

@@ -190,7 +190,7 @@ An unowned property requires an explicit purchase decision. The buttons are:
 - **Decline & Auction**, when auctions are enabled.
 - **Decline**, when auctions are disabled.
 
-Space must not accidentally select a purchase decision.
+Use one contextual purchase question, with property name and price and explicit **Yes (Y)** and **No (N)** buttons. Y buys when legal; N automatically uses the configured decline/auction alternative. Mouse buttons and contextual Y/N shortcuts perform the same action. Apply this convention where appropriate to other binary decisions (including trade responses). Space must not accidentally select a purchase decision.
 
 Doubles, jail decisions, card choices, Speed Die decisions and other exceptional actions receive appropriate contextual controls.
 
@@ -254,7 +254,7 @@ The capital-aware trading strategy implemented in checkpoint 4.11 remains author
 
 Display the property, current bid, leading bidder and remaining participants within the central playing area.
 
-Support direct numeric bidding, a minimum-increment shortcut and a withdrawal shortcut.
+Support direct numeric bidding, a minimum-increment shortcut and a withdrawal shortcut. The existing minimum opening/increment rules are lower bounds, not forced bid amounts. Improve AI bidding to select strategically justified larger bids within its valuation, liquidity and legal bid constraints rather than always increasing by the minimum. Preserve the configurable $1 opening/increment option.
 
 The original player declining the property remains eligible to bid. Passing permanently withdraws the bidder from that auction. The highest bidder does not bid against themselves.
 
@@ -291,7 +291,7 @@ Optional square-by-square movement, without elaborate transitions or bouncing ef
 
 These timings were revised after 5.3 desktop feedback; initial square-by-square dice movement was implemented in the 5.3 correction. The remaining 5.9 work retains its original scope, including richer movement metadata for cards and other special movements.
 
-Dice animation is independently configurable. Disabling token movement animation does not require disabling dice animation or financial transaction graphics.
+At Normal speed, animate the dice faces briefly (initial target approximately 600 ms) before displaying the authoritative engine result and starting token movement. Visual dice faces must not consume gameplay RNG or misrepresent the final roll. Dice animation is independently configurable. Disabling token movement animation does not require disabling dice animation or financial transaction graphics.
 
 ### **AI progression**
 

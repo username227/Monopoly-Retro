@@ -63,7 +63,7 @@ void shape(Ui& ui,SDL_FRect r,std::size_t seat,SDL_Color c,bool shaded=false) {
         ui.fill({x+width-edge,y,edge,h},mix(face,background,0.55F));
     }
 }
-void tokens(Ui& ui,SDL_FRect area,const GameState& game,SpaceId id,std::optional<bool> jailed,std::optional<app::TokenPosition> moving) {
+void tokens(Ui& ui,SDL_FRect area,const GameState& game,SpaceId id,std::optional<bool> jailed,std::optional<app::TokenPosition> moving,const Appearance& appearance) {
     std::vector<std::size_t> seats;
     for(std::size_t i=0;i<game.players().size();++i) {
         const auto& p=game.players()[i];
@@ -82,7 +82,7 @@ void tokens(Ui& ui,SDL_FRect area,const GameState& game,SpaceId id,std::optional
         const float x=area.x+(static_cast<float>(i%cols)+0.5F)*cw-size/2;
         const float y=area.y+(static_cast<float>(i/cols)+0.5F)*ch-size/2;
         const auto& player=game.players()[seat];
-        token(ui,{x,y,size,size},seat,moving&&moving->player==player.id?moving->jailed:player.jailed);
+        token(ui,{x,y,size,size},seat,moving&&moving->player==player.id?moving->jailed:player.jailed,appearance);
     }
 }
 void buildings(Ui& ui,SDL_FRect area,const GameState& game,const PropertyState& p) {
@@ -162,17 +162,20 @@ void fit_text(Ui& ui,SDL_FRect r,std::string_view value,SDL_Color color,bool cen
     }
 }
 SDL_Color player_color(std::size_t seat) {return palette[seat%palette.size()];}
+SDL_Color player_color(std::size_t seat,const Appearance& appearance) {return player_color(appearance.colors[seat%6U]);}
 SDL_Color group_color(GroupId group) {
     const auto id=static_cast<std::size_t>(group);
     return id>=1U&&id<=groups.size()?groups[id-1]:muted;
 }
-void token(Ui& ui,SDL_FRect r,std::size_t seat,bool jailed) {
-    if(r.w<4||r.h<4) {shape(ui,r,seat,jailed?focus_color:white);return;}
+void token(Ui& ui,SDL_FRect r,std::size_t seat,bool jailed,const Appearance& appearance) {
+    const auto silhouette=appearance.shapes[seat%6U];
+    const auto color=player_color(seat,appearance);
+    if(r.w<4||r.h<4) {shape(ui,r,silhouette,jailed?focus_color:white);return;}
     const float bevel=std::min(2.0F,r.w*0.12F);
-    shape(ui,r,seat,jailed?focus_color:white);
+    shape(ui,r,silhouette,jailed?focus_color:white);
     const auto body=inset(r,0.8F);
-    shape(ui,body,seat,mix(player_color(seat),background,0.65F));
-    shape(ui,{body.x,body.y,body.w-bevel,body.h-bevel},seat,player_color(seat),true);
+    shape(ui,body,silhouette,mix(color,background,0.65F));
+    shape(ui,{body.x,body.y,body.w-bevel,body.h-bevel},silhouette,color,true);
 }
 void draw_die(Ui& ui,SDL_FRect r,std::uint32_t value) {
     ui.fill(r,white);ui.outline(r,border);
@@ -279,7 +282,7 @@ std::vector<std::string> wrap_lines(const std::vector<std::string>& lines,float 
     return result;
 }
 std::optional<SpaceId> draw_board(Ui& ui,const BoardLayout& layout,const GameState& game,
-                                 std::optional<SpaceId> selected,std::optional<app::TokenPosition> moving) {
+                                 std::optional<SpaceId> selected,std::optional<app::TokenPosition> moving,const Appearance& appearance) {
     std::optional<SpaceId> picked;
     for(std::size_t pos=0;pos<layout.cells.size();++pos) {
         const auto r=layout.cells[pos];const auto& space=game.board().at_position(pos);
@@ -288,7 +291,7 @@ std::optional<SpaceId> draw_board(Ui& ui,const BoardLayout& layout,const GameSta
         const bool corner=pos%10==0;
         const auto* property=space.deed?&game.property(space.id):nullptr;
         const auto owner=property?property->owner:std::optional<PlayerId>{};
-        ui.fill(r,owner?player_color(seat_of(game,*owner)):background);
+        ui.fill(r,owner?player_color(seat_of(game,*owner),appearance):background);
         ui.outline(r,border);
         if(ui.hit(control,r,space.name)) picked=space.id;
         const auto text_color=owner&&property&&!property->mortgage_principal?white:grey;
@@ -298,13 +301,13 @@ std::optional<SpaceId> draw_board(Ui& ui,const BoardLayout& layout,const GameSta
             ui.outline({r.x+2,r.y+2,r.w-4,half-2},border);
             fit_text(ui,{r.x+4,r.y+3,r.w*0.42F-4,half-5},"Jail",focus_color,true);
             fit_text(ui,{r.x+4,r.y+half+2,r.w*0.42F-4,half-4},"Just Visiting",grey,true);
-            tokens(ui,{r.x+r.w*0.45F,r.y+3,r.w*0.53F,half-4},game,space.id,true,moving);
-            tokens(ui,{r.x+r.w*0.45F,r.y+half+2,r.w*0.53F,half-4},game,space.id,false,moving);
+            tokens(ui,{r.x+r.w*0.45F,r.y+3,r.w*0.53F,half-4},game,space.id,true,moving,appearance);
+            tokens(ui,{r.x+r.w*0.45F,r.y+half+2,r.w*0.53F,half-4},game,space.id,false,moving,appearance);
         } else if(side) {
             if(space.deed) ui.fill({r.x+2,r.y+2,5,r.h-4},group_color(space.deed->group));
             const float token_width=28;
             fit_text(ui,{r.x+9,r.y+2,r.w-token_width-12,r.h-4-(property&&!property->development_costs.empty()?4.0F:0.0F)},space.name,text_color);
-            tokens(ui,{r.x+r.w-token_width-2,r.y+2,token_width,r.h-4},game,space.id,{},moving);
+            tokens(ui,{r.x+r.w-token_width-2,r.y+2,token_width,r.h-4},game,space.id,{},moving,appearance);
             if(property&&!property->development_costs.empty())
                 buildings(ui,{r.x+9,r.y+r.h-5,r.w-token_width-12,3},game,*property);
         } else {
@@ -317,14 +320,14 @@ std::optional<SpaceId> draw_board(Ui& ui,const BoardLayout& layout,const GameSta
                     fit_text(ui,{r.x+3,r.y+r.h-34,r.w-6,11},money(game,space.deed->price),text_color,true);
                 else buildings(ui,{r.x+4,r.y+r.h-33,r.w-8,8},game,*property);
             }
-            tokens(ui,{r.x+3,r.y+r.h-21,r.w-6,19},game,space.id,{},moving);
+            tokens(ui,{r.x+3,r.y+r.h-21,r.w-6,19},game,space.id,{},moving,appearance);
         }
         if(selected==space.id||picked==space.id) ui.outline(inset(r,2),accent);
         if(ui.has_focus(control)) ui.outline(inset(r,1),focus_color);
     }
     return picked;
 }
-std::optional<PlayerId> draw_players(Ui& ui,SDL_FRect r,const GameState& game) {
+std::optional<PlayerId> draw_players(Ui& ui,SDL_FRect r,const GameState& game,const Appearance& appearance) {
     ui.outline(r);ui.text(r.x+5,r.y+5,"PLAYERS",accent);
     const auto current=game.current_player().has_value()?game.current_player():game.next_order_player();
     const float count=static_cast<float>(game.players().size());
@@ -336,7 +339,7 @@ std::optional<PlayerId> draw_players(Ui& ui,SDL_FRect r,const GameState& game) {
         ui.fill(row,panel);ui.outline(row,current==p.id?accent:border);
         const std::string control="player-"+std::to_string(i);
         if(ui.hit(control,row,"Open portfolio: "+p.setup.name)) picked=p.id;
-        token(ui,{row.x+3,row.y+4,10,10},i,p.jailed);
+        token(ui,{row.x+3,row.y+4,10,10},i,p.jailed,appearance);
         const auto summary=holdings(game,p.id);
         const std::string status=!p.active?" (out)":p.jailed?" (jail)":"";
         fit_text(ui,{row.x+17,row.y+2,row.w-20,(row.h-4)*0.34F},p.setup.name+status,p.active?ink:muted);

@@ -218,3 +218,28 @@ TEST_CASE("A full circuit does not collapse movement presentation to zero", "[ap
     app.update(80);
     CHECK_FALSE(app.displayed_token());
 }
+
+TEST_CASE("UK board profile localizes destinations and preserves native game saves","[app][board]") {
+    auto board=make_uk_board();
+    CHECK(board.profile_id()=="uk-classic");
+    CHECK(board.currency()=="GBP ");
+    CHECK(board.at_position(1).name=="Old Kent Road");
+    CHECK(board.at_position(6).name=="The Angel Islington");
+    CHECK(board.at_position(39).name=="Mayfair");
+    CHECK(std::get<StreetRents>(board.at_position(3).deed->rents).by_level[1]==20);
+    CHECK(std::get<StreetRents>(board.at_position(29).deed->rents).by_level[0]==24);
+    for(auto edition:{CardEdition::original,CardEdition::revision_2008,CardEdition::latest}) {
+        DeckSetup deck;deck.edition=edition;
+        auto chance=make_deck(board,DeckKind::chance,deck,42);
+        for(const auto& card:chance.definitions) {
+            CHECK(card.description.find('$')==std::string::npos);
+            if(card.target) CHECK(card.description.find(board.by_id(*card.target).name)!=std::string::npos);
+        }
+    }
+    auto game=GameState(board,{},{{"A",ControllerKind::human,{}},{"B",ControllerKind::random_ai,{}}},42);
+    const auto bytes=serialize_game(game);
+    const auto restored=deserialize_game(bytes);
+    CHECK(restored.board().profile_id()=="uk-classic");
+    CHECK(restored.board().at_position(39).name=="Mayfair");
+    CHECK(serialize_game(restored)==bytes);
+}

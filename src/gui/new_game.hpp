@@ -1,0 +1,75 @@
+#pragma once
+#include "board_view.hpp"
+#include "property_game/rule_configuration.hpp"
+#include <filesystem>
+#include <functional>
+#include <array>
+
+namespace retro {
+enum class RuleCategory { economics, property, jail_trade, cards, length, special, advanced, count };
+struct RuleField {
+    property_game::RuleId id;
+    RuleCategory category;
+    std::string label;
+    std::vector<std::string> choices;
+    std::function<std::string(const property_game::SetupRules&)> get;
+    std::function<void(property_game::SetupRules&,std::string_view)> set;
+    std::function<void(property_game::SetupRules&,const property_game::SetupRules&)> copy;
+};
+const std::vector<RuleField>& rule_fields();
+void copy_category(property_game::SetupRules& to,const property_game::SetupRules& from,RuleCategory category);
+struct SeatSetup {
+    std::string name;
+    std::size_t control{},personality{},difficulty{1},color{},shape{};
+    bool operator==(const SeatSetup&) const=default;
+};
+struct Lineup {
+    std::size_t board{},count{2};
+    std::array<SeatSetup,6> seats;
+    bool operator==(const Lineup&) const=default;
+};
+Lineup factory_lineup();
+struct NewGameDraft {
+    Lineup lineup{factory_lineup()};
+    property_game::SetupRules rules;
+    [[nodiscard]] property_game::GameState build() const;
+    [[nodiscard]] Appearance appearance() const;
+};
+Lineup load_lineup(const std::filesystem::path& file);
+void save_lineup(const Lineup& lineup,const std::filesystem::path& file);
+
+class NewGameScreen {
+public:
+    enum class Result { none,start,cancel };
+    explicit NewGameScreen(std::filesystem::path directory={});
+    void open();
+    Result draw(Ui& ui,Canvas canvas);
+    bool cancel_page(Ui& ui);
+    [[nodiscard]] const NewGameDraft& draft() const {return draft_;}
+    [[nodiscard]] const std::string& status() const {return status_;}
+    [[nodiscard]] property_game::GameState create_game();
+    void remember();
+private:
+    void refresh_presets();
+    void save_defaults(const property_game::SetupRules& rules);
+    void select_category(RuleCategory category);
+    bool apply_field();
+    void refresh_value();
+    Result main(Ui& ui,SDL_FRect area);
+    void category(Ui& ui,SDL_FRect area);
+    void preset_dialog(Ui& ui,SDL_FRect area);
+    void pick_preset(Ui& ui,SDL_FRect area);
+    enum class Page { main, category, save_preset, rename_preset, delete_preset, import_preset, choose_preset };
+    std::filesystem::path directory_;
+    NewGameDraft draft_;
+    property_game::SetupRules local_defaults_, category_rules_;
+    Lineup remembered_{factory_lineup()};
+    std::vector<property_game::RuleConfiguration> presets_;
+    std::vector<std::size_t> category_fields_;
+    RuleCategory category_{};
+    Page page_{Page::main};
+    std::size_t preset_index_{},preset_choice_{},preset_offset_{},field_index_{},field_offset_{};
+    std::string value_,status_,preset_name_;
+    std::optional<property_game::GameState> pending_game_;
+};
+} // namespace retro

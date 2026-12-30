@@ -162,6 +162,47 @@ bool Ui::dropdown(std::string_view id,SDL_FRect r,const std::vector<std::string>
     } else if(dropdown_==id) dropdown_.clear();
     return old!=selected;
 }
+bool Ui::entry(std::string_view id,SDL_FRect r,std::string& value,std::size_t maximum) {
+    const auto old=value;
+    (void)target(id,r,true,"Type text, Backspace or Ctrl+A to replace");
+    if(focused(id)&&event_&&!consumed_) {
+        if(event_->type==SDL_EVENT_TEXT_INPUT) {
+            if(event_->text.text) for(const char c:std::string_view(event_->text.text))
+                if(c>=32&&c<=126&&value.size()<maximum) value.push_back(c);
+            consumed_=true;
+        } else if(event_->type==SDL_EVENT_KEY_DOWN) {
+            if(event_->key.key==SDLK_BACKSPACE) {if(!value.empty()) value.pop_back();consumed_=true;}
+            else if(event_->key.key==SDLK_A&&(event_->key.mod&SDL_KMOD_CTRL)!=0) {value.clear();consumed_=true;}
+            else if(event_->key.key==SDLK_V&&(event_->key.mod&SDL_KMOD_CTRL)!=0) {
+                if(char* clipboard=SDL_GetClipboardText()) {
+                    for(const char c:std::string_view(clipboard))
+                        if(c>=32&&c<=126&&value.size()<maximum) value.push_back(c);
+                    SDL_free(clipboard);
+                }
+                consumed_=true;
+            }
+        }
+    }
+    background_control(id,r,true);
+    const auto columns=static_cast<std::size_t>(std::max(1.0F,(r.w-14)/8));
+    const auto visible=value.size()>columns?value.substr(value.size()-columns):value;
+    text(r.x+7,r.y+(r.h-8)/2,visible,ink);
+    return old!=value;
+}
+bool Ui::cycle(std::string_view id,SDL_FRect r,const std::vector<std::string>& items,std::size_t& selected,bool enabled) {
+    if(items.empty()) return false;
+    selected=std::min(selected,items.size()-1);
+    const auto old=selected;
+    const bool pressed=target(id,r,enabled,"Click/Enter/right for next, left for previous");
+    if(enabled) {
+        if(focused(id)&&(key(SDLK_LEFT)||key(SDLK_UP))) selected=(selected+items.size()-1)%items.size();
+        else if(pressed||(focused(id)&&(key(SDLK_RETURN)||key(SDLK_RIGHT)||key(SDLK_DOWN)))) selected=(selected+1)%items.size();
+    }
+    background_control(id,r,enabled);
+    text(r.x+5,r.y+(r.h-8)/2,enabled?items[selected]:"--",enabled?ink:muted,static_cast<int>(std::max(1.0F,(r.w-16)/8)));
+    if(enabled) text(r.x+r.w-12,r.y+(r.h-8)/2,">",accent);
+    return old!=selected;
+}
 bool Ui::numeric(std::string_view id,SDL_FRect r,int& value,int minimum,int maximum,int step) {
     const auto old=value;value=std::clamp(value,minimum,maximum);
     const bool pressed=target(id,r,true,"Click +/- or type digits; arrows adjust");

@@ -5,6 +5,7 @@
 #include "retro_ui.hpp"
 #include "preferences.hpp"
 #include "board_view.hpp"
+#include "new_game.hpp"
 #include "property_game/save_game.hpp"
 
 #include <algorithm>
@@ -80,22 +81,26 @@ using retro::Ui;
 struct MenuItem { std::string_view label; std::string_view later; std::optional<Command> command{}; };
 struct Menu { std::string_view label; std::vector<MenuItem> items; };
 const std::array<Menu,7> menus{{
-    {"Game",{{"New demo",{},Command::new_game},{"Continue",{}},{"Load","5.13",Command::load},
+    {"Game",{{"New Game",{},Command::new_game},{"Continue",{}},{"Load","5.13",Command::load},
         {"Save","5.13",Command::save},{"Save As","5.13",Command::save_as},{"Quit",{}}}},
-    {"Rules",{{"Current rules","5.4"},{"Rule configuration","5.4"},{"Presets","5.4"},{"Advanced Game Controls","5.4"}}},
+    {"Rules",{{"Current rules",{}},{"New Game rules",{}},{"Presets",{}},{"Advanced Game Controls","5.4"}}},
     {"Players",{{"Profiles","5.11"},{"Portfolios",{}},{"AI configuration","5.4"},{"Controller substitution","5.11"}}},
     {"Property",{{"Construction","5.6"},{"Mortgages","5.6"},{"Trading","5.7"},{"Property information",{}}}},
     {"Statistics",{{"Current game","5.14"},{"Historical statistics","5.14"},{"Game history","5.14"}}},
     {"Options",{{"Display",{}},{"Sound",{}},{"Animations",{}},{"Pacing",{}},{"Shortcuts",{}}}},
     {"Help",{{"Rules","5.4"},{"Controls",{},Command::help},{"Cheating mechanics","5.10"},{"About",{}}}}
 }};
-enum class Modal { none,display,sound,animation,pacing,shortcuts,help,about,notice,portfolio };
+enum class Modal { none,display,sound,animation,pacing,shortcuts,help,about,notice,portfolio,new_game,current_rules };
 struct Shell {
     SDL_Window* window;
     SDL_Renderer* renderer;
     Ui ui;
     Settings settings;
     Controller controller;
+    retro::NewGameScreen setup;
+    retro::Appearance appearance;
+    std::optional<GameState> setup_preview;
+    bool started{true};
     retro::Canvas canvas{800,600};
     std::string message{"New demo game"}, notice, binding_status;
     std::optional<DiceRoll> dice;
@@ -110,8 +115,8 @@ struct Shell {
     bool menu_key{}, top_hover{}, paused{}, running{true}, capture{};
     Modal modal{Modal::none};
     std::vector<DecisionAction> actions;
-    Shell(SDL_Window* w,SDL_Renderer* r,Settings s):
-        window(w),renderer(r),ui(r),settings(std::move(s)),controller(demo_game(),settings.gameplay) {}
+    Shell(SDL_Window* w,SDL_Renderer* r,Settings s,std::filesystem::path directory={}):
+        window(w),renderer(r),ui(r),settings(std::move(s)),controller(demo_game(),settings.gameplay),setup(std::move(directory)) {}
     void resize() {
         int w{},h{};require(SDL_GetRenderOutputSize(renderer,&w,&h));
         if(w<=0 || h<=0) return;
@@ -130,16 +135,25 @@ struct Shell {
         else {notice=SDL_GetError();show(Modal::notice);}
     }
     void show(Modal m) {
+        if(modal==Modal::new_game&&m!=Modal::new_game) (void)SDL_StopTextInput(window);
+        if(m==Modal::new_game&&modal!=Modal::new_game) require(SDL_StartTextInput(window));
         modal=m;open_menu.reset();menu_key=false;capture=false;ui.reset_focus();help_offset=0;
     }
     void close() {
         if(modal!=Modal::none) show(Modal::none);
         else {open_menu.reset();menu_key=false;ui.reset_focus();}
     }
-    void restart() {
-        controller.replace_game(demo_game());message="New demo game";dice.reset();selected_space.reset();portfolio_player.reset();
-        game_log={"New demo game"};detail_offset=log_offset=portfolio_offset=0;log_follow=true;
+    void clear_presentation(std::string label) {
+        message=std::move(label);dice.reset();selected_space.reset();portfolio_player.reset();
+        game_log={message};detail_offset=log_offset=portfolio_offset=0;log_follow=true;
         selection=action_offset=0;actions.clear();paused=false;close();
+    }
+    void restart() {
+        controller.replace_game(demo_game());appearance={};started=true;clear_presentation("New demo game");
+    }
+    void open_setup() {setup.open();setup_preview.reset();show(Modal::new_game);}
+    void cancel_setup() {
+        if(!setup.cancel_page(ui)) {close();if(!started) running=false;}
     }
     void dispatch(bool safe) {
         if(!controller.ready()) {controller.skip_delay();return;}
@@ -160,11 +174,11 @@ struct Shell {
     void command(Command c) {
         switch(c) {
         case Command::advance: if(modal==Modal::none&&!open_menu) dispatch(true);break;
-        case Command::cancel: close();break;
+        case Command::cancel: if(modal==Modal::new_game) cancel_setup();else close();break;
         case Command::menu:
             if(modal==Modal::none) {menu_key=!menu_key;open_menu=menu_key?std::optional<std::size_t>{0}:std::nullopt;menu_row=0;ui.reset_focus();if(open_menu) ui.set_focus("menu-item0");}
             break;
-        case Command::new_game: restart();break;
+        case Command::new_game: open_setup();break;
         case Command::fullscreen: set_fullscreen();break;
         case Command::help: show(Modal::help);break;
         case Command::pause: paused=!paused;break;
@@ -179,6 +193,8 @@ struct Shell {
         if(!item.later.empty()) {notice=std::string(item.label)+" is planned for checkpoint "+std::string(item.later)+".";show(Modal::notice);}
         else if(item.command) command(*item.command);
         else if(menu==0 && row==5) running=false;
+        else if(menu==1&&row==0) show(Modal::current_rules);
+        else if(menu==1&&(row==1||row==2)) open_setup();
         else if(menu==2 && row==1) {
             portfolio_player=controller.game().current_player().value_or(controller.game().players().front().id);
             portfolio_offset=0;show(Modal::portfolio);
@@ -200,7 +216,7 @@ struct Shell {
         }
         const auto c=retro::chord(e);
         const auto matches=[&](Command cmd){return c==settings.shortcuts[static_cast<std::size_t>(cmd)];};
-        if(matches(Command::cancel)) {close();return true;}
+        if(matches(Command::cancel)) {command(Command::cancel);return true;}
         if(matches(Command::fullscreen)) {set_fullscreen();return true;}
         if(matches(Command::menu)) {command(Command::menu);return true;}
         if(modal!=Modal::none) return false;
@@ -302,10 +318,10 @@ struct Shell {
         log_follow=log_offset+rows>=lines.size();
 
         if(!selected_space) selected_space=game.board().at_position(0).id;
-        if(const auto selected=retro::draw_board(ui,layout,game,selected_space,controller.displayed_token())) {
+        if(const auto selected=retro::draw_board(ui,layout,game,selected_space,controller.displayed_token(),appearance)) {
             selected_space=selected;detail_offset=0;
         }
-        if(const auto player=retro::draw_players(ui,layout.players,game)) {
+        if(const auto player=retro::draw_players(ui,layout.players,game,appearance)) {
             portfolio_player=player;portfolio_offset=0;show(Modal::portfolio);
         }
         const auto d=layout.detail;
@@ -352,6 +368,16 @@ struct Shell {
     }
     void draw_modal() {
         if(modal==Modal::none) return;
+        if(modal==Modal::new_game) {
+            const auto result=setup.draw(ui,canvas);
+            if(result==retro::NewGameScreen::Result::cancel) cancel_setup();
+            else if(result==retro::NewGameScreen::Result::start) {
+                auto game=setup.create_game();appearance=setup.draft().appearance();
+                controller.replace_game(std::move(game));started=true;clear_presentation("New game");
+                try {setup.remember();}catch(const std::exception& e){notice=std::string("Game started; lineup not saved: ")+e.what();show(Modal::notice);}
+            }
+            return;
+        }
         const float w=static_cast<float>(canvas.width),h=static_cast<float>(canvas.height);
         const auto area=retro::board_layout(canvas).interior;
         const SDL_FRect r=modal==Modal::portfolio?
@@ -364,10 +390,16 @@ struct Shell {
         case Modal::shortcuts:title="Keyboard shortcuts";break;case Modal::help:title="Controls";break;
         case Modal::about:title="About";break;case Modal::notice:title="Not available yet";break;
         case Modal::portfolio:title="Player portfolio";break;
+        case Modal::current_rules:title="Current game rules";break;
+        case Modal::new_game:return;
         case Modal::none:return;
         }
         ui.dialog(r,title);
-        if(modal==Modal::portfolio && portfolio_player) {
+        if(modal==Modal::current_rules) {
+            std::vector<std::string> lines;
+            for(const auto& f:retro::rule_fields()) lines.push_back(f.label+": "+f.get(controller.game().rules()));
+            ui.scroll_panel("current-rules",{r.x+8,r.y+28,r.w-16,r.h-78},retro::wrap_lines(lines,r.w-16),help_offset);
+        } else if(modal==Modal::portfolio && portfolio_player) {
             const auto lines=retro::portfolio_details(controller.game(),*portfolio_player);
             const SDL_FRect scroll{r.x+8,r.y+28,r.w-16,r.h-78};
             ui.scroll_panel("portfolio",scroll,retro::wrap_lines(lines,scroll.w),portfolio_offset);
@@ -418,7 +450,13 @@ struct Shell {
     void draw(const SDL_Event* event=nullptr,bool present=true) {
         ui.begin(event);ui.clear();
         ui.interactive(modal==Modal::none && !open_menu && !(event && event->type==SDL_EVENT_MOUSE_BUTTON_DOWN && event->button.y<30));
-        draw_main();
+        if(modal==Modal::new_game) {
+            const bool uk=setup.draft().lineup.board==1;
+            if(!setup_preview||(setup_preview->board().profile_id()=="uk-classic")!=uk)
+                setup_preview.emplace(uk?make_uk_board():make_us_board(),SetupRules{},
+                    std::vector<PlayerSetup>{{"Preview 1",ControllerKind::human,{}},{"Preview 2",ControllerKind::human,{}}},42);
+            (void)retro::draw_board(ui,retro::board_layout(canvas),*setup_preview,std::nullopt);
+        } else draw_main();
         ui.interactive(modal==Modal::none);draw_menu();
         ui.interactive(true);draw_modal();
         if(!ui.help().empty()) {const float y=static_cast<float>(canvas.height)-15;ui.fill({0,y,static_cast<float>(canvas.width),15},retro::background);ui.text(8,y+2,ui.help(),retro::muted,(canvas.width-16)/8);}
@@ -626,6 +664,129 @@ void movement_smoke(Shell& shell) {
     shell.restart();
 }
 
+void setup_smoke(Shell& shell) {
+    // Every stable engine rule ID is represented by the setup editor.
+    for(const auto& descriptor:rule_catalog()) check(std::any_of(retro::rule_fields().begin(),retro::rule_fields().end(),
+        [&](const auto& field){return field.id==descriptor.id;}),"Missing rule editor field");
+    retro::NewGameDraft draft;draft.lineup.board=1;draft.lineup.count=6;
+    draft.lineup.seats[1].personality=3;draft.lineup.seats[1].difficulty=0;
+    draft.lineup.seats[1].name="Named AI";
+    std::swap(draft.lineup.seats[0].color,draft.lineup.seats[1].color);
+    const auto game=draft.build();
+    check(game.players().size()==6&&game.board().profile_id()=="uk-classic","Six-player UK setup");
+    check(game.players()[1].setup.name=="Named AI"&&game.players()[1].personality->difficulty==AiDifficulty::easy,
+        "AI difficulty must be independent of name/personality");
+    check(draft.appearance().colors[0]==1,"Selected appearance");
+    auto invalid=draft;invalid.rules.bank_budget=1;
+    bool rejected=false;try {(void)invalid.build();}catch(const std::exception&){rejected=true;}
+    check(rejected,"Invalid funding accepted");
+    invalid=draft;invalid.rules.cheating_enabled=true;invalid.lineup.seats[1].control=0;
+    rejected=false;try {(void)invalid.build();}catch(const std::exception&){rejected=true;}
+    check(rejected,"Multi-human cheating accepted");
+    auto independent=make_rule_preset(RulePreset::modern).rules;
+    auto change=independent;change.starting_cash=2300;change.jail_fine=123;
+    retro::copy_category(independent,change,retro::RuleCategory::economics);
+    check(independent.starting_cash==2300&&independent.jail_fine!=123,"Category copy overwrote unrelated rules");
+
+    const auto dir=std::filesystem::temp_directory_path()/("monopoly-setup-"+std::to_string(SDL_GetPerformanceCounter()));
+    check(std::filesystem::create_directory(dir),"Setup temp directory");
+    struct Cleanup {std::filesystem::path path;~Cleanup(){std::error_code ec;std::filesystem::remove_all(path,ec);}} cleanup{dir};
+    retro::save_lineup(draft.lineup,dir/"lineup.cfg");
+    check(retro::load_lineup(dir/"lineup.cfg")==draft.lineup,"Lineup roundtrip");
+    draft.lineup.count=4;retro::save_lineup(draft.lineup,dir/"lineup.cfg");
+    check(retro::load_lineup(dir/"lineup.cfg").count==4,"Lineup replacement");
+    save_rule_configuration({"Local Default",independent},dir/"local-default.rules");
+    retro::NewGameScreen screen(dir);screen.open();
+    check(screen.draft().lineup==draft.lineup&&screen.draft().rules.starting_cash==2300,"Independent defaults load");
+
+    auto& ui=shell.ui;
+    const retro::Canvas canvas{800,600};
+    const auto layout=retro::board_layout(canvas);
+    const float area_w=std::min(static_cast<float>(canvas.width)-18,std::max(620.0F,layout.interior.w-8));
+    const float area_h=std::min(static_cast<float>(canvas.height)-24,std::max(432.0F,layout.interior.h-8));
+    const float left=(static_cast<float>(canvas.width)-area_w)/2+12;
+    const float top=(static_cast<float>(canvas.height)-area_h)/2;
+    const float w=area_w-24,preset_y=top+30+31+18+6*26+5;
+    const auto frame=[&](const SDL_Event* event=nullptr){
+        ui.begin(event);ui.clear();const auto result=screen.draw(ui,canvas);ui.end();return result;
+    };
+    const auto click=[&](float x,float y){
+        SDL_Event event{};event.type=SDL_EVENT_MOUSE_BUTTON_DOWN;event.button.button=SDL_BUTTON_LEFT;event.button.x=x;event.button.y=y;
+        return frame(&event);
+    };
+    (void)frame();
+    (void)click(left+20,preset_y+33+10); // economic category
+    (void)frame();
+    const float edit_y=top+area_h-122,bottom=top+area_h-32;
+    (void)click(left+20,edit_y+27);
+    SDL_Event key{};key.type=SDL_EVENT_KEY_DOWN;key.key.key=SDLK_A;key.key.mod=SDL_KMOD_CTRL;
+    (void)frame(&key);
+    SDL_Event input{};input.type=SDL_EVENT_TEXT_INPUT;input.text.text="2600";(void)frame(&input);
+    (void)click(left+w*0.82F,bottom+10); // save category only
+    check(load_rule_configuration(dir/"local-default.rules").rules.starting_cash==2600,"Category default save");
+    check(load_rule_configuration(dir/"local-default.rules").rules.jail_fine==independent.jail_fine,"Category default changed unrelated rules");
+    (void)click(left+w*0.35F,bottom+10); // cancel transaction
+    check(screen.draft().rules.starting_cash==2300,"Cancel applied category edits");
+    screen.open();check(screen.draft().rules.starting_cash==2600,"Saved category default not restored");
+    (void)frame();
+    check(click(left+w*0.85F,bottom+10)==retro::NewGameScreen::Result::start,"Start Game button failed");
+    const auto actual=screen.create_game();
+    check(actual.players().size()==4&&actual.board().profile_id()=="uk-classic"&&actual.rules().starting_cash==2600,"Start Game ignored configuration");
+    screen.remember();
+    check(retro::load_lineup(dir/"lineup.cfg")==draft.lineup,"Started lineup was not remembered");
+    const float preset_button_left=left+100+w*0.36F+4,preset_button_width=(left+w-preset_button_left-8)/3;
+    const auto type_text=[&](const char* value) {SDL_Event e{};e.type=SDL_EVENT_TEXT_INPUT;e.text.text=value;(void)frame(&e);};
+    (void)click(preset_button_left+5,preset_y+10); // Save preset
+    (void)click(left+20,top+82);type_text("Test preset");
+    (void)click(left+w*0.80F,top+area_h-23);
+    check(std::filesystem::exists(dir/"presets")&&std::distance(std::filesystem::directory_iterator(dir/"presets"),std::filesystem::directory_iterator{})==1,
+        "Named preset not saved");
+    (void)click(preset_button_left+preset_button_width+10,preset_y+10); // rename
+    (void)click(left+20,top+82);(void)frame(&key);type_text("Renamed");
+    (void)click(left+w*0.80F,top+area_h-23);
+    check(std::distance(std::filesystem::directory_iterator(dir/"presets"),std::filesystem::directory_iterator{})==1,"Rename left duplicate preset");
+    for(const auto& item:std::filesystem::directory_iterator(dir/"presets"))
+        check(load_rule_configuration(item.path()).name=="Renamed","Preset rename did not persist");
+    (void)click(preset_button_left+2*(preset_button_width+4)+5,preset_y+10);
+    (void)click(left+w*0.80F,top+area_h-23);
+    check(std::filesystem::is_empty(dir/"presets"),"Delete preset did not remove selected item");
+    // Select built-in Short Game preset via the list and keep remembered lineup.
+    (void)click(left+110,preset_y+10);
+    (void)click(left+20,top+33+6*22+10);
+    (void)click(left+w*0.80F,bottom+10);
+    check(screen.draft().rules.victory_mode==VictoryMode::first_bankruptcy&&screen.draft().rules.starting_deeds_per_player==3&&screen.draft().lineup==draft.lineup,"Preset replaced lineup");
+    SetupRules custom_rules;
+    custom_rules.chance_deck.edition=CardEdition::custom;
+    custom_rules.chance_deck.custom_cards={{1,"Original test reward",CardAction::collect_bank,25,0,std::nullopt,true}};
+    const auto imported=dir/"custom.rules";
+    save_rule_configuration({"Custom example",custom_rules},imported);
+    (void)click(left+w*0.39F,bottom+10);
+    (void)click(left+20,top+82);const auto path_text=imported.string();type_text(path_text.c_str());
+    (void)click(left+w*0.80F,top+area_h-23);
+    check(screen.draft().rules.chance_deck==custom_rules.chance_deck,"Native custom deck import failed");
+    for(const auto dimensions:{retro::Canvas{640,480},retro::Canvas{1066,600},retro::Canvas{1600,900}}) {
+        ui.begin();ui.clear();(void)screen.draw(ui,dimensions);ui.end();
+    }
+    // Real shell opens a setup overlay without mutating the existing game.
+    shell.restart();shell.resize();const auto bytes=serialize_game(shell.controller.game());
+    shell.open_setup();shell.draw();shell.cancel_setup();
+    check(shell.modal==Modal::none&&serialize_game(shell.controller.game())==bytes,"Setup cancel changed live game");
+    shell.open_setup();shell.draw();
+    const auto live=retro::board_layout(shell.canvas);
+    const float aw=std::min(static_cast<float>(shell.canvas.width)-18,std::max(620.0F,live.interior.w-8));
+    const float ah=std::min(static_cast<float>(shell.canvas.height)-24,std::max(432.0F,live.interior.h-8));
+    const float sx=(static_cast<float>(shell.canvas.width)-aw)/2+12,sy=(static_cast<float>(shell.canvas.height)-ah)/2;
+    const auto shell_click=[&](float px,float py) {
+        SDL_Event e{};e.type=SDL_EVENT_MOUSE_BUTTON_DOWN;e.button.button=SDL_BUTTON_LEFT;e.button.x=px;e.button.y=py;
+        shell.draw(&e);
+    };
+    shell_click(sx+70,sy+40); // UK
+    shell_click(sx+(aw-24)*0.85F,sy+40); // three seats
+    shell_click(sx+(aw-24)*0.85F,sy+ah-22);
+    check(shell.modal==Modal::none&&shell.controller.game().board().profile_id()=="uk-classic"&&
+        shell.controller.game().players().size()==3,"Shell failed to start selected new game");
+}
+
 int run(bool smoke) {
     require(SDL_Init(SDL_INIT_VIDEO));
     struct Quit {~Quit(){SDL_Quit();}} quit;
@@ -658,8 +819,8 @@ int run(bool smoke) {
         SDL_CreateRenderer(window.get(),smoke?"software":nullptr),SDL_DestroyRenderer);
     require(renderer!=nullptr);
     if(!smoke) (void)SDL_SetRenderVSync(renderer.get(),1);
-    Shell shell(window.get(),renderer.get(),settings);
-    shell.resize();shell.tick(0);shell.draw();
+    Shell shell(window.get(),renderer.get(),settings,path.empty()?std::filesystem::path{}:path.parent_path());
+    shell.resize();if(!smoke) {shell.started=false;shell.open_setup();}shell.tick(0);shell.draw();
     if(smoke) {
         if(shell.actions.empty() || !shell.controller.submit(*decision_context(shell.controller.game()),shell.actions.front()))
             throw std::runtime_error("Smoke test could not dispatch first roll");
@@ -672,6 +833,7 @@ int run(bool smoke) {
         toolkit_smoke(shell);
         board_smoke(shell);
         movement_smoke(shell);
+        setup_smoke(shell);
         std::cout<<"SDL3 foundation smoke OK\n";return 0;
     }
     auto last=SDL_GetTicks();
