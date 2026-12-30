@@ -38,6 +38,7 @@ SDL3 is the selected graphical framework, with a custom retro interface toolkit.
 | 5.13       | Save management and application persistence                 |
 | 5.14       | Current and historical statistics                           |
 | 5.15       | Comprehensive integration, usability and acceptance testing |
+| 5.16       | Final visual refinement and graphical acceptance             |
 
 The checkpoint numbering and sequencing are proposed here based on our agreed requirements. The functionality itself reflects our discussions.
 
@@ -243,6 +244,24 @@ When a human lands on an unowned property, the mortgage dialog must be available
 ### **House and hotel graphics**
 
 Replace flat rectangles with original three-dimensional-looking building pieces in the agreed retro board design. Green houses and red hotels must have clearly recognizable pitched roofs, shaded walls, contrasting lit/dark faces and visible depth, with a distinct larger hotel silhouette. Fit the pieces in board squares on all supported window sizes, keeping property names, ownership colors, tokens and house counts legible. Preserve the authoritative engine building state and the existing color conventions.
+
+The taller standing tokens are approved and should not be shrunk simply to
+accommodate buildings. At 5.6, evaluate an expanded property-group color band
+as the dedicated house/hotel area: broaden the top/bottom horizontal bands
+vertically and side bands horizontally, with the shaded buildings inside the
+color area. Give all developable streets consistent band geometry even before
+construction, so names, prices and tokens do not jump as buildings are added.
+Contrast outlines and shading must distinguish green houses on green bands and
+red hotels on red bands. Railroads and utilities do not need building space.
+Test actual building silhouettes together with the approved upright tokens,
+including several occupants on a fully developed property, and retain readable
+property names, ownership fills, mortgage indicators and clear development
+counts. Choose the exact band thickness and orientation from the rendered
+results, not before the buildings exist; use a different reserved building
+region if wider bands compromise readability or proportions. The approved token
+and light-center design should otherwise remain unchanged. Reassess the final
+proportions in checkpoint 5.16.
+
 
 ## **5.7 — Trading and AI negotiation interface**
 
@@ -691,6 +710,42 @@ All four existing Linux and Windows Debug and Release CI configurations must pas
 
 Manual graphical acceptance testing is also required because automated engine tests alone cannot establish graphical usability or gameplay responsiveness.
 
+## **5.16 — Final visual refinement and graphical acceptance**
+
+After all functional integration work in 5.15, perform a dedicated visual
+checkpoint on the complete graphical game, not just the initial board mockup.
+The maintainers review real screenshots and live play on USA and UK boards.
+Correct remaining layout, legibility, proportions and visual consistency
+issues before considering Phase 5 complete.
+
+- Board perimeter: review property names and prices, consistent color bands,
+  ownership and mortgage readability, all houses/hotels, upright player
+  tokens, shared spaces with up to six tokens, and distinct jail/visiting
+  areas. Check crowded developed squares at every side of the board.
+- Center and setup: preserve the approved light background, dark text,
+  hierarchy, dice, information panels, and controls; use the same treatment
+  consistently on all relevant New Game pages. Ensure panel contents fit
+  without awkward wrapping, collisions or accidental truncation.
+- Dialogs and gameplay overlays: inspect construction, mortgages, trades,
+  auctions, debt, cards, cheating, menus, saves, profiles, victory and
+  statistics in their real gameplay context. Long card descriptions,
+  player names, balances and rule values must remain readable, with usable
+  scrolling where necessary; card acknowledgement must remain deliberate.
+- Test wide-screen, 4:3, minimum supported size, resizable and fullscreen
+  modes and all supported UI scaling ranges, with two through six players.
+  Ensure controls, focus, disabled states, keyboard shortcuts and visual
+  feedback are consistent and readable, including under crowded conditions.
+- Check color contrast and distinguishing outlines when piece, building and
+  property/owner colors coincide. Preserve the independent retro design,
+  responsiveness and clarity rather than adding needless decoration.
+- Capture representative screenshots and conduct manual desktop testing;
+  correct observed clipping, overlapping, illegible text and inconsistent
+  spacing/proportions. Add suitable automated geometry/rendering regressions
+  and rerun all four CI configurations after the corrections.
+
+Acceptance requires maintainer approval of the final overall appearance,
+not merely successful automated tests.
+
 ## **3. Consolidated engine modification register**
 
 This register explicitly identifies the engine work arising from our Phase 5 discussions so that it is not overlooked during graphical development.
@@ -737,7 +792,7 @@ These remain assigned to Phase 6 or later extensions as previously planned.
 
 ## **5. Phase 5 completion gate**
 
-Phase 5 is complete when the project provides a fully playable graphical game with the existing engine's functionality, all agreed graphical controls, the newly specified engine extensions, persistent profiles and statistics, reliable save management and complete regression protection.
+Phase 5 is complete when the project provides a fully playable graphical game with the existing engine's functionality, all agreed graphical controls, the newly specified engine extensions, persistent profiles and statistics, reliable save management, complete regression protection and the final visual acceptance in 5.16.
 
 The principal measure of success is not simply feature completeness. It is whether the game retains the **speed, responsiveness and simplicity that made the original DOS game enjoyable**, while removing its unnecessary limitations and providing substantially greater flexibility.
 
@@ -745,8 +800,8 @@ The principal measure of success is not simply feature completeness. It is wheth
 
 The consolidated plan above incorporates our design discussions, including the engine changes concerning cheating, controller substitution, historical statistics and indefinite post-victory solo gameplay.
 
-The fifteen-checkpoint organization is my proposed implementation sequence. SQLite, minimum display resolution and precise animation timings remain provisional technical choices.
+The sixteen-checkpoint organization includes a dedicated final visual acceptance checkpoint after functional integration. SQLite, minimum display resolution and precise animation timings remain provisional technical choices.
 
 The principal implementation details still requiring review are timed-decision save behavior, duplicate historical results when replaying earlier saves, and the exact engine interfaces necessary for graphical event presentation.
 
-**No repository files have been modified in this step.** This is the consolidated development plan, not an implementation or a verified repository update.
+This is the consolidated development plan; individual checkpoint records document implementation and verification.
