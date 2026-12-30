@@ -152,8 +152,8 @@ TEST_CASE("Trade AI protects its sole finished group against sale","[ai][trade]"
 
 TEST_CASE("Lowball offer receives a revised cash counter and expired automated negotiation rejects","[ai][trade]") {
     auto g=start({},false,true);
-    buy(g,a,16);buy(g,b,18);
-    const auto cheap=deal({1,{},{}},{0,{at(18)},{}});propose(g,cheap);
+    buy(g,a,31);buy(g,b,32);
+    const auto cheap=deal({1,{},{}},{0,{at(32)},{}});propose(g,cheap);
     const auto offer=g.pending_trade()->id;
     auto saved=serialize_game(g);
     auto copy=deserialize_game(saved);
@@ -163,7 +163,7 @@ TEST_CASE("Lowball offer receives a revised cash counter and expired automated n
     CHECK(g.pending_trade()->id>offer);CHECK(g.pending_trade()->round==2U);
     CHECK(g.pending_trade()->preview.terms.proposer==b);
     CHECK(g.pending_trade()->preview.terms.requested.cash>1);
-    CHECK(g.property(at(18)).owner==b);
+    CHECK(g.property(at(32)).owner==b);
     CHECK_FALSE(step_ai_trade(g)); // only human A can now act
     // Force legal human-written unreasonable counteroffers to the automation cap.
     g.counter_trade(a,g.pending_trade()->id,cheap,g.preview_trade(cheap));
@@ -175,7 +175,7 @@ TEST_CASE("Lowball offer receives a revised cash counter and expired automated n
     // A separate round-four incoming AI offer, using an ordinary manual
     // counter to simulate an AI recipient who has reached the cap.
     auto capped=deserialize_game(saved);
-    auto t=TradeTerms{b,a,{0,{at(18)},{}},{300,{},{}},{}};
+    auto t=TradeTerms{b,a,{0,{at(32)},{}},{300,{},{}},{}};
     capped.counter_trade(b,capped.pending_trade()->id,t,capped.preview_trade(t));
     capped.counter_trade(a,capped.pending_trade()->id,cheap,capped.preview_trade(cheap));
     capped.counter_trade(b,capped.pending_trade()->id,t,capped.preview_trade(t));

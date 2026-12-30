@@ -114,30 +114,35 @@ TEST_CASE("Difficulty profiles differ on the same purchase and auction economics
     priced(f,100);
     CHECK(evaluate(f,easy).acceptable);
     CHECK(evaluate(f,normal).acceptable);
-    CHECK_FALSE(evaluate(f,hard).acceptable);
-    CHECK(evaluate(f,hard).cash_reserve==200);
+    CHECK(evaluate(f,hard).acceptable);
+    CHECK(evaluate(f,hard).cash_reserve==100);
+    CHECK_FALSE(evaluate(f,hard,true).acceptable);
+    CHECK(evaluate(f,hard,true).cash_reserve==50);
+    // Stupid prefers prestige even when an inexpensive monopoly is within reach.
+    f.group=GroupId::dark_blue;f.largest_opponent_group_count=0;f.group_size=2;
+    priced(f,150);
     CHECK(evaluate(f,hard,true).acceptable);
-    CHECK(evaluate(f,hard,true).cash_reserve==20);
+    CHECK(evaluate(f,hard,true).strategic_value==175);
 }
 
-TEST_CASE("Stupid can make a risky but legal purchase without changing dice or profile identity","[ai][strategy][acquisition]") {
+TEST_CASE("Stupid overlooks a valuable affordable deed without changing dice or profile identity","[ai][strategy][acquisition]") {
     SetupRules r;r.bank_budget=5000;
     auto original=start(r);
-    original.advanced_set_cash(a,140);
+    original.advanced_set_cash(a,200);
     auto g=original;g.advanced_set_ai_difficulty(a,hard);stupid(g,a);
     const auto personality=g.player(a).personality;
     auto conservative=original;conservative.advanced_set_ai_difficulty(a,hard);
     land(g,a,9);land(conservative,a,9);
-    CHECK(choose_ai_action(conservative,RuleBasedAcquisitionPolicy{})->kind==D::decline_purchase);
-    CHECK(choose_ai_action(g,RuleBasedAcquisitionPolicy{})->kind==D::purchase);
+    CHECK(choose_ai_action(conservative,RuleBasedAcquisitionPolicy{})->kind==D::purchase);
+    CHECK(choose_ai_action(g,RuleBasedAcquisitionPolicy{})->kind==D::decline_purchase);
     const auto before=g;
     auto restored=deserialize_game(serialize_game(g));
     const auto chosen=step_ai_acquisition(g);REQUIRE(chosen);
-    CHECK(chosen->kind==D::purchase);
+    CHECK(chosen->kind==D::decline_purchase);
     CHECK(step_ai_acquisition(restored)==chosen);
     CHECK(serialize_game(restored)==serialize_game(g));
-    CHECK(g.player(a).cash==20);
-    CHECK(g.property(at(9)).owner==a);
+    CHECK(g.player(a).cash==200);
+    CHECK_FALSE(g.property(at(9)).owner);
     CHECK(g.player(a).personality==personality);
     unchanged_random(g,before);
     conserved(g);
@@ -150,17 +155,17 @@ TEST_CASE("Hard values nearby rent while equal remote exposure uses the ordinary
     for(unsigned i=0;i<5U;++i)g.build(b,at(9),g.preview_build(b,at(9)));
     park(g,b);
     g.advanced_relocate(a,at(3));
-    CHECK(estimate_ai_cash_reserve(g,a,hard)==600);
-    CHECK(estimate_ai_cash_reserve(g,a,normal)==300);
-    CHECK(estimate_ai_cash_reserve(g,a,hard,true)==60);
+    CHECK(estimate_ai_cash_reserve(g,a,hard)==300);
+    CHECK(estimate_ai_cash_reserve(g,a,normal)==120);
+    CHECK(estimate_ai_cash_reserve(g,a,hard,true)==50);
     g.advanced_relocate(a,at(20));
-    CHECK(estimate_ai_cash_reserve(g,a,hard)==450);
-    CHECK(estimate_ai_cash_reserve(g,a,normal)==300);
+    CHECK(estimate_ai_cash_reserve(g,a,hard)==150);
+    CHECK(estimate_ai_cash_reserve(g,a,normal)==120);
 }
 
 TEST_CASE("Hard invests in a proven two-action construction sequence Normal would pass","[ai][strategy][finance]") {
     SetupRules r;r.require_complete_group=false;r.require_even_building=false;
-    auto baseline=start(r,planning_board());own(baseline,3);baseline.advanced_set_cash(a,260);
+    auto baseline=start(r,planning_board());own(baseline,3);baseline.advanced_set_cash(a,130);
     const auto facts=financial_opportunity(baseline);REQUIRE(facts);
     CHECK(quote(*facts,D::build,at(3)).continuations.empty());
     CHECK_FALSE(step_ai_finance(baseline));
@@ -171,7 +176,7 @@ TEST_CASE("Hard invests in a proven two-action construction sequence Normal woul
     REQUIRE(q.continuations.size()==1U);
     CHECK(q.continuations.front().action.kind==D::build);
     CHECK(q.continuations.front().action.space==at(3));
-    CHECK(q.cash_after==210);CHECK(q.continuations.front().cash_after==160);
+    CHECK(q.cash_after==80);CHECK(q.continuations.front().cash_after==30);
     CHECK(q.continuations.front().investment_cost==50);
     CHECK(q.continuations.front().rent_changes.front().gain==75);
     auto restored=deserialize_game(before);
@@ -182,7 +187,7 @@ TEST_CASE("Hard invests in a proven two-action construction sequence Normal woul
     CHECK(g.property(at(3)).development_costs.size()==1U);
     REQUIRE(step_ai_finance(g)->kind==D::build);
     CHECK(g.property(at(3)).development_costs.size()==2U);
-    CHECK(g.player(a).cash==160);
+    CHECK(g.player(a).cash==30);
     CHECK_FALSE(step_ai_finance(g));
     unchanged_random(g,baseline);
 }
@@ -190,7 +195,7 @@ TEST_CASE("Hard invests in a proven two-action construction sequence Normal woul
 TEST_CASE("Hard cannot count an unaffordable or inventory-blocked follow-up","[ai][strategy][finance]") {
     SetupRules r;r.require_complete_group=false;r.require_even_building=false;
     auto g=start(r,planning_board());own(g,3);g.advanced_set_ai_difficulty(a,hard);
-    g.advanced_set_cash(a,225);
+    g.advanced_set_cash(a,125);
     const auto before=serialize_game(g);
     CHECK_FALSE(step_ai_finance(g));
     CHECK(serialize_game(g)==before);
@@ -295,7 +300,7 @@ TEST_CASE("Hard values future income more strongly than Normal in debt disposal"
 TEST_CASE("Stupid accepts a bounded bad trade but cannot be made to surrender assets or cash for nothing","[ai][strategy][trade]") {
     auto base=start({},make_us_board(),true);
     park(base,a);buy(base,b,16);
-    auto rational=base;propose(rational,sale(170));
+    auto rational=base;propose(rational,sale(120));
     REQUIRE(step_ai_trade(rational));
     CHECK(rational.property(at(16)).owner==b);
     auto g=base;g.advanced_set_ai_difficulty(b,hard);stupid(g,b);
@@ -305,7 +310,7 @@ TEST_CASE("Stupid accepts a bounded bad trade but cannot be made to surrender as
     propose(gratuitous,sale(0));
     CHECK(step_ai_trade(gratuitous)->kind!=D::trade_accept);
     CHECK(gratuitous.property(at(16)).owner==b);
-    propose(g,sale(170));
+    propose(g,sale(120));
     const auto bytes=serialize_game(g);
     const auto op=trade_opportunity(g);REQUIRE(op);
     REQUIRE(!op->quotes.empty());
@@ -511,4 +516,78 @@ TEST_CASE("Unsupported custom group IDs safely decline automated trade without c
     // The ordinary engine still accepts a confirmed transaction.
     g.accept_trade(b,g.pending_trade()->id,g.pending_trade()->preview);
     CHECK(g.property(at(16)).owner==a);
+}
+
+TEST_CASE("Normal uses opening liquidity for productive development rather than Easy's fixed threshold","[ai][strategy][finance]") {
+    FinancialOpportunity op{};op.context={a,P::awaiting_roll,0};op.cash=1000;op.reserve=40;
+    FinanceQuote pass{};pass.action={D::roll_movement};
+    FinanceQuote build{};build.action={D::build,at(16),100};build.cash_after=900;
+    build.group=GroupId::orange;build.investment_cost=100;
+    build.rent_changes={{GroupId::orange,false,6,0}};
+    op.quotes={pass,build};
+    CHECK(financial_choice(op,easy)==pass.action);
+    CHECK(financial_choice(op,normal)==build.action);
+}
+
+TEST_CASE("Hard evaluates the affordable three-house milestone and preserves scarce houses","[ai][strategy][finance]") {
+    auto g=start();own(g,1);own(g,3);g.advanced_set_ai_difficulty(a,hard);
+    const auto op=financial_opportunity(g);REQUIRE(op);
+    const auto& q=quote(*op,D::build,at(1));
+    CHECK(q.milestone_remaining_cost==250);
+    CHECK(q.milestone_remaining_gain>0);
+
+    SetupRules r;r.require_complete_group=false;r.house_limit=4;r.starting_cash=5000;
+    auto scarce=start(r);
+    buy(scarce,a,3);buy(scarce,b,6);
+    for(unsigned i=0;i<4U;++i) scarce.build(a,at(3),scarce.preview_build(a,at(3)));
+    scarce.advanced_set_ai_difficulty(a,hard);
+    REQUIRE(scarce.bank().houses_available==0U);
+    const auto inventory=financial_opportunity(scarce);REQUIRE(inventory);
+    CHECK(quote(*inventory,D::build,at(3)).releases_scarce_houses);
+    CHECK_FALSE(step_ai_finance(scarce));
+    scarce.advanced_set_ai_difficulty(a,normal);
+    REQUIRE(step_ai_finance(scarce)->kind==D::build);
+    CHECK(scarce.bank().houses_available==4U);
+}
+
+TEST_CASE("Hard accounts for a rival's affordable development rather than just title transfer","[ai][strategy][trade]") {
+    TradeQuote q{};q.action={D::trade_accept};q.actor.player=b;q.peer.player=a;
+    q.preview.terms={a,b,{500,{},{}},{0,{at(18)},{}},{}};
+    q.actor.before.cash=500;q.actor.after.cash=1000;
+    q.peer.before.cash=2000;q.peer.after.cash=1500;
+    q.actor.before.groups[3]={GroupId::orange,1,3,200,0,0,16};
+    q.actor.after.groups[3]={GroupId::orange,0,3,0,0,0};
+    q.peer.before.groups[3]={GroupId::orange,2,3,360,0,0,28};
+    q.peer.after.groups[3]={GroupId::orange,3,3,560,0,0,88};
+    auto p=make_predefined_ai_profile("hard");
+    const auto no_development=evaluate_trade(q,p.personality,p.settings);
+    q.peer.after.groups[3].affordable_development_gain=1200;
+    const auto developed=evaluate_trade(q,p.personality,p.settings);
+    CHECK(developed.margin<no_development.margin);
+}
+
+TEST_CASE("Normal and Hard avoid spending more than book value near timed victory","[ai][strategy][timed]") {
+    auto f=acquisition();
+    REQUIRE(evaluate(f,normal).acceptable);
+    REQUIRE(evaluate(f,hard).acceptable);
+    f.wealth_horizon=true;
+    CHECK(evaluate(f,normal).maximum_price==f.list_price);
+    CHECK(evaluate(f,hard).maximum_price==f.list_price);
+    CHECK_FALSE(evaluate(f,normal).acceptable);
+    CHECK_FALSE(evaluate(f,hard).acceptable);
+    priced(f,f.list_price);
+    CHECK(evaluate(f,normal).acceptable);
+    CHECK(evaluate(f,hard).acceptable);
+
+    TradeQuote trade{};trade.action={D::trade_accept};trade.actor.player=b;trade.peer.player=a;
+    trade.preview.terms={a,b,{0,{at(18)},{}},{150,{},{}},{}};
+    trade.actor.before.cash=500;trade.actor.after.cash=350;
+    trade.actor.before.groups[3]={GroupId::orange,2,3,400,0,0,20};
+    trade.actor.after.groups[3]={GroupId::orange,3,3,500,0,0,80};
+    trade.actor.before.book_net_worth=900;trade.actor.after.book_net_worth=850;
+    trade.wealth_horizon=true;
+    auto p=make_predefined_ai_profile("hard");
+    CHECK_FALSE(evaluate_trade(trade,p.personality,p.settings).acceptable);
+    p.personality.difficulty=normal;
+    CHECK_FALSE(evaluate_trade(trade,p.personality,p.settings).acceptable);
 }

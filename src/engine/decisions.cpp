@@ -39,9 +39,12 @@ std::vector<DecisionAction> decision_actions(const GameState& g) {
     if(!ctx) return {};
     if(const auto finance=financial_opportunity(g)) {
         auto actions=financial_actions(*finance);
-        if(ctx->phase==P::awaiting_roll && g.player(ctx->actor).jailed &&
-            !g.player(ctx->actor).jail_cards.empty())
-            actions.push_back({D::use_jail_card});
+        if(ctx->phase==P::awaiting_roll && g.player(ctx->actor).jailed) {
+            if(!g.player(ctx->actor).jail_cards.empty()) actions.push_back({D::use_jail_card});
+            if(g.player(ctx->actor).cash>=g.rules().jail_fine &&
+                available([&]{auto copy=g;(void)copy.pay_jail_fine(ctx->actor);}))
+                actions.push_back({D::pay_jail_fine});
+        }
         return actions;
     }
     const auto id=ctx->actor;

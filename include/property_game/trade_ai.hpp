@@ -15,12 +15,14 @@ struct TradeGroupFacts {
     Money mortgage_debt{};
     Money development_basis{};
     Money rent{};
+    Money affordable_development_gain{}; // remaining rent growth to three houses if presently fundable
 };
 struct TradePortfolio {
     Money cash{};
     Money reserve{};
     Money jail_card_value{};
     std::array<TradeGroupFacts,10> groups{};
+    Money book_net_worth{}; // evaluated only for short timed horizon
 };
 struct TradeSideFacts {
     PlayerId player{};
@@ -33,6 +35,7 @@ struct TradeQuote {
     TradePreview preview;
     TradeSideFacts actor;
     TradeSideFacts peer;
+    bool wealth_horizon{};
 };
 struct TradeOpportunity {
     DecisionContext context;

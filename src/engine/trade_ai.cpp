@@ -44,7 +44,8 @@ std::size_t newly_completed(const TradeSideFacts& side) {
     return count;
 }
 Money weight(GroupId g,const AiPersonality& p,const AdvancedPlayerSettings& s,bool public_estimate) {
-    if(s.stupid || public_estimate) return 100;
+    if(s.stupid) return static_cast<Money>(detail::prestige(g));
+    if(public_estimate) return 100;
     const auto it=std::find(p.preferences.begin(),p.preferences.end(),g);
     if(it==p.preferences.end()) return 75;
     return 120-2*static_cast<Money>(std::distance(p.preferences.begin(),it));
@@ -59,7 +60,9 @@ Money group_value(const TradeGroupFacts& g,const AiPersonality& p,const Advanced
     // Actual group-wide potential rent plus tracked capital basis. In
     // particular, do not conceal a redistribution rent loss behind a face cap.
     const Money rent=percent(g.rent,tuning.trade_rent);
-    return sub(add(add(add(base,premium),percent(rent,w)),g.development_basis),g.mortgage_debt);
+    const Money investment=public_estimate?percent(g.affordable_development_gain,50):
+        s.stupid?0:percent(g.affordable_development_gain,p.difficulty==AiDifficulty::hard?50:25);
+    return sub(add(add(add(add(base,premium),percent(rent,w)),g.development_basis),investment),g.mortgage_debt);
 }
 Money portfolio_delta(const TradeSideFacts& f,const AiPersonality& p,const AdvancedPlayerSettings& s,bool public_estimate) {
     Money result=sub(f.after.jail_card_value,f.before.jail_card_value);
@@ -67,7 +70,8 @@ Money portfolio_delta(const TradeSideFacts& f,const AiPersonality& p,const Advan
         const auto& b=f.before.groups[i];const auto& a=f.after.groups[i];
         // Unchanged large holdings do not make an otherwise small deal unscorable.
         if(b.owned==a.owned && b.price==a.price && b.mortgage_debt==a.mortgage_debt &&
-            b.development_basis==a.development_basis && b.rent==a.rent) continue;
+            b.development_basis==a.development_basis && b.rent==a.rent &&
+            b.affordable_development_gain==a.affordable_development_gain) continue;
         result=add(result,sub(group_value(a,p,s,public_estimate),group_value(b,p,s,public_estimate)));
     }
     return result;
@@ -87,8 +91,10 @@ TradeEvaluation score(const TradeQuote& q,const AiPersonality& p,const AdvancedP
     TradeEvaluation e{};
     try {
         const auto tuning=detail::strategy(p.difficulty,s.stupid);
-        const auto assets=portfolio_delta(us,p,s,peer);
+        const bool wealth=q.wealth_horizon && !s.stupid && p.difficulty!=AiDifficulty::easy;
         const auto cash=sub(us.after.cash,us.before.cash);
+        const auto assets=wealth?sub(sub(us.after.book_net_worth,us.before.book_net_worth),cash):
+            portfolio_delta(us,p,s,peer);
         e.gain=add(cash,assets);
         e.margin=e.gain;
         bool hard_refusal=false;
@@ -111,7 +117,7 @@ TradeEvaluation score(const TradeQuote& q,const AiPersonality& p,const AdvancedP
         // requires additional compensation.
         if(!peer && q.preview.terms.proposer==us.player && q.action.kind==D::trade_propose)
             e.margin=sub(e.margin,1);
-        if(!s.stupid && rival_new>own_new && has_assets(outgoing) && !emergency) {
+        if(!wealth && !s.stupid && rival_new>own_new && has_assets(outgoing) && !emergency) {
             const auto rival_assets=portfolio_delta(them,neutral,neutral_settings,true);
             if(rival_assets>0) {
                 e.margin=sub(e.margin,percent(rival_assets,tuning.rival_completion));
@@ -121,8 +127,8 @@ TradeEvaluation score(const TradeQuote& q,const AiPersonality& p,const AdvancedP
         // gain even when no set changes hands. No private strategy is used.
         if(!peer && !emergency && tuning.rival_gain!=0U &&
             (has_assets(outgoing) || outgoing.cash>0)) {
-            const auto rival_net=add(portfolio_delta(them,neutral,neutral_settings,true),
-                sub(them.after.cash,them.before.cash));
+            const auto rival_net=wealth?sub(them.after.book_net_worth,them.before.book_net_worth):
+                add(portfolio_delta(them,neutral,neutral_settings,true),sub(them.after.cash,them.before.cash));
             if(rival_net>0) e.margin=sub(e.margin,percent(rival_net,tuning.rival_gain));
         }
         if(emergency) {
@@ -161,13 +167,19 @@ TradePortfolio portfolio(const GameState& g,PlayerId id,AiDifficulty difficulty,
     TradePortfolio result{};
     const auto& seat=g.player(id);
     result.cash=seat.cash;
+    if(detail::short_wealth_horizon(g)) result.book_net_worth=g.book_net_worth(id);
     result.reserve=estimate_ai_cash_reserve(g,id,difficulty,stupid);
     const Money fine=g.rules().jail_fine;
     if(!seat.jail_cards.empty()) result.jail_card_value=fine;
     if(seat.jail_cards.size()>1U) result.jail_card_value=add(result.jail_card_value,fine/2);
+    std::array<Money,10> target_cost{},target_gain{};
+    std::array<std::size_t,10> target_houses{};
+    std::array<bool,10> blocked{};
+    const auto target=std::min<std::size_t>(3,g.rules().houses_before_hotel);
     for(const auto& space:g.board().spaces()) {
         if(!space.deed) continue;
-        auto& group=result.groups[index(space.deed->group)];
+        const auto i=index(space.deed->group);
+        auto& group=result.groups[i];
         group.group=space.deed->group;
         ++group.total;
         const auto& property=g.property(space.id);
@@ -177,7 +189,23 @@ TradePortfolio portfolio(const GameState& g,PlayerId id,AiDifficulty difficulty,
         if(property.mortgage_principal)
             group.mortgage_debt=add(group.mortgage_debt,add(*property.mortgage_principal,property.mortgage_interest_due));
         for(const auto& unit:property.development_costs) group.development_basis=add(group.development_basis,unit.cost);
-        group.rent=add(group.rent,g.quote_ordinary_rent(space.id,g.rules().dice_sides+1U));
+        const auto current_rent=g.quote_ordinary_rent(space.id,g.rules().dice_sides+1U);
+        group.rent=add(group.rent,current_rent);
+        if(space.kind!=SpaceKind::street || property.mortgage_principal) blocked[i]=true;
+        else if(property.development_costs.size()<target) {
+            const auto& schedule=std::get<StreetRents>(space.deed->rents);
+            const auto units=target-property.development_costs.size();
+            target_houses[i]+=units;
+            for(std::size_t k=0;k<units;++k) target_cost[i]=add(target_cost[i],schedule.house_cost);
+            target_gain[i]=add(target_gain[i],std::max(Money{0},sub(schedule.by_level[target],current_rent)));
+        }
+    }
+    if(!seat.jailed || g.rules().jailed_can_build_sell) {
+        for(std::size_t i=0;i<result.groups.size();++i) {
+            if(!blocked[i] && complete(result.groups[i]) && target_cost[i]<=std::max(Money{0},result.cash-result.reserve) &&
+                (!g.bank().houses_available || target_houses[i]<=*g.bank().houses_available))
+                result.groups[i].affordable_development_gain=target_gain[i];
+        }
     }
     return result;
 }
@@ -313,6 +341,7 @@ struct TradeQuoteAdapter {
             result.action={kind};
             if(kind!=D::trade_accept) result.action.trade_terms=terms;
             result.preview=preview;
+            result.wealth_horizon=detail::short_wealth_horizon(g);
             result.actor={actor,before,portfolio(next,actor,difficulty,g.player(actor).advanced.stupid),debt_for(g,actor)};
             result.peer={peer,peer_before,portfolio(next,peer,AiDifficulty::normal),debt_for(g,peer)};
             return result;

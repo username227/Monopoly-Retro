@@ -26,9 +26,9 @@ int main(int argc,char** argv) {
         const std::string_view mode=argc>4?argv[4]:"mixed";
         if(argc>5 || count==0 || limit==0 || (mode!="mixed" && mode!="natural" && mode!="timed" && mode!="marathon"))
             throw std::invalid_argument("Usage: property-game-simulate [games] [start-seed] [action-limit] [mixed|natural|timed|marathon]");
-        std::array<std::uint64_t,4> wins{},seats{};
-        std::array<std::uint64_t,static_cast<std::size_t>(DecisionKind::use_jail_card)+1> actions{};
-        std::uint64_t completed=0,capped=0,moves=0,steps=0,attempts=0,caught=0,luck=0;
+        std::array<std::uint64_t,4> wins{},shared_wins{},seats{};
+        std::array<std::uint64_t,static_cast<std::size_t>(DecisionKind::pay_jail_fine)+1> actions{};
+        std::uint64_t completed=0,capped=0,moves=0,steps=0,attempts=0,caught=0,luck=0,draws=0,shared=0;
         const auto started=std::chrono::steady_clock::now();
         for(std::uint64_t i=0;i<count;++i) {
             const auto seed=start+i;
@@ -82,15 +82,21 @@ int main(int argc,char** argv) {
                 if(g.victory().winner){
                     const auto j=static_cast<std::size_t>(*g.victory().winner)-1;
                     ++wins[static_cast<std::size_t>((i+j)%profiles.size())];
-                }
+                } else if(g.victory().kind==VictoryKind::shared) {
+                    ++shared;
+                    for(const auto id:g.victory().shared_winners) {
+                        const auto j=static_cast<std::size_t>(id)-1;
+                        ++shared_wins[static_cast<std::size_t>((i+j)%profiles.size())];
+                    }
+                } else if(g.victory().kind==VictoryKind::draw) ++draws;
             } else ++capped;
             std::cout<<"seed="<<seed<<", preset="<<static_cast<int>(preset)<<", seats="<<players
                 <<", moves="<<g.completed_moves()<<", actions="<<n<<", finished="<<(g.phase()==TurnPhase::finished)<<std::endl;
         }
         const auto ms=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-started).count();
         std::cout<<"completed="<<completed<<" capped="<<capped<<" moves="<<moves<<" actions="<<steps<<" ms="<<ms
-            <<" cheat_attempts="<<attempts<<" caught="<<caught<<" luck="<<luck<<'\n';
-        for(std::size_t i=0;i<profiles.size();++i) std::cout<<profiles[i]<<" seats="<<seats[i]<<" wins="<<wins[i]<<'\n';
+            <<" cheat_attempts="<<attempts<<" caught="<<caught<<" luck="<<luck<<" draws="<<draws<<" shared="<<shared<<'\n';
+        for(std::size_t i=0;i<profiles.size();++i) std::cout<<profiles[i]<<" seats="<<seats[i]<<" wins="<<wins[i]<<" shared_wins="<<shared_wins[i]<<'\n';
         for(std::size_t i=0;i<actions.size();++i) if(actions[i]) std::cout<<"action["<<i<<"]="<<actions[i]<<'\n';
         return 0;
     } catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}

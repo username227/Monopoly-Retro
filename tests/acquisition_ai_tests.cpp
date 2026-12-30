@@ -79,7 +79,7 @@ TEST_CASE("AI valuation favors preferences group completion and blocking without
     CHECK(evaluate(f).strategic_value>baseline.strategic_value);
     CHECK(evaluate(f,"hard").strategic_value>evaluate(f,"easy").strategic_value);
     f.largest_opponent_group_count=0;
-    CHECK(evaluate(f,"stupid").acceptable);
+    CHECK_FALSE(evaluate(f,"stupid").acceptable);
     // With a fourth railroad, the last title gets the same completion premium.
     f.group=GroupId::railroad;f.group_size=4;f.own_group_count=2;
     const auto three=evaluate(f);
@@ -91,11 +91,16 @@ TEST_CASE("Risk-aware reserves limit purchases and identical acquisition bids","
     auto f=example();f.cash=250;f.cash_after=130;
     CHECK(evaluate(f,"easy").acceptable);
     CHECK(evaluate(f,"normal").acceptable);
-    CHECK_FALSE(evaluate(f,"hard").acceptable);
-    f.cash=1500;f.cash_after=1380;f.peak_opponent_rent=2000;f.expected_next_roll_rent=900;
-    CHECK(evaluate(f,"hard").cash_reserve==1500);
+    CHECK(evaluate(f,"hard").acceptable);
+    CHECK(evaluate(f,"normal").cash_reserve<evaluate(f,"easy").cash_reserve);
+    f.cash=800;f.cash_after=680;f.peak_opponent_rent=2000;f.expected_next_roll_rent=900;
+    CHECK(evaluate(f,"hard").cash_reserve==900);
     CHECK_FALSE(evaluate(f,"hard").acceptable);
     CHECK(evaluate(f,"easy").acceptable);
+    f.liquid_collateral=1000;
+    CHECK(evaluate(f,"hard").cash_reserve==675);
+    CHECK(evaluate(f,"hard").acceptable);
+    f.liquid_collateral=0;f.cash=1500;f.cash_after=1380;
     f.peak_opponent_rent=0;f.expected_next_roll_rent=0;
     const auto baseline=evaluate(f);
     f.offered_price=baseline.maximum_price;
@@ -249,7 +254,7 @@ TEST_CASE("Opponent developed rent affects AI risk and mortgage removes exposure
     // B owns Connecticut; build a hotel, then finish turn.
     for(unsigned n=0;n<5U;++n) g.build(b,at(9),g.preview_build(b,at(9)));
     park(g,b);
-    g.advanced_set_cash(a,500);
+    g.advanced_set_cash(a,350);
     land_at(g,a,3); // Connecticut 6 squares ahead
     const auto danger=acquisition_opportunity(g);
     REQUIRE(danger);
@@ -257,14 +262,14 @@ TEST_CASE("Opponent developed rent affects AI risk and mortgage removes exposure
     CHECK(danger->expected_next_roll_rent==83); // 5/36 * 600
     CHECK(g.quote_ordinary_rent(at(9),7)==600);
     CHECK(danger->reachable_peak_rent==600);
-    CHECK(evaluate(*danger,"hard").cash_reserve==600);
+    CHECK(evaluate(*danger,"hard").cash_reserve==300);
     REQUIRE(choose_ai_action(g,RuleBasedAcquisitionPolicy{}));
     CHECK(choose_ai_action(g,RuleBasedAcquisitionPolicy{})->kind==DecisionKind::decline_purchase);
     // Recreate a game where the same deed is mortgaged instead of developed.
     auto mortgaged=start(r,"hard");
     park(mortgaged,a);buy_at(mortgaged,b,9);park(mortgaged,a);
     mortgaged.mortgage(b,at(9));park(mortgaged,b);
-    mortgaged.advanced_set_cash(a,500);land_at(mortgaged,a,3);
+    mortgaged.advanced_set_cash(a,350);land_at(mortgaged,a,3);
     auto safe=acquisition_opportunity(mortgaged);
     REQUIRE(safe);
     CHECK(safe->peak_opponent_rent==0);

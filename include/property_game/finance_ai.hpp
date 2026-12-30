@@ -36,6 +36,10 @@ struct FinanceQuote {
     std::size_t units_removed{};
     RecoveryStatus recovery{RecoveryStatus::unproven};
     std::vector<FinanceContinuation> continuations;
+    Money milestone_remaining_cost{}; // public estimate of remaining cost to three houses per deed
+    Money milestone_remaining_gain{}; // corresponding group-wide rent increment
+    bool releases_scarce_houses{}; // hotel releases stock a rival can use
+    bool timed_wealth_loss{}; // immediate book-wealth loss near timed expiry
 };
 struct FinancialOpportunity {
     DecisionContext context;

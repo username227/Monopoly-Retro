@@ -2,6 +2,7 @@
 #include "property_game/acquisition_ai.hpp"
 #include "property_game/finance_ai.hpp"
 #include "property_game/trade_ai.hpp"
+#include "ai_strategy.hpp"
 
 #include <algorithm>
 #include <stdexcept>
@@ -29,6 +30,27 @@ Money income_tax(const GameState& g,PlayerId id) {
 Money score_add(Money a,Money b) {
     try {return checked_add(a,b);}
     catch(const std::overflow_error&) {return b>0?std::numeric_limits<Money>::max():std::numeric_limits<Money>::min();}
+}
+
+bool leave_jail(const GameState& g,PlayerId actor) {
+    const auto& player=g.player(actor);
+    const auto tuning=detail::strategy(player.personality->difficulty,player.advanced.stupid);
+    std::size_t unowned=0;
+    Money peak=0;
+    for(const auto& space:g.board().spaces()) {
+        if(!space.deed) continue;
+        const auto owner=g.property(space.id).owner;
+        if(!owner) ++unowned;
+        else if(*owner!=actor) {
+            try {peak=std::max(peak,g.quote_ordinary_rent(space.id,2U*g.rules().dice_sides));}
+            catch(const std::overflow_error&) {peak=std::numeric_limits<Money>::max();}
+        }
+    }
+    if(tuning.style==detail::AiStyle::stupid) return unowned<=5;
+    if(tuning.style==detail::AiStyle::easy) return true;
+    if(!g.rules().jailed_receive_rent) return true;
+    if(tuning.style==detail::AiStyle::hard && peak>player.cash && unowned<12) return false;
+    return unowned>=4 || peak<=g.rules().go_salary/2;
 }
 
 SpaceId speed_destination(const GameState& g,PlayerId actor) {
@@ -74,9 +96,16 @@ std::optional<DecisionAction> step_ai(GameState& g) {
     case P::awaiting_start_order:
         g.roll_for_order(id);return DecisionAction{D::roll_order};
     case P::awaiting_roll:
-        if(g.player(id).jailed && !g.player(id).jail_cards.empty()) {
-            const auto card=g.player(id).jail_cards.front();
-            g.use_jail_card(id,card);return DecisionAction{D::use_jail_card};
+        if(g.player(id).jailed && leave_jail(g,id)) {
+            if(!g.player(id).jail_cards.empty()) {
+                const auto card=g.player(id).jail_cards.front();
+                g.use_jail_card(id,card);return DecisionAction{D::use_jail_card};
+            }
+            if(g.player(id).cash>=g.rules().jail_fine &&
+                (!g.bank().cash_reserve || *g.bank().cash_reserve<=
+                    std::numeric_limits<Money>::max()-g.rules().jail_fine)) {
+                (void)g.pay_jail_fine(id);return DecisionAction{D::pay_jail_fine};
+            }
         }
         if(const auto finance=step_ai_finance(g)) return finance;
         if(const auto trade=step_ai_trade(g)) return trade;

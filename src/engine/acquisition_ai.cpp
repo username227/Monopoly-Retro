@@ -91,11 +91,16 @@ Money redistribution_loss(const DevelopmentPlan& plan) {
     return loss;
 }
 
-Money reserve_from_facts(const AcquisitionOpportunity& f, const detail::AcquisitionWeights& w) {
-    return std::max({percentage(f.go_salary,w.reserve),
-        percentage(f.tax_and_jail_buffer,w.reserve),percentage(f.peak_opponent_rent,w.peak),
-        percentage(f.expected_next_roll_rent,w.expected),
-        percentage(f.reachable_peak_rent,w.reachable_peak)});
+Money reserve_from_facts(const AcquisitionOpportunity& f, const detail::Strategy& strategy) {
+    const auto& w=strategy.acquisition;
+    const auto floor=std::max(percentage(f.go_salary,w.reserve),percentage(f.tax_and_jail_buffer,w.reserve));
+    const auto risk=std::max({percentage(f.peak_opponent_rent,w.peak),
+        percentage(f.expected_next_roll_rent,w.expected),percentage(f.reachable_peak_rent,w.reachable_peak)});
+    // Collateral is a liquidity buffer, not cash or permission to spend it.
+    // Normal/Hard count at most a quarter of the risk reserve against it.
+    const auto discount=strategy.style==detail::AiStyle::normal || strategy.style==detail::AiStyle::hard?
+        std::min(percentage(risk,25),percentage(f.liquid_collateral,25)):0;
+    return std::max(floor,risk-discount);
 }
 
 void populate_risk_facts(const GameState& game, PlayerId actor, AcquisitionOpportunity& facts) {
@@ -107,6 +112,16 @@ void populate_risk_facts(const GameState& game, PlayerId actor, AcquisitionOppor
     if(game.rules().income_tax_mode!=IncomeTaxMode::percentage)
         facts.tax_and_jail_buffer=std::max(facts.tax_and_jail_buffer,tax.income_flat);
     risk_facts(game,actor,facts);
+    for(const auto& space:game.board().spaces()) {
+        if(!space.deed || game.property(space.id).owner!=actor || game.property(space.id).mortgage_principal)
+            continue;
+        const bool developed=std::any_of(game.board().spaces().begin(),game.board().spaces().end(),[&](const auto& member){
+            return member.deed && member.deed->group==space.deed->group &&
+                game.property(member.id).owner==actor && !game.property(member.id).development_costs.empty();
+        });
+        if(!developed) facts.liquid_collateral=sat_add(facts.liquid_collateral,space.deed->mortgage_value);
+    }
+    if(game.bank().cash_reserve) facts.liquid_collateral=std::min(facts.liquid_collateral,*game.bank().cash_reserve);
 }
 
 void validate_facts(const AcquisitionOpportunity& f) {
@@ -114,7 +129,7 @@ void validate_facts(const AcquisitionOpportunity& f) {
     if(!nonnegative(f.list_price) || !nonnegative(f.cash) || !nonnegative(f.standalone_rent) ||
         !nonnegative(f.go_salary) || !nonnegative(f.tax_and_jail_buffer) ||
         !nonnegative(f.peak_opponent_rent) || !nonnegative(f.expected_next_roll_rent) ||
-        !nonnegative(f.redistribution_loss) || !nonnegative(f.reachable_peak_rent) ||
+        !nonnegative(f.redistribution_loss) || !nonnegative(f.reachable_peak_rent) || !nonnegative(f.liquid_collateral) ||
         (f.offered_price && !nonnegative(*f.offered_price)) ||
         (f.cash_after && (!f.offered_price || !nonnegative(*f.cash_after))) ||
         f.group_size==0U || f.group_size>BoardDefinition::space_count ||
@@ -161,6 +176,7 @@ std::optional<AcquisitionOpportunity> acquisition_opportunity(const GameState& g
         }
         facts.largest_opponent_group_count=std::max(facts.largest_opponent_group_count,owned);
     }
+    facts.wealth_horizon=detail::short_wealth_horizon(game);
     facts.offered_price=price;
     if(price) {
         try {
@@ -180,21 +196,24 @@ std::optional<AcquisitionOpportunity> acquisition_opportunity(const GameState& g
 AcquisitionEvaluation evaluate_acquisition(const AcquisitionOpportunity& f,
     const AiPersonality& personality,const AdvancedPlayerSettings& settings) {
     validate_facts(f);
-    const auto w=detail::strategy(personality.difficulty,settings.stupid).acquisition;
+    const auto tuning=detail::strategy(personality.difficulty,settings.stupid);
+    const auto& w=tuning.acquisition;
     const auto preference=settings.stupid?personality.preferences.end():
         std::find(personality.preferences.begin(),personality.preferences.end(),f.group);
     const auto preferred=preference!=personality.preferences.end();
     const auto rank=preferred?static_cast<std::uint32_t>(preference-personality.preferences.begin()):0U;
     // An omitted group receives no preference premium and is an opportunistic
     // bargain/defensive target, not something the AI actively pursues.
-    std::uint32_t factor=settings.stupid?w.preferred_base:
+    std::uint32_t factor=settings.stupid?detail::prestige(f.group):
         preferred?w.preferred_base+20U-2U*std::min(rank,9U):w.omitted_base;
     factor+=w.progress*std::min(f.own_group_count,3U);
     if(f.own_group_count!=0U && f.own_group_count+1U==f.group_size) factor+=w.complete;
     if(f.largest_opponent_group_count!=0U && f.largest_opponent_group_count+1U==f.group_size) factor+=w.block;
     const auto yield=std::min(percentage(f.list_price,20U),percentage(f.standalone_rent,w.yield));
-    const auto value=sat_add(percentage(f.list_price,factor),yield);
-    const auto reserve=reserve_from_facts(f,w);
+    auto value=sat_add(percentage(f.list_price,factor),yield);
+    if(f.wealth_horizon && (tuning.style==detail::AiStyle::normal || tuning.style==detail::AiStyle::hard))
+        value=std::min(value,f.list_price);
+    const auto reserve=reserve_from_facts(f,tuning);
     // Do not pledge future development refunds or speculative mortgages to
     // finance a bid. Actual preview needs to preserve the reserve as well.
     const auto ceiling=std::min(positive_difference(value,f.redistribution_loss),
@@ -208,7 +227,7 @@ AcquisitionEvaluation evaluate_acquisition(const AcquisitionOpportunity& f,
 Money estimate_ai_cash_reserve(const GameState& game, PlayerId actor, AiDifficulty difficulty,bool stupid) {
     AcquisitionOpportunity facts{};
     populate_risk_facts(game,actor,facts);
-    return reserve_from_facts(facts,detail::strategy(difficulty,stupid).acquisition);
+    return reserve_from_facts(facts,detail::strategy(difficulty,stupid));
 }
 
 std::optional<DecisionAction> RuleBasedAcquisitionPolicy::choose(

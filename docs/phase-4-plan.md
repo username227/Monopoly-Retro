@@ -12,6 +12,7 @@ This phase implements the AI requirements in the [Phase 1 functional specificati
 | 4.6 | Configurable luck selection, independent of ordinary random draws |
 | 4.7 | Optional cheating and observation, including human decision opportunities |
 | 4.8 | Full autonomous play, mixed-controller integration, long games and performance |
+| 4.9 | Research-based strategic recalibration and final preliminary validation |
 
 ## Checkpoint 4.1 — personality and decision foundation
 
@@ -218,3 +219,35 @@ No action caps were reached; mixed games recorded 109 cheating attempts, 57 caug
 | Marathon | 1/8 | 4/8 | 1/8 | 2/8 |
 
 The dispatcher and legality qualification passed; the intended strategic difficulty ordering was **not established**. In particular, Stupid's aggressive purchasing and low liquidity reserve may confer a material advantage during acquisition, while Hard's cautious reserve may sacrifice opportunities. This is a hypothesis, not a demonstrated causal result. The timed workload is especially sensitive to the artificial duration per action. These are preliminary, seat-rotated samples and not formal confidence estimates. Do not treat Stupid as reliably easy to defeat or the existing trial weights as settled calibration. Substantial balancing requires separate controlled experiments and strategy review; no arbitrary profile weights, dice probabilities, or gameplay results were changed to force the desired ordering. Phase 4 strategic acceptance remains open.
+
+
+## Checkpoint 4.9 — research-based strategic recalibration
+
+The 4.8 results motivated a strategic review before more expensive simulations. The independent research basis is [Monopoly Strategies (The UMAP Journal, 2017)](https://mitchelleithun.com/wp-content/uploads/2020/07/monopoly.pdf), [Ash and Bishop, Monopoly as a Markov Process](https://pfister.ee.duke.edu/courses/ece586/monopoly.pdf), and [Tim Darling's incremental investment analysis](https://www.amnesta.net/monopoly/). Their simplified rules and player models do not establish one universal winning strategy for our configurable engine. In particular, long-run property priorities, cheap development, railroads and aggressive opening acquisition are preferable to merely maximizing near-term rent or maintaining large cash reserves. These findings supersede the trial weights and automatic jail-card choice in 4.2–4.8.
+
+### Revised policy
+
+- Default interests now rank railroad, orange, light blue, brown, pink, utility, dark blue, red, yellow, green. This is a long-term ranking drawn from the published static-strategy study, not a mandatory buying order or a universal property valuation. Existing saved/custom ordered interests remain authoritative; new default and generated profiles use the new ranking, and generation remains deterministic under the same settings. The new defaults change newly generated profile preferences, not ordinary dice/deck/cheating/luck streams.
+- Normal now has a 20% salary/fixed-expense floor (Easy 25%, Hard 15%). The whole-board peak reserve weights are 25/20/25% for Easy/Normal/Hard; expected next-roll rent weights 50/75/100%; Hard reserves 50% of reachable peak rent. Normal and Hard reduce the risk component by the lesser of 25% of eligible unmortgaged collateral and 25% of risk reserve. The estimate excludes titles in developed owned groups and caps by finite bank cash; this is not a guarantee of funds or authorization to mortgage. Normal/Hard no longer start from an inherently conservative cash position. All actual purchases remain confirmed engine transactions.
+- Normal construction threshold falls to 6% of cost (Easy 8%, Hard 8% with explicit follow-up/milestone evaluation), and its redemption threshold is 8%. Normal uses yield, complete-group potential and existing compound financing, rather than Simple's immediate rent amount alone. Hard considers affordable remaining cost and incremental return for developing a completed unmortgaged street group to three houses (or the configured lower house-to-hotel threshold); inventory, cash and jail restrictions bound the advisory estimate. It still executes only one verified transaction. It avoids releasing houses through a hotel when the finite bank has at most three houses and an opponent with legal group holdings, cash and no group mortgages could use the stock. This is a bounded stock-denial heuristic, not exhaustive opponent planning.
+- Trade evaluations include a modest premium for completed groups that can actually fund their remaining three-house target (including the post-trade cash reserve and finite inventory). Each group is evaluated as an independent opportunity, not a promise of simultaneous funding of every group; the peer estimate uses public state only. Existing negotiation search limits, Never Sell rules and emergency rescue protections remain.
+- Normal and Hard leave jail while worthwhile unowned properties remain, or when jail prevents rent collection; Hard additionally considers large opposing rent and its cash. Late-game players may retain their cards and attempt doubles instead. Easy consistently tries to leave. Stupid waits during acquisition but tries to leave once property is scarce. Affordable voluntary jail fines now have an explicit decision kind; humans still own their decisions.
+- Stupid ignores group-completion premiums and mistakes expensive/prestigious groups for productive ones. Its buying/trade face-value factors are brown 35%, light blue 55%, pink 75%, orange 70%, red 100%, yellow 125%, green 155%, dark blue 175%, railroads 55%, utilities 135%. It ignores trade rent and accepts bounded unfavorable asset deals (45% allowance on its simplified asset-value change, not unlimited gifts). Its voluntary building preference is the more expensive qualifying deal, and it prioritizes mortgage redemption instead of comparing development opportunities. Solvency and legal funding safeguards remain shared. No hidden disadvantage, dice manipulation or artificially imposed losses.
+- Within the final two minutes of a timed wealth-ranked game, Normal and Hard cap advisory acquisition value at book face value, reject book-wealth-losing voluntary trades and investments, and still respect legal reserves and debt obligations. This public-clock limit is a trial heuristic; the simulator's one virtual second **per decision** can make auctions consume much of a two-minute game. It is not an estimate of human timing or a statistical strength test.
+
+No native session or rules configuration format changes are needed. This is a correction of strategy, not game rules or artwork. The source of truth for weights is `src/engine/ai_strategy.hpp`; the old tables above are historical.
+
+### Validation
+
+Both local GCC C++20 Debug and Release suites passed **356 test cases (3,982,056 assertions)** with first-party warnings errors; 93 AI cases (86,798 assertions) separately passed. Regression scenarios cover opening liquidity, Stupid's missed affordable purchase, risky-reachable rent with collateral, funded construction, three-house milestone, scarce-house denial, opponent development funding, timed book value, jail release, and unchanged random streams and deterministic continuation. Former tests of trial reserve numbers were updated with comparable low-cash/high-risk fixtures so they continue to test actual buffer violations, not obsolete weights. The simulator smoke completed.
+
+The original 4.8 and corrected 4.9 comparable 24-game runs used historical rules, both anti-stalemate checks enabled, seed 1001–1024, four rotating seats, and neutral luck/cheating:
+
+| Profile | 4.8 wins | 4.9 wins |
+|---|---:|---:|
+| Easy | 6 | 5 |
+| Normal | 3 | 8 |
+| Hard | 6 | 9 |
+| Stupid | 9 | 2 |
+
+The corrected run completed 24/24 games (3,265 moves, 54,123 decisions). Mixed presets seed 101–108: 8/8 completed (930 moves, 13,551 decisions), wins Easy 1, Normal 4, Hard 3, Stupid 0, with 34 cheating attempts (19 caught) and 19 luck events. Timed seed 2001–2008: 8/8 completed (57 moves, 2,074 decisions), sole wins Easy 3, Normal 2, Hard 0, Stupid 0; three games ended in shared victory (Easy shared 1, Normal 3, Hard 2, Stupid 3). No caps or crashes. The 24-game ordinary comparison now has the intended observed ordering, and Stupid had only two sole wins in all 40 games. The short-timed mode does not show the same ordering, and these deliberately small samples do not establish statistically significant universal difficulty ordering. The functionality/legality checkpoint is complete locally; strategic coefficients remain tunable rather than inferred to be uniquely optimal.

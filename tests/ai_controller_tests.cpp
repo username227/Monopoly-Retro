@@ -116,3 +116,23 @@ TEST_CASE("Autonomous games complete with deterministic save continuation and en
         CHECK(serialize_game(deserialize_game(serialize_game(g)))==serialize_game(g));
     }
 }
+
+TEST_CASE("AI pays for early jail release while Stupid overlooks available properties","[ai][controller][jail]") {
+    SetupRules r;r.advanced_controls_enabled=true;
+    GameState g(make_us_board(),r,{ai("Bot","normal"),{"Human",ControllerKind::human,{}}},42);
+    start(g);
+    g.advanced_relocate(a,static_cast<SpaceId>(27));
+    g.roll_movement(a,DiceRoll{1,2});
+    REQUIRE(g.player(a).jailed);
+    g.advanced_relocate(b,static_cast<SpaceId>(17));
+    g.roll_movement(b,DiceRoll{1,2});g.resolve_no_action_landing(b);
+    REQUIRE(g.current_player()==a);
+    auto other=g;auto settings=other.player(a).advanced;settings.stupid=true;
+    other.advanced_set_player_settings(a,settings);
+    const auto cash=g.player(a).cash;const auto rng=g.rng_state();
+    REQUIRE(step_ai(g)->kind==DecisionKind::pay_jail_fine);
+    CHECK_FALSE(g.player(a).jailed);
+    CHECK(g.player(a).cash==cash-r.jail_fine);
+    CHECK(g.rng_state()==rng);
+    REQUIRE(step_ai(other)->kind==DecisionKind::roll_movement);
+}

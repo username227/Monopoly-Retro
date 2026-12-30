@@ -8,8 +8,8 @@ namespace property_game {
 
 std::vector<GroupId> default_ai_preferences() {
     using G=GroupId;
-    return {G::pink,G::yellow,G::green,G::railroad,G::utility,G::dark_blue,
-            G::orange,G::red,G::light_blue,G::brown};
+    return {G::railroad,G::orange,G::light_blue,G::brown,G::pink,G::utility,
+            G::dark_blue,G::red,G::yellow,G::green};
 }
 
 void validate_ai_personality(const AiPersonality& p) {

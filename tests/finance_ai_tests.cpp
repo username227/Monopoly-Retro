@@ -153,7 +153,7 @@ TEST_CASE("AI respects reserve and can atomically mortgage lower-priority holdin
     CHECK_FALSE(step_ai_finance(g));
     CHECK(serialize_game(g)==before);
     // Higher cash permits the target only with the lower-priority loan.
-    g.advanced_set_cash(a,175);
+    g.advanced_set_cash(a,115);
     const auto snapshot=serialize_game(g);
     auto restored=deserialize_game(snapshot);
     const auto chosen=step(g);
@@ -165,7 +165,7 @@ TEST_CASE("AI respects reserve and can atomically mortgage lower-priority holdin
     CHECK(serialize_game(g)==serialize_game(restored));
     CHECK(g.property(at(1)).mortgage_principal==30);
     CHECK(level(g,16)+level(g,18)+level(g,19)==1U);
-    CHECK(g.player(a).cash==105);
+    CHECK(g.player(a).cash==45);
     CHECK_FALSE(step_ai_finance(g));
     conserved(g);
 }
@@ -176,13 +176,13 @@ TEST_CASE("AI redemption prioritizes complete groups and honors incomplete group
     g.mortgage(a,at(1));g.mortgage(a,at(5));
     auto policy=g.player(a).advanced;policy.unmortgage=false;
     g.advanced_set_player_settings(a,policy);
-    g.advanced_set_cash(a,133);
+    g.advanced_set_cash(a,73);
     const auto selection=step(g);
     CHECK(selection.kind==D::redeem);
     CHECK(selection.space==at(1));
     CHECK_FALSE(g.property(at(1)).mortgage_principal);
     CHECK(g.property(at(5)).mortgage_principal);
-    CHECK(g.player(a).cash==100);
+    CHECK(g.player(a).cash==40);
     CHECK_FALSE(step_ai_finance(g));
     g.advanced_set_cash(a,1000);
     // Inventory can still be built in the clear set, but this preference
@@ -202,13 +202,13 @@ TEST_CASE("Building auction AI obeys actual bidder and premium reserve","[ai][fi
     SetupRules r;r.require_complete_group=false;r.house_limit=1;r.bank_budget=5000;
     auto g=start(r,make_us_board(),"normal",true);
     buy(g,a,3);buy(g,b,6);
-    g.advanced_set_cash(b,200);
+    g.advanced_set_cash(b,80);
     g.start_building_auction(a,{{b,at(6)},{a,at(3)}});
     REQUIRE(step(g).kind==D::building_minimum_bid);
     REQUIRE(decision_context(g)->actor==b);
     CHECK(g.current_player()==a);
     const auto bid=step(g);
-    CHECK(bid.kind==D::building_pass); // Hard's 150 reserve would be breached at 51.
+    CHECK(bid.kind==D::building_pass); // Hard's 30 reserve would be breached at 51.
     CHECK_FALSE(g.building_auction());
     CHECK(level(g,3)==1U);
     CHECK(level(g,6)==0U);

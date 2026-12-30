@@ -66,6 +66,51 @@ FinanceQuote basic_quote(DecisionAction action,Money cash) {
     return quote;
 }
 
+// Approximate a complete group's development to its efficient three-house
+// target (or the smaller configured limit). The policy still executes only
+// the next independently verified engine transaction.
+void development_goal(const GameState& after,PlayerId actor,FinanceQuote& quote) {
+    if(!quote.group || !quote.complete_group ||
+        (after.player(actor).jailed && !after.rules().jailed_can_build_sell)) return;
+    Money cost=0,gain=0;
+    std::size_t pieces=0;
+    const auto target=std::min<std::size_t>(3,after.rules().houses_before_hotel);
+    for(const auto& space:after.board().spaces()) {
+        if(!space.deed || space.deed->group!=*quote.group) continue;
+        const auto& site=after.property(space.id);
+        if(space.kind!=SpaceKind::street || site.owner!=actor || site.mortgage_principal) return;
+        if(site.development_costs.size()>=target) continue;
+        const auto& schedule=std::get<StreetRents>(space.deed->rents);
+        const auto current=site.development_costs.size();
+        for(auto level=current;level<target;++level) cost=sat_add(cost,schedule.house_cost);
+        gain=sat_add(gain,difference(schedule.by_level[target],rent(after,space.id)));
+        pieces+=target-current;
+    }
+    if(after.bank().houses_available && pieces>*after.bank().houses_available) return;
+    quote.milestone_remaining_cost=cost;
+    quote.milestone_remaining_gain=gain;
+}
+
+bool scarce_release(const GameState& before,PlayerId actor) {
+    if(!before.bank().houses_available || *before.bank().houses_available>3U) return false;
+    for(const auto& space:before.board().spaces()) {
+        if(space.kind!=SpaceKind::street) continue;
+        const auto& site=before.property(space.id);
+        if(!site.owner || *site.owner==actor || site.mortgage_principal ||
+            site.development_costs.size()>=before.rules().houses_before_hotel) continue;
+        const auto& peer=before.player(*site.owner);
+        if(!peer.active || (peer.jailed && !before.rules().jailed_can_build_sell) ||
+            peer.cash<std::get<StreetRents>(space.deed->rents).house_cost) continue;
+        if(before.rules().require_complete_group && !complete(before,peer.id,space.deed->group)) continue;
+        const bool clear=std::none_of(before.board().spaces().begin(),before.board().spaces().end(),[&](const auto& member) {
+            return member.deed && member.deed->group==space.deed->group &&
+                before.property(member.id).owner==peer.id && before.property(member.id).mortgage_principal;
+        });
+        if(clear) return true;
+    }
+    return false;
+}
+
 FinanceQuote staged_quote(const GameState& before,const GameState& after,PlayerId actor,DecisionAction action) {
     auto quote=basic_quote(action,after.player(actor).cash);
     if(action.space) {
@@ -87,6 +132,16 @@ FinanceQuote staged_quote(const GameState& before,const GameState& after,PlayerI
             uncovered_basis=sat_add(uncovered_basis,old.development_costs[i].cost-covered);
             ++quote.units_removed;
         }
+    }
+    if(action.kind==D::build || action.kind==D::funded_build || action.kind==D::redeem) {
+        if(detail::short_wealth_horizon(before)) {
+            try {quote.timed_wealth_loss=after.book_net_worth(actor)<before.book_net_worth(actor);}
+            catch(const std::overflow_error&) {quote.timed_wealth_loss=true;}
+        }
+        development_goal(after,actor,quote);
+        if(before.bank().houses_available && after.bank().houses_available &&
+            *after.bank().houses_available>*before.bank().houses_available)
+            quote.releases_scarce_houses=scarce_release(before,actor);
     }
     switch(action.kind) {
     case D::build: case D::redeem:
@@ -292,6 +347,7 @@ void investment_continuations(const GameState& game,PlayerId actor,FinanceQuote&
         }
         if(!after) continue;
         auto quote=staged_quote(game,*after,actor,action);
+        if(quote.releases_scarce_houses || quote.timed_wealth_loss) continue;
         first.continuations.push_back({quote.action,quote.cash_after,quote.investment_cost,
             std::move(quote.rent_changes),quote.complete_group});
     }
@@ -352,6 +408,8 @@ void building_bid_quotes(const GameState& game,PlayerId actor,FinancialOpportuni
             const auto& space=game.board().by_id(change.space);
             const auto& schedule=std::get<StreetRents>(space.deed->rents);
             const auto n=change.after.size();
+            if(n==game.rules().houses_before_hotel+1U)
+                quote.releases_scarce_houses=scarce_release(game,actor);
             const auto level=n==game.rules().houses_before_hotel+1U?5U:n;
             const auto before=rent(game,space.id);
             const auto after=(!game.rules().jailed_receive_rent && game.player(actor).jailed)?
@@ -461,6 +519,8 @@ std::optional<DecisionAction> choose_investment(const FinancialOpportunity& f,co
             continue;
         }
         if(!q.group || !preserves_reserve(f.cash,q.cash_after,q.investment_cost,f.reserve)) continue;
+        if(hard && q.releases_scarce_houses) continue;
+        if(!simple && q.timed_wealth_loss) continue;
         const bool redeem=q.action.kind==D::redeem;
         if(redeem && !s.unmortgage && !q.complete_group) continue;
         if(q.funding_group && (simple || (q.funding_complete && !q.complete_group) ||
@@ -478,6 +538,17 @@ std::optional<DecisionAction> choose_investment(const FinancialOpportunity& f,co
         Money cost=q.investment_cost;
         bool qualifies=benefit>0 && benefit>=percent(cost,threshold(redeem));
         if(hard) {
+            if(q.milestone_remaining_gain>0 &&
+                q.milestone_remaining_cost<=difference(q.cash_after,f.reserve)) {
+                const auto total_cost=sat_add(cost,q.milestone_remaining_cost);
+                const auto goal_gain=percent(q.milestone_remaining_gain,preference(*q.group,p,s)+20U);
+                const auto total_gain=difference(sat_add(gains,goal_gain),losses);
+                if(total_gain>0 && total_gain>=percent(total_cost,tuning.build_threshold) &&
+                    (!qualifies || greater_ratio(total_gain,std::max(Money{1},total_cost),
+                                                 benefit,std::max(Money{1},cost)))) {
+                    cost=total_cost;benefit=total_gain;qualifies=true;
+                }
+            }
             for(const auto& follow:q.continuations) {
                 const bool next_redeem=follow.action.kind==D::redeem;
                 if(next_redeem && !s.unmortgage && !follow.complete_group) continue;
@@ -497,9 +568,11 @@ std::optional<DecisionAction> choose_investment(const FinancialOpportunity& f,co
         if(!qualifies) continue;
         // Respect live redemption settings at every level. Stupid does not
         // recognize completed-group priority, but cannot violate the setting.
-        const bool priority=redeem && q.complete_group && !s.stupid;
-        const bool best_priority=best && best->action.kind==D::redeem && best->complete_group && !s.stupid;
-        const bool better= simple ? benefit>best_value :
+        // Stupid prefers clearing a debt even when building would yield far
+        // more. Otherwise it confuses investment size with quality.
+        const bool priority=redeem && (q.complete_group || s.stupid);
+        const bool best_priority=best && best->action.kind==D::redeem && (best->complete_group || s.stupid);
+        const bool better=s.stupid ? cost>best_cost : simple ? benefit>best_value :
             greater_ratio(benefit,std::max(Money{1},cost),best_value,best_cost);
         if(!best || (priority && !best_priority) || (priority==best_priority && better)) {
             best=&q;best_value=benefit;best_cost=std::max(Money{1},cost);
