@@ -10,6 +10,18 @@ inline constexpr SDL_Color background{0,0,0,255}, panel{12,17,23,255},
     border{111,125,139,255}, ink{230,230,224,255}, muted{137,145,153,255},
     accent{114,220,185,255}, focus_color{255,211,117,255};
 
+// The perimeter and dialogs retain the original dark palette. The gameplay
+// information panels use a distinct, high-contrast light palette.
+struct Palette {
+    SDL_Color surface, control, border, ink, muted, accent, focus, selected_ink, text_selection;
+};
+inline constexpr Palette dark_palette{background,panel,border,ink,muted,accent,focus_color,
+    background,{43,79,121,255}};
+inline constexpr Palette center_palette{{255,255,255,255},{242,244,246,255},{169,181,192,255},
+    {0,0,0,255},{65,69,74,255},{12,94,80,255},{173,118,16,255},{0,0,0,255},{182,210,237,255}};
+enum class PaletteMode { dark, light_center };
+
+
 void require(bool ok);
 bool contains(SDL_FRect rect, float x, float y);
 struct Canvas { int width, height; };
@@ -26,8 +38,11 @@ public:
     void set_focus(std::string_view id) { focus_=id; }
     void interactive(bool value) { interactive_=value; }
     void clear();
+    void set_palette(PaletteMode mode) { palette_mode_=mode; }
+    [[nodiscard]] const Palette& colors() const { return palette_mode_==PaletteMode::light_center?center_palette:dark_palette; }
     void fill(SDL_FRect rect, SDL_Color color);
-    void outline(SDL_FRect rect, SDL_Color color=border);
+    void outline(SDL_FRect rect, SDL_Color color);
+    void outline(SDL_FRect rect) { outline(rect,colors().border); }
     void text(float x,float y,std::string_view value,SDL_Color color=ink,int max_chars=0);
     void text_scaled(float x,float y,std::string_view value,SDL_Color color,float scale);
     // Custom-rendered controls use the same event consumption/focus system.
@@ -61,6 +76,7 @@ private:
     void clear_edit();
     void background_control(std::string_view id,SDL_FRect rect,bool enabled);
     SDL_Renderer* renderer_;
+    PaletteMode palette_mode_{PaletteMode::dark};
     const SDL_Event* event_{};
     bool interactive_{true}, consumed_{};
     float mouse_x_{-1},mouse_y_{-1};

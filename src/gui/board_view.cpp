@@ -178,7 +178,7 @@ void token(Ui& ui,SDL_FRect r,std::size_t seat,bool jailed,const Appearance& app
     shape(ui,{body.x,body.y,body.w-bevel,body.h-bevel},silhouette,color,true);
 }
 void draw_die(Ui& ui,SDL_FRect r,std::uint32_t value) {
-    ui.fill(r,white);ui.outline(r,border);
+    ui.fill(r,white);ui.outline(r,ui.colors().border);
     if(value==0||value>6) {fit_text(ui,inset(r,3),value?std::to_string(value):"-",background,true);return;}
     const float dot=std::max(2.0F,r.w/8);
     const auto pip=[&](float x,float y){ui.fill({r.x+x*r.w-dot/2,r.y+y*r.h-dot/2,dot,dot},background);};
@@ -328,7 +328,8 @@ std::optional<SpaceId> draw_board(Ui& ui,const BoardLayout& layout,const GameSta
     return picked;
 }
 std::optional<PlayerId> draw_players(Ui& ui,SDL_FRect r,const GameState& game,const Appearance& appearance) {
-    ui.outline(r);ui.text(r.x+5,r.y+5,"PLAYERS",accent);
+    const auto& colors=ui.colors();
+    ui.outline(r);ui.text(r.x+5,r.y+5,"PLAYERS",colors.accent);
     const auto current=game.current_player().has_value()?game.current_player():game.next_order_player();
     const float count=static_cast<float>(game.players().size());
     const float height=std::min(57.0F,(r.h-45)/count);
@@ -336,19 +337,19 @@ std::optional<PlayerId> draw_players(Ui& ui,SDL_FRect r,const GameState& game,co
     for(std::size_t i=0;i<game.players().size();++i) {
         const auto& p=game.players()[i];
         const SDL_FRect row{r.x+3,r.y+18+static_cast<float>(i)*height,r.w-6,height-2};
-        ui.fill(row,panel);ui.outline(row,current==p.id?accent:border);
+        ui.fill(row,colors.control);ui.outline(row,current==p.id?colors.accent:colors.border);
         const std::string control="player-"+std::to_string(i);
         if(ui.hit(control,row,"Open portfolio: "+p.setup.name)) picked=p.id;
         token(ui,{row.x+3,row.y+4,10,10},i,p.jailed,appearance);
         const auto summary=holdings(game,p.id);
         const std::string status=!p.active?" (out)":p.jailed?" (jail)":"";
-        fit_text(ui,{row.x+17,row.y+2,row.w-20,(row.h-4)*0.34F},p.setup.name+status,p.active?ink:muted);
-        fit_text(ui,{row.x+4,row.y+2+(row.h-4)*0.34F,row.w-8,(row.h-4)*0.33F},money(game,p.cash),white);
+        fit_text(ui,{row.x+17,row.y+2,row.w-20,(row.h-4)*0.34F},p.setup.name+status,p.active?colors.ink:colors.muted);
+        fit_text(ui,{row.x+4,row.y+2+(row.h-4)*0.34F,row.w-8,(row.h-4)*0.33F},money(game,p.cash),colors.ink);
         fit_text(ui,{row.x+4,row.y+2+(row.h-4)*0.67F,row.w-8,(row.h-4)*0.33F},
-            std::to_string(summary.deeds)+" deeds / "+std::to_string(summary.mortgaged)+" M",grey);
-        if(ui.has_focus(control)) ui.outline(inset(row,1),focus_color);
+            std::to_string(summary.deeds)+" deeds / "+std::to_string(summary.mortgaged)+" M",colors.muted);
+        if(ui.has_focus(control)) ui.outline(inset(row,1),colors.focus);
     }
-    if(current) fit_text(ui,{r.x+5,r.y+r.h-24,r.w-10,21},net_worth(game,*current),ink);
+    if(current) fit_text(ui,{r.x+5,r.y+r.h-24,r.w-10,21},net_worth(game,*current),colors.ink);
     return picked;
 }
 } // namespace retro

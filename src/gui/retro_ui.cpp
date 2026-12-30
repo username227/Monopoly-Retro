@@ -22,6 +22,7 @@ void Ui::advance_focus(bool backwards) {
     else focus_=it+1==previous_.end()?previous_.front():*(it+1);
 }
 void Ui::begin(const SDL_Event* e) {
+    palette_mode_=PaletteMode::dark;
     event_=e; consumed_=false; interactive_=true; current_.clear(); help_.clear(); edit_seen_=false;
     if(e && e->type==SDL_EVENT_WINDOW_FOCUS_LOST) dragging_=false;
     if(e && e->type==SDL_EVENT_MOUSE_MOTION) {mouse_x_=e->motion.x;mouse_y_=e->motion.y;}
@@ -70,8 +71,8 @@ bool Ui::hit(std::string_view id,SDL_FRect r,std::string_view help) {
     return pressed||(focused(id)&&key(SDLK_RETURN));
 }
 void Ui::dialog(SDL_FRect r,std::string_view title) {
-    fill(r,panel);outline(r,accent);fill({r.x+1,r.y+1,r.w-2,22},border);
-    text(r.x+10,r.y+8,title,background,static_cast<int>((r.w-20)/8));
+    fill(r,colors().control);outline(r,colors().accent);fill({r.x+1,r.y+1,r.w-2,22},colors().border);
+    text(r.x+10,r.y+8,title,colors().selected_ink,static_cast<int>((r.w-20)/8));
 }
 bool Ui::target(std::string_view id,SDL_FRect r,bool enabled,std::string_view help) {
     if(!interactive_) return false;
@@ -91,13 +92,13 @@ bool Ui::key(SDL_Keycode code) {
     consumed_=true;return true;
 }
 void Ui::background_control(std::string_view id,SDL_FRect r,bool enabled) {
-    fill(r,enabled?panel:background);
-    outline(r,focused(id)?focus_color:enabled?border:muted);
+    fill(r,enabled?colors().control:colors().surface);
+    outline(r,focused(id)?colors().focus:enabled?colors().border:colors().muted);
 }
 bool Ui::button(std::string_view id,SDL_FRect r,std::string_view label,bool enabled,std::string_view help) {
     const bool pressed=target(id,r,enabled,help);
     background_control(id,r,enabled);
-    text(r.x+7,r.y+(r.h-8)/2,label,enabled?ink:muted,static_cast<int>((r.w-14)/8));
+    text(r.x+7,r.y+(r.h-8)/2,label,enabled?colors().ink:colors().muted,static_cast<int>((r.w-14)/8));
     return pressed || (enabled && focused(id) && key(SDLK_RETURN));
 }
 bool Ui::checkbox(std::string_view id,SDL_FRect r,std::string_view label,bool& value) {
@@ -105,8 +106,8 @@ bool Ui::checkbox(std::string_view id,SDL_FRect r,std::string_view label,bool& v
     const bool changed=pressed || (focused(id) && (key(SDLK_RETURN)||key(SDLK_SPACE)));
     if(changed) value=!value;
     background_control(id,{r.x,r.y,18,18},true);
-    if(value) text(r.x+5,r.y+5,"X",accent);
-    text(r.x+26,r.y+5,label,ink,static_cast<int>((r.w-26)/8));
+    if(value) text(r.x+5,r.y+5,"X",colors().accent);
+    text(r.x+26,r.y+5,label,colors().ink,static_cast<int>((r.w-26)/8));
     return changed;
 }
 bool Ui::list(std::string_view id,SDL_FRect r,const std::vector<std::string>& items,
@@ -140,8 +141,8 @@ bool Ui::list(std::string_view id,SDL_FRect r,const std::vector<std::string>& it
     background_control(id,r,true);
     for(std::size_t i=offset;i<items.size() && i<offset+rows;++i) {
         const float y=r.y+2+static_cast<float>(i-offset)*22;
-        if(i==selected) fill({r.x+2,y,r.w-4,21},border);
-        text(r.x+7,y+7,items[i],i==selected?background:ink,static_cast<int>((r.w-14)/8));
+        if(i==selected) fill({r.x+2,y,r.w-4,21},colors().border);
+        text(r.x+7,y+7,items[i],i==selected?colors().selected_ink:colors().ink,static_cast<int>((r.w-14)/8));
     }
     if(interactive_ && (focused(id)||contains(r,mouse_x_,mouse_y_))) help_=items[selected];
     return selected!=old;
@@ -157,16 +158,16 @@ bool Ui::dropdown(std::string_view id,SDL_FRect r,const std::vector<std::string>
     if(focused(id) && (key(SDLK_RIGHT)||key(SDLK_DOWN))) selected=(selected+1)%items.size();
     else if(focused(id) && (key(SDLK_LEFT)||key(SDLK_UP))) selected=(selected+items.size()-1)%items.size();
     background_control(id,r,true);
-    text(r.x+7,r.y+(r.h-8)/2,items[selected],ink,static_cast<int>((r.w-36)/8));
-    text(r.x+r.w-26,r.y+(r.h-8)/2,"v",accent);
+    text(r.x+7,r.y+(r.h-8)/2,items[selected],colors().ink,static_cast<int>((r.w-36)/8));
+    text(r.x+r.w-26,r.y+(r.h-8)/2,"v",colors().accent);
     if(dropdown_==id && focused(id)) {
         const SDL_FRect popup{r.x,r.y+r.h,r.w,static_cast<float>(items.size())*22+2};
-        fill(popup,panel);outline(popup,accent);
+        fill(popup,colors().control);outline(popup,colors().accent);
         for(std::size_t i=0;i<items.size();++i) {
             const SDL_FRect row{popup.x+1,popup.y+1+static_cast<float>(i)*22,popup.w-2,22};
             if(click(row)) {selected=i;dropdown_.clear();}
-            if(i==selected) fill(row,border);
-            text(row.x+6,row.y+7,items[i],i==selected?background:ink,static_cast<int>((row.w-12)/8));
+            if(i==selected) fill(row,colors().border);
+            text(row.x+6,row.y+7,items[i],i==selected?colors().selected_ink:colors().ink,static_cast<int>((row.w-12)/8));
         }
     } else if(dropdown_==id) dropdown_.clear();
     return old!=selected;
@@ -266,10 +267,10 @@ bool Ui::edit(std::string_view id,SDL_FRect r,std::string& value,std::size_t max
     if(active) {
         const auto lo=std::max(std::min(caret_,anchor_),start);
         const auto hi=std::min(std::max(caret_,anchor_),start+visible.size());
-        if(lo<hi) fill({x+static_cast<float>(lo-start)*8,y-2,static_cast<float>(hi-lo)*8,12},{43,79,121,255});
+        if(lo<hi) fill({x+static_cast<float>(lo-start)*8,y-2,static_cast<float>(hi-lo)*8,12},colors().text_selection);
     }
-    text(x,y,visible);
-    if(active) fill({x+static_cast<float>(caret_-start)*8,y-2,1,12},focus_color);
+    text(x,y,visible,colors().ink);
+    if(active) fill({x+static_cast<float>(caret_-start)*8,y-2,1,12},colors().focus);
     return old!=value;
 }
 bool Ui::entry(std::string_view id,SDL_FRect r,std::string& value,std::size_t maximum) {
@@ -286,8 +287,8 @@ bool Ui::cycle(std::string_view id,SDL_FRect r,const std::vector<std::string>& i
         else if(pressed||(focused(id)&&(key(SDLK_RETURN)||key(SDLK_RIGHT)||key(SDLK_DOWN)))) selected=(selected+1)%items.size();
     }
     background_control(id,r,enabled);
-    text(r.x+5,r.y+(r.h-8)/2,enabled?items[selected]:"--",enabled?ink:muted,static_cast<int>(std::max(1.0F,(r.w-16)/8)));
-    if(enabled) text(r.x+r.w-12,r.y+(r.h-8)/2,">",accent);
+    text(r.x+5,r.y+(r.h-8)/2,enabled?items[selected]:"--",enabled?colors().ink:colors().muted,static_cast<int>(std::max(1.0F,(r.w-16)/8)));
+    if(enabled) text(r.x+r.w-12,r.y+(r.h-8)/2,">",colors().accent);
     return old!=selected;
 }
 bool Ui::numeric(std::string_view id,SDL_FRect r,int& value,int minimum,int maximum,int step) {
@@ -308,16 +309,16 @@ bool Ui::numeric(std::string_view id,SDL_FRect r,int& value,int minimum,int maxi
         }
     }
     background_control(id,r,true);
-    text(r.x+8,r.y+(r.h-8)/2,"-",accent);
-    text(r.x+r.w-16,r.y+(r.h-8)/2,"+",accent);
+    text(r.x+8,r.y+(r.h-8)/2,"-",colors().accent);
+    text(r.x+r.w-16,r.y+(r.h-8)/2,"+",colors().accent);
     auto display=focused(id)?numeric_buffer_:std::to_string(value);
     (void)edit(id,field,display,10,pressed&&!increase&&!decrease,true);
     if(focused(id)) numeric_buffer_=std::move(display);
     return old!=value;
 }
 void Ui::progress(SDL_FRect r,float fraction) {
-    fill(r,panel);outline(r);
-    fill({r.x+2,r.y+2,(r.w-4)*std::clamp(fraction,0.0F,1.0F),r.h-4},accent);
+    fill(r,colors().control);outline(r);
+    fill({r.x+2,r.y+2,(r.w-4)*std::clamp(fraction,0.0F,1.0F),r.h-4},colors().accent);
 }
 void Ui::scroll_panel(std::string_view id,SDL_FRect r,const std::vector<std::string>& lines,std::size_t& offset) {
     const auto rows=static_cast<std::size_t>(std::max(1.0F,std::floor((r.h-4)/14)));
@@ -337,6 +338,6 @@ void Ui::scroll_panel(std::string_view id,SDL_FRect r,const std::vector<std::str
     }
     background_control(id,r,true);
     for(std::size_t i=offset;i<lines.size()&&i<offset+rows;++i)
-        text(r.x+7,r.y+5+static_cast<float>(i-offset)*14,lines[i],ink,static_cast<int>((r.w-14)/8));
+        text(r.x+7,r.y+5+static_cast<float>(i-offset)*14,lines[i],colors().ink,static_cast<int>((r.w-14)/8));
 }
 } // namespace retro

@@ -337,17 +337,20 @@ struct Shell {
     }
     void draw_main() {
         const auto layout=retro::board_layout(canvas);
+        ui.set_palette(retro::PaletteMode::light_center);
+        const auto& colors=ui.colors();
+        ui.fill(layout.interior,colors.surface);
         const auto& game=controller.game();
         const auto r=layout.center;
         const float x=r.x+4,y=r.y+4,width=r.w-8;
-        ui.outline(r);ui.text(x,y,"TURN",retro::accent);
+        ui.outline(r);ui.text(x,y,"TURN",colors.accent);
         const float die=std::min({54.0F,width*0.39F,r.h*0.15F});
         const float gap=8;
         const float dice_left=x+(width-2*die-gap)/2;
         retro::draw_die(ui,{dice_left,y+14,die,die},dice?dice->first:0);
         retro::draw_die(ui,{dice_left+die+gap,y+14,die,die},dice?dice->second:0);
         retro::fit_text(ui,{x,y+16+die,width,13},
-            std::to_string(game.completed_moves())+" moves",retro::muted,true);
+            std::to_string(game.completed_moves())+" moves",colors.muted,true);
         const auto context=decision_context(game);
         std::string current=controller.displayed_token()?"Moving...":controller.end_ack_actor()?
             "Turn complete: "+game.player(*controller.end_ack_actor()).setup.name:game.phase()==TurnPhase::finished?"Game finished":
@@ -357,7 +360,7 @@ struct Shell {
         if(game.phase()==TurnPhase::awaiting_debt && game.pending_debt())
             current="Amount due: "+game.board().currency()+std::to_string(game.pending_debt()->amount);
         const float action_y=y+die+48;
-        retro::fit_text(ui,{x,y+die+30,width,16},current,retro::ink);
+        retro::fit_text(ui,{x,y+die+30,width,16},current,colors.ink);
         std::vector<std::string> labels;
         for(const auto& a:actions) {
             std::string label=action_name(a.kind);
@@ -377,16 +380,16 @@ struct Shell {
         const auto binary=binary_choice();
         if(binary) {
             // Keep both buttons explicit; the generic advancement key is never a vote.
-            ui.fill(area,retro::panel);ui.outline(area);
-            retro::fit_text(ui,{x+4,action_y+4,width-8,action_height-8},binary->question,retro::ink);
+            ui.fill(area,colors.control);ui.outline(area);
+            retro::fit_text(ui,{x+4,action_y+4,width-8,action_height-8},binary->question,colors.ink);
             const auto choose=*binary;
             const bool yes=std::any_of(actions.begin(),actions.end(),[&](const auto& a){return a.kind==choose.yes;});
             if(ui.button("decision-yes",{x,buttons_y,half,22},choose.yes_label,yes)) (void)submit_kind(choose.yes);
             if(ui.button("decision-no",{x+half+3,buttons_y,half,22},choose.no_label)) (void)submit_kind(choose.no);
         } else if(controller.waiting_for_end_ack()||labels.size()==1) {
             const std::string label=controller.waiting_for_end_ack()?"End turn":labels.front();
-            ui.fill(area,retro::panel);ui.outline(area);
-            retro::fit_text(ui,{x+4,action_y+4,width-8,action_height-8},card_text.empty()?label:card_text,retro::ink);
+            ui.fill(area,colors.control);ui.outline(area);
+            retro::fit_text(ui,{x+4,action_y+4,width-8,action_height-8},card_text.empty()?label:card_text,colors.ink);
             if(ui.button("confirm",{x,buttons_y,width,22},label,!controller.paused())) {
                 if(controller.waiting_for_end_ack()) dispatch(true);else dispatch(false);
             }
@@ -395,7 +398,7 @@ struct Shell {
             if(labels.empty()) {
                 std::string status=card_text.empty()?message:card_text;
                 if(controller.paused()) status="Paused";
-                retro::fit_text(ui,area,status,retro::muted);
+                retro::fit_text(ui,area,status,colors.muted);
             } else (void)ui.list("actions",area,labels,selection,action_offset,&activated);
             if(activated) dispatch(false);
             if(ui.button("confirm",{x,buttons_y,half,22},"OK",!actions.empty(),"Confirm selected action")) dispatch(false);
@@ -412,7 +415,7 @@ struct Shell {
             if(ui.button("trade-window",{x+2*(third+3),tx_y,third,20},"Trade",true,"Request trade at legal boundary")) transaction_request(TransactionKind::trade);
         }
         const float header=tx_y+25;
-        ui.text(x,header,"GAME LOG",retro::accent);
+        ui.text(x,header,"GAME LOG",colors.accent);
         const SDL_FRect log{x,header+12,width,std::max(17.0F,r.y+r.h-header-16)};
         const auto lines=retro::wrap_lines(game_log,log.w);
         const auto rows=static_cast<std::size_t>(std::max(1.0F,std::floor((log.h-4)/14)));
@@ -421,18 +424,21 @@ struct Shell {
         log_follow=log_offset+rows>=lines.size();
 
         if(!selected_space) selected_space=game.board().at_position(0).id;
+        ui.set_palette(retro::PaletteMode::dark);
         if(const auto selected=retro::draw_board(ui,layout,game,selected_space,controller.displayed_token(),appearance)) {
             selected_space=selected;detail_offset=0;
         }
+        ui.set_palette(retro::PaletteMode::light_center);
         if(const auto player=retro::draw_players(ui,layout.players,game,appearance)) {
             portfolio_player=player;portfolio_offset=0;show(Modal::portfolio);
         }
         const auto d=layout.detail;
-        ui.outline(d);ui.text(d.x+5,d.y+5,"PROPERTY",retro::accent);
+        ui.outline(d);ui.text(d.x+5,d.y+5,"PROPERTY",colors.accent);
         const auto& info=game.board().by_id(*selected_space);
         if(info.deed) ui.fill({d.x+4,d.y+17,d.w-8,5},retro::group_color(info.deed->group));
         const SDL_FRect details{d.x+3,d.y+25,d.w-6,d.h-28};
         ui.scroll_panel("deed-info",details,retro::wrap_lines(retro::deed_details(game,*selected_space),details.w),detail_offset);
+        ui.set_palette(retro::PaletteMode::dark);
         const float footer=static_cast<float>(canvas.height)-13;
         ui.text(8,footer,"Alt: menu   Space: advance   Click property/player to inspect",retro::muted,
             (canvas.width-16)/8);
@@ -799,6 +805,53 @@ void toolkit_smoke(Shell& shell) {
     check(shell.keyboard(key.key)&&shell.modal==Modal::help,"Remapped shortcut not routed");
     shell.close();shell.command(Command::pause);check(shell.controller.paused()||shell.controller.pause_pending(),"Pause shortcut failed");
     shell.command(Command::pause);check(!shell.controller.paused()&&!shell.controller.pause_pending(),"Resume shortcut failed");
+}
+
+void center_palette_smoke(Shell& shell) {
+    shell.restart();
+    const bool pinned=shell.settings.pinned_menu;
+    shell.settings.pinned_menu=true;
+    shell.tick(0);
+    shell.draw(nullptr,false);
+    const auto layout=retro::board_layout(shell.canvas);
+    const auto capture=[&] {
+        std::unique_ptr<SDL_Surface,decltype(&SDL_DestroySurface)> surface(
+            SDL_RenderReadPixels(shell.renderer,nullptr),SDL_DestroySurface);
+        require(surface!=nullptr);
+        return surface;
+    };
+    const auto expect_pixel=[&](SDL_Surface* surface,float x,float y,SDL_Color expected,const char* failure) {
+        // SDL readback returns physical viewport pixels, not logical coordinates.
+        const int px=static_cast<int>(x*static_cast<float>(surface->w)/static_cast<float>(shell.canvas.width));
+        const int py=static_cast<int>(y*static_cast<float>(surface->h)/static_cast<float>(shell.canvas.height));
+        Uint8 red{},green{},blue{},alpha{};
+        require(SDL_ReadSurfacePixel(surface,px,py,&red,&green,&blue,&alpha));
+        check(red==expected.r&&green==expected.g&&blue==expected.b,failure);
+    };
+    auto surface=capture();
+    expect_pixel(surface.get(),layout.players.x+10,layout.players.y+layout.players.h*0.75F,
+        retro::center_palette.surface,"Players panel must be white");
+    expect_pixel(surface.get(),layout.center.x+8,layout.center.y+30,
+        retro::center_palette.surface,"Turn panel must be white");
+    expect_pixel(surface.get(),layout.detail.x+layout.detail.w-12,layout.detail.y+layout.detail.h-12,
+        retro::center_palette.control,"Property detail must be light grey");
+    expect_pixel(surface.get(),layout.players.x+layout.players.w-10,layout.players.y+38,
+        retro::center_palette.control,"Player row must be light grey");
+    expect_pixel(surface.get(),layout.cells[20].x+10,layout.cells[20].y+10,
+        retro::background,"Perimeter must remain dark");
+    expect_pixel(surface.get(),static_cast<float>(shell.canvas.width)-12,12,
+        retro::panel,"Menu bar must remain dark");
+    check(&shell.ui.colors()==&retro::dark_palette,"Light palette leaked beyond board interior");
+
+    shell.show(Modal::portfolio);
+    shell.portfolio_player=static_cast<PlayerId>(1);
+    shell.draw(nullptr,false);
+    surface=capture();
+    expect_pixel(surface.get(),layout.interior.x+9,layout.interior.y+40,
+        retro::panel,"Portfolio dialog must remain dark");
+    shell.close();
+    shell.settings.pinned_menu=pinned;
+    shell.restart();
 }
 
 void board_smoke(Shell& shell) {
@@ -1210,6 +1263,7 @@ int run(bool smoke) {
         }
         shell.close();shell.command(Command::menu);shell.draw();
         toolkit_smoke(shell);
+        center_palette_smoke(shell);
         board_smoke(shell);
         movement_smoke(shell);
         flow_smoke(shell);

@@ -108,3 +108,10 @@ property purchase and shaded three-dimensional houses/hotels in 5.6.
 Dedicated graphical Chance/Community Chest cards with mandatory manual
 Space/Continue acknowledgement, no reading time limit, and no held-key
 repetition are reserved for 5.9.
+
+The approved light-center visual correction uses white backgrounds in the
+Players, Turn and Property areas, light grey information panels and controls,
+black primary text, muted dark grey secondary text, dark teal headings and
+amber focus outlines. Perimeter colors, ownership fills, menus and dialogs
+retain the dark palette. SDL smoke checks actual rendered pixels for the
+light/dark separation and that the palette does not leak into dialogs.
