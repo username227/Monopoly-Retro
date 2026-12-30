@@ -120,7 +120,7 @@ struct Shell {
     std::vector<SpaceId> financial_deeds;
     std::string financial_status;
     std::size_t trade_peer{},trade_offered{},trade_requested{},trade_offer_offset{},trade_request_offset{};
-    std::size_t trade_review_left{},trade_review_right{};
+    std::size_t trade_review_left{},trade_review_right{},trade_finance_left{},trade_finance_right{};
     std::string trade_offer_cash{"0"},trade_request_cash{"0"},trade_status;
     TradeTerms trade_draft{};
     std::optional<TradePreview> trade_preview;
@@ -215,7 +215,7 @@ struct Shell {
     }
     void reset_trade_draft() {
         trade_peer=trade_offered=trade_requested=trade_offer_offset=trade_request_offset=0;
-        trade_review_left=trade_review_right=0;
+        trade_review_left=trade_review_right=trade_finance_left=trade_finance_right=0;
         trade_offer_cash=trade_request_cash="0";trade_status.clear();trade_preview.reset();
         trade_draft={};counter_draft=false;
     }
@@ -236,7 +236,7 @@ struct Shell {
         trade_offer_cash=std::to_string(trade_draft.offered.cash);
         trade_request_cash=std::to_string(trade_draft.requested.cash);
         trade_offered=trade_requested=trade_offer_offset=trade_request_offset=0;
-        trade_review_left=trade_review_right=0;trade_preview.reset();trade_status.clear();counter_draft=true;ui.reset_focus();
+        trade_review_left=trade_review_right=trade_finance_left=trade_finance_right=0;trade_preview.reset();trade_status.clear();counter_draft=true;ui.reset_focus();
     }
     void answer_trade(bool accept) {
         if(!incoming_trade()||!shown_trade) return;
@@ -653,18 +653,24 @@ struct Shell {
         if(preview) {
             const auto& terms=preview->terms;
             const auto money=[&](Money value){return game.board().currency()+std::to_string(value);};
-            const auto side_lines=[&](const TradeBundle& bundle,const TradeAccount& account) {
-                std::vector<std::string> lines{"Gives cash: "+money(bundle.cash),
-                    "Cash before: "+money(account.cash_before),"Cash after: "+money(account.cash_after),
-                    "Transfer fees: "+money(account.mortgage_fees),"Building refunds: "+money(account.development_refund),""};
+            const auto offer_lines=[&](const TradeBundle& bundle) {
+                std::vector<std::string> lines;
                 for(const auto id:bundle.deeds) {
                     auto name=game.board().by_id(id).name;
                     if(game.property(id).mortgage_principal) name+=" [M]";
                     lines.push_back(std::move(name));
                 }
                 for(const auto& card:bundle.jail_cards) lines.push_back(card_label(card));
-                lines.emplace_back("");
+                if(bundle.cash>0) lines.push_back(money(bundle.cash)+" cash");
+                if(lines.empty()) lines.emplace_back("Nothing");
+                return retro::wrap_lines(lines,half);
+            };
+            const auto finance_lines=[&](const TradeAccount& account) {
+                std::vector<std::string> lines{"Current cash: "+money(account.cash_before),
+                    "Cash after trade: "+money(account.cash_after),
+                    "Transfer fees: "+money(account.mortgage_fees),"Building refunds: "+money(account.development_refund)};
                 for(const auto& mortgage:preview->mortgages) if(mortgage.recipient==account.player) {
+                    lines.emplace_back("");
                     lines.push_back(game.board().by_id(mortgage.space).name);
                     lines.push_back((mortgage.redeemed?"Redeem: ":"Retain: ")+money(mortgage.payable_now)+" due now");
                     if(!mortgage.redeemed) lines.push_back("Principal: "+money(mortgage.principal)+"; interest: "+money(mortgage.locked_interest));
@@ -680,14 +686,25 @@ struct Shell {
                 }
                 return lines;
             };
-            const float top=y+34;
+            const float top=response?y:y+34;
             retro::fit_text(ui,{x,top,half,21},game.player(terms.proposer).setup.name+" gives",colors.accent);
             retro::fit_text(ui,{right,top,half,21},game.player(terms.recipient).setup.name+" gives",colors.accent);
-            const float panel_height=footer-top-58;
-            ui.scroll_panel("trade-review-offer",{x,top+24,half,panel_height},
-                retro::wrap_lines(side_lines(terms.offered,preview->accounts[0]),half),trade_review_left);
-            ui.scroll_panel("trade-review-request",{right,top+24,half,panel_height},
-                retro::wrap_lines(side_lines(terms.requested,preview->accounts[1]),half),trade_review_right);
+            const auto offered=offer_lines(terms.offered),requested=offer_lines(terms.requested);
+            // Keep the exchange together at the top; long bundles and costs
+            // each have their own scroll region without displacing the other.
+            const float available=footer-top-88;
+            const float offer_height=std::clamp(8+14*static_cast<float>(std::max(offered.size(),requested.size())),
+                74.0F,available*0.55F);
+            ui.scroll_panel("trade-review-offer",{x,top+24,half,offer_height},offered,trade_review_left);
+            ui.scroll_panel("trade-review-request",{right,top+24,half,offer_height},requested,trade_review_right);
+            const float finance_top=top+24+offer_height+8;
+            retro::fit_text(ui,{x,finance_top,width,20},"Financial details",colors.accent);
+            const float finance_y=finance_top+21;
+            const float finance_height=footer-36-finance_y;
+            ui.scroll_panel("trade-finance-offer",{x,finance_y,half,finance_height},
+                retro::wrap_lines(finance_lines(preview->accounts[0]),half),trade_finance_left);
+            ui.scroll_panel("trade-finance-request",{right,finance_y,half,finance_height},
+                retro::wrap_lines(finance_lines(preview->accounts[1]),half),trade_finance_right);
         } else {
             const float top=y+34;
             const auto draw_side=[&](float left,PlayerId id,TradeBundle& bundle,std::string& cash,
@@ -770,7 +787,7 @@ struct Shell {
                 trade_draft.offered.cash=trade_cash(trade_offer_cash);
                 trade_draft.requested.cash=trade_cash(trade_request_cash);
                 trade_preview=game.preview_trade(trade_draft);trade_status.clear();
-                trade_review_left=trade_review_right=0;
+                trade_review_left=trade_review_right=trade_finance_left=trade_finance_right=0;
             } catch(const std::logic_error& e) {trade_status=e.what();}
               catch(const std::overflow_error& e) {trade_status=e.what();}
         }
