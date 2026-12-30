@@ -207,6 +207,21 @@ struct Shell {
         const auto context=decision_context(controller.game());
         if(context&&controller.submit(*context,actions[std::min(selection,actions.size()-1)])) actions.clear();
     }
+    // Contextual accelerators are offered only for actual, currently legal
+    // decisions. Ordinary turns, modal editing and AI turns never use them.
+    std::optional<SDL_Keycode> decision_shortcut(D kind) const {
+        const auto& game=controller.game();
+        if(game.phase()==TurnPhase::awaiting_roll&&game.current_player()&&game.player(*game.current_player()).jailed) {
+            if(kind==D::roll_movement) return SDLK_R;
+            if(kind==D::pay_jail_fine) return SDLK_P;
+            if(kind==D::use_jail_card) return SDLK_C;
+        }
+        if(game.phase()==TurnPhase::awaiting_landing) {
+            if(kind==D::tax_flat) return SDLK_F;
+            if(kind==D::tax_percentage) return SDLK_P;
+        }
+        return std::nullopt;
+    }
     struct Binary {std::string question;D yes,no;std::string yes_label{"Yes (Y)"},no_label{"No (N)"};};
     std::optional<Binary> binary_choice() const {
         const auto has=[&](D kind){return std::any_of(actions.begin(),actions.end(),[&](const auto& a){return a.kind==kind;});};
@@ -452,6 +467,15 @@ struct Shell {
                 if(e.key==SDLK_P) {(void)submit_kind(controller.game().auction()?D::auction_pass:D::building_pass);return true;}
             }
         }
+        if(!ui.editing()&&(e.mod&(SDL_KMOD_CTRL|SDL_KMOD_ALT|SDL_KMOD_GUI))==0) {
+            for(const auto& action:actions) {
+                if(decision_shortcut(action.kind)==e.key) {
+                    const auto kind=action.kind;
+                    (void)submit_kind(kind);
+                    return true;
+                }
+            }
+        }
         if(e.key==SDLK_RETURN && ui.has_focus("actions")&&!binary_choice()) {dispatch(false);return true;}
         for(std::size_t i=0;i<settings.shortcuts.size();++i) if(c==settings.shortcuts[i]) {
             command(static_cast<Command>(i));return true;
@@ -571,12 +595,13 @@ struct Shell {
         for(const auto& a:actions) {
             std::string label=action_name(a.kind);
             if(a.kind==D::continue_turn) label="End turn";
-            if(a.kind==D::roll_movement && game.player(context->actor).jailed) label="Roll for doubles";
-            if(a.kind==D::pay_jail_fine) label="Pay jail fine "+game.board().currency()+std::to_string(game.rules().jail_fine);
-            if(a.kind==D::tax_flat) label="Pay flat "+game.board().currency()+std::to_string(effective_tax_rules(game.rules(),game.board().taxes()).income_flat);
+            if(a.kind==D::roll_movement && game.player(context->actor).jailed) label="Roll doubles";
+            if(a.kind==D::pay_jail_fine) label="Pay fine "+game.board().currency()+std::to_string(game.rules().jail_fine);
+            if(a.kind==D::tax_flat) label="Pay "+game.board().currency()+std::to_string(effective_tax_rules(game.rules(),game.board().taxes()).income_flat);
             if(a.kind==D::tax_percentage) label="Pay "+std::to_string(effective_tax_rules(game.rules(),game.board().taxes()).income_percent)+"% tax";
             if(a.space) label+=" "+game.board().by_id(*a.space).name;
             if(a.amount) label+=" "+game.board().currency()+std::to_string(*a.amount);
+            if(const auto shortcut=decision_shortcut(a.kind)) label="["+std::string(SDL_GetKeyName(*shortcut))+"] "+label;
             labels.push_back(std::move(label));
         }
         const float action_height=std::clamp(r.h*0.20F,40.0F,112.0F);
@@ -1162,7 +1187,7 @@ struct Shell {
             }
             ui.text(x,y+245,binding_status,retro::accent,62);
         } else if(modal==Modal::help) {
-            std::vector<std::string> hints{"Keyboard and mouse controls","Tab / Shift+Tab: move focus","Enter: activate focused control","Up / Down: select list item","Mouse: select and click controls","Menu: Alt or move pointer to top edge","Escape: leave fullscreen first",""};
+            std::vector<std::string> hints{"Keyboard and mouse controls","Tab / Shift+Tab: move focus","Enter: activate focused control","Up / Down: select list item","Mouse: select and click controls","Menu: Alt or move pointer to top edge","Escape: leave fullscreen first","Jail: R roll, P pay fine, C use release card","Historical income tax: F fixed, P percentage",""};
             for(std::size_t i=0;i<retro::command_count;++i)
                 hints.push_back(retro::chord_name(settings.shortcuts[i])+" : "+std::string(retro::command_name(static_cast<Command>(i))));
             ui.scroll_panel("help-text",{x,y,512,263},hints,help_offset);
@@ -1808,6 +1833,58 @@ void flow_smoke(Shell& shell) {
     shell.restart();
 }
 
+void jail_tax_shortcut_smoke(Shell& shell) {
+    const auto a=static_cast<PlayerId>(1),b=static_cast<PlayerId>(2);
+    SetupRules rules;rules.advanced_controls_enabled=true;rules.income_tax_mode=IncomeTaxMode::choice;
+    rules.chance_deck={CardEdition::custom,ShuffleMode::cycle,{{1,"Test release",CardAction::release_card,0,0,{}}}};
+    GameState game(make_us_board(),rules,{{"Alice",ControllerKind::human,{}},{"Bob",ControllerKind::human,{}}},42);
+    game.enable_transaction_windows();game.roll_for_order(a,DiceRoll{5,6});game.roll_for_order(b,DiceRoll{1,2});
+    const auto at=[&](std::size_t n){return game.board().at_position(n).id;};
+    const auto end=[](GameState& g) {
+        while(g.phase()==TurnPhase::awaiting_turn_end||g.phase()==TurnPhase::between_turns) g.continue_turn(*g.current_player());
+    };
+    const auto visit=[&](GameState& g) {
+        g.advanced_relocate(b,at(17));g.roll_movement(b,DiceRoll{1,2});(void)g.resolve_no_action_landing(b);end(g);
+    };
+    const auto key=[&](SDL_Keycode code,bool repeat=false) {
+        SDL_KeyboardEvent e{};e.key=code;e.repeat=repeat;
+        return shell.keyboard(e);
+    };
+    shell.close();shell.controller.set_preferences({Speed::very_fast,false,false,0});
+    auto tax=game;tax.advanced_relocate(a,at(1));tax.roll_movement(a,DiceRoll{1,2});
+    for(const auto k:{SDLK_F,SDLK_P}) {
+        shell.controller.replace_game(tax);shell.tick(0);shell.draw();
+        const auto before=serialize_game(shell.controller.game());
+        check(key(k,true)&&serialize_game(shell.controller.game())==before,"Repeated tax shortcut acted");
+        check(key(k),"Tax shortcut unhandled");
+        auto expected=tax;(void)expected.resolve_tax_landing(a,k==SDLK_F?TaxChoice::flat:TaxChoice::percentage);
+        check(serialize_game(shell.controller.game())==serialize_game(expected),"Tax shortcut selected wrong payment");
+        shell.tick(0);
+    }
+    auto jail=game;
+    jail.roll_movement(a,DiceRoll{3,4});(void)jail.draw_card(a);end(jail);visit(jail);
+    jail.advanced_relocate(a,at(27));jail.roll_movement(a,DiceRoll{1,2});end(jail);visit(jail);
+    check(jail.player(a).jailed&&jail.player(a).jail_cards.size()==1,"Jail shortcut fixture failed");
+    for(const auto k:{SDLK_R,SDLK_P,SDLK_C}) {
+        shell.controller.replace_game(jail);shell.tick(0);shell.draw();
+        const auto before=serialize_game(shell.controller.game());
+        check(key(k,true)&&serialize_game(shell.controller.game())==before,"Repeated jail shortcut acted");
+        check(key(k),"Jail shortcut unhandled");
+        auto expected=jail;
+        if(k==SDLK_R) (void)expected.roll_movement(a);
+        if(k==SDLK_P) (void)expected.pay_jail_fine(a);
+        if(k==SDLK_C) expected.use_jail_card(a,expected.player(a).jail_cards.front());
+        check(serialize_game(shell.controller.game())==serialize_game(expected),"Jail shortcut selected wrong action");
+        shell.tick(0);
+    }
+    auto poor=jail;poor.advanced_set_cash(a,0);
+    shell.controller.replace_game(poor);shell.tick(0);shell.draw();
+    const auto before=serialize_game(shell.controller.game());
+    (void)key(SDLK_P);
+    check(serialize_game(shell.controller.game())==before,"Unavailable jail fine shortcut acted");
+    shell.restart();
+}
+
 void card_log_smoke(Shell& shell) {
     const auto a=static_cast<PlayerId>(1),b=static_cast<PlayerId>(2);
     for(bool ai:{false,true}) for(auto kind:{DeckKind::chance,DeckKind::community_chest}) {
@@ -2047,6 +2124,7 @@ int run(bool smoke) {
         board_smoke(shell);
         movement_smoke(shell);
         flow_smoke(shell);
+        jail_tax_shortcut_smoke(shell);
         financial_smoke(shell);
         trade_smoke(shell);
         auction_debt_smoke(shell);

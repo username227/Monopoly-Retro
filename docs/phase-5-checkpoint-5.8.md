@@ -8,8 +8,10 @@
 - Bankruptcy has an explicit confirmation screen with creditor payment, unpaid balance, lost deeds/cards and building refunds; cancellation leaves the game unchanged. The application rejects a generic bankruptcy action or stale preview. Settlement and ownership changes are logged. Inherited mortgage handling retains the existing engine decision path.
 - Auction/debt and their specialized financing dialogs remain within the board perimeter. Final artwork refinement stays in 5.16.
 
+- Contextual jail shortcuts: R (roll for doubles; Space also works), P (pay fine), C (use held release card). Historical income tax: F (fixed amount), P (percentage). Only currently legal choices act, and keys are displayed in the choice list.
+
 ## Verification
 
-Application regressions cover arbitrary bids, rejected amounts/actors, zero/default delay, bidder-only asset funding and protected leading bids, debtor-only mortgages, automatic debt payment following a mortgage or accepted trade, and matching bankruptcy confirmation. AI regression compares a contested raise to the engine's minimum and strategic ceiling and checks save/restore determinism. SDL smoke drives actual custom-bid controls, minimum/withdrawal shortcuts, bankruptcy cancellation and confirmation; preference round trip includes auction delay.
+Application regressions cover arbitrary bids, rejected amounts/actors, zero/default delay, bidder-only asset funding and protected leading bids, debtor-only mortgages, automatic debt payment following a mortgage or accepted trade, and matching bankruptcy confirmation. AI regression compares a contested raise to the engine's minimum and strategic ceiling and checks save/restore determinism. SDL smoke drives actual custom-bid controls, minimum/withdrawal shortcuts, bankruptcy cancellation and confirmation; preference round trip includes auction delay. Jail and tax keyboard smoke checks compare the result with the corresponding engine decision and reject repeating or unavailable choices.
 
 Manual acceptance: decline a property into auction, submit a larger bid, withdraw, inspect AI raises and timing, finance an auction bid, raise money during debt via mortgages/sales/trades, and cancel or confirm bankruptcy. Check board visibility and readability at supported sizes.
