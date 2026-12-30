@@ -565,6 +565,31 @@ TEST_CASE("Early isolated deeds do not trigger speculative unsolicited trades","
     CHECK(strong.pending_trade());
 }
 
+TEST_CASE("Abundant bank deeds discourage marginal trades until the market tightens","[ai][trade][initiative]") {
+    auto g=start({},true,false);
+    buy(g,a,8);buy(g,b,6);
+    buy(g,a,1);buy(g,b,37);
+    buy(g,a,12);park(g,b);
+    auto op=trade_opportunity(g);REQUIRE(op);
+    REQUIRE_FALSE(op->quotes.empty());
+    CHECK(op->bank_owned_deed_percent==82U); // five of 28 deeds purchased
+    const auto bytes=serialize_game(g);
+    CHECK_FALSE(step_ai_trade(g));
+    CHECK(serialize_game(g)==bytes);
+
+    // Hold the proposed transaction and both portfolios constant to isolate
+    // the value of alternative acquisitions from the public bank supply.
+    const auto choose=[&](const TradeOpportunity& market) {
+        return RuleBasedTradePolicy{}.choose_with_trade(*g.player(a).personality,
+            g.player(a).advanced,market.context,{},market);
+    };
+    CHECK_FALSE(choose(*op));
+    op->bank_owned_deed_percent=40;
+    CHECK(choose(*op));
+    op->bank_owned_deed_percent=0;
+    CHECK(choose(*op));
+}
+
 TEST_CASE("Rejected AI offer is reconsidered for economic changes not elapsed moves","[ai][trade][initiative][save]") {
     auto g=reciprocal();
     const auto t=deal({0,{at(13)},{}},{0,{at(19)},{}});

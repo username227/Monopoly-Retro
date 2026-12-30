@@ -134,3 +134,19 @@ The Arch package is `monopoly-git` and conflicts with the old development
 package to prevent keeping obsolete executables installed. The development
 PKGBUILD defaults to the 5.1 branch and SSH authentication for this private
 repository.
+
+### Early-game acquisition opportunity cost
+
+Voluntary AI trade initiation now requires additional surplus while the bank
+still holds many unpurchased deeds. The premium scales with the square of the
+unowned deed fraction, tapering toward zero as the market fills; partial group
+progress requires the highest extra surplus, unilateral completion less, and
+liquidity relief less still. Reciprocal group completions and funded debt
+rescues retain their existing thresholds. Responses to incoming trades and
+counters are unchanged. No turn limit, cooldown or random gate is used.
+
+With the same mixed-human test above, the revised policy produced 67 offers
+over 360 moves (one per 5.37 moves), and zero offers in the first four moves
+across all twelve games, down from two. A regression test verifies that a
+marginal deal with five deeds owned is declined but becomes eligible when
+bank supply is lower, holding the transaction itself constant.

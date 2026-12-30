@@ -132,7 +132,7 @@ Money bargaining_margin(const TradeQuote& q,const AiPersonality& p,const Advance
 // advance an existing group, not merely exploit preference-weight noise.
 // Relative surplus is measured in whole currency units, not moves or clocks.
 bool worth_initiating(const TradeQuote& q, const TradeEvaluation& own,
-                      const TradeEvaluation& peer) {
+                      const TradeEvaluation& peer, unsigned bank_owned_deed_percent) {
     if(q.action.kind!=D::trade_propose || own.debt_funded) return true;
     const auto& us=q.actor;
     const auto& them=q.peer;
@@ -151,8 +151,18 @@ bool worth_initiating(const TradeQuote& q, const TradeEvaluation& own,
             std::min(shortage,std::max(Money{1},percent(q.negotiation_value,25)));
         if(!completion && !progress && !relief) return false;
         const bool reciprocal=completion && newly_completed(them)>0;
-        const Money own_rate=completion?3:relief?8:15;
-        const Money peer_rate=reciprocal?2:completion?4:8;
+        // When the bank still has abundant deeds, preserve cash and portfolio
+        // flexibility: buying at face value is a better alternative to most
+        // marginal negotiated acquisitions. The opportunity cost falls
+        // smoothly as supply dries up, rather than after a fixed turn count.
+        // Reciprocal completions are exceptional opportunities; keep them
+        // available even early, as well as genuinely funded debt rescues.
+        const auto supply=static_cast<Money>(std::min(100U,bank_owned_deed_percent));
+        const auto availability=supply*supply;
+        const Money own_premium=reciprocal?0:((completion?12:relief?6:20)*availability)/10000;
+        const Money peer_premium=reciprocal?0:((relief?4:8)*availability)/10000;
+        const Money own_rate=(completion?3:relief?8:15)+own_premium;
+        const Money peer_rate=(reciprocal?2:completion?4:8)+peer_premium;
         return own.margin>=std::max(Money{1},percent(q.negotiation_value,own_rate)) &&
             peer.margin>=std::max(Money{1},percent(q.negotiation_value,peer_rate));
     } catch(const std::overflow_error&) { return false; }
@@ -602,6 +612,14 @@ std::optional<TradeOpportunity> trade_opportunity(const GameState& g) {
     if(!transaction_boundary(phase) && phase!=P::awaiting_debt && phase!=P::awaiting_jail_fine &&
        phase!=P::awaiting_trade) return std::nullopt;
     TradeOpportunity result{*context,{}};
+    unsigned deeds=0, bank_owned=0;
+    for(const auto& space:g.board().spaces()) {
+        if(!space.deed) continue;
+        ++deeds;
+        if(!g.property(space.id).owner) ++bank_owned;
+    }
+    if(deeds!=0U) result.bank_owned_deed_percent=static_cast<unsigned>(
+        100ULL*bank_owned/deeds);
     // The public quote schema has ten canonical group slots. Some custom
     // board definitions admit different numeric group IDs; conservatively
     // decline automated trades there instead of indexing outside that schema.
@@ -671,7 +689,7 @@ std::optional<DecisionAction> RuleBasedTradePolicy::choose_with_trade(const AiPe
         // Estimate counterpart from public assets/reserve, never their real
         // personality or settings. They remain free to reject or counter.
         const auto other=score(q,neutral,neutral_settings,true);
-        if(!other.acceptable || !worth_initiating(q,own,other)) continue;
+        if(!other.acceptable || !worth_initiating(q,own,other,op.bank_owned_deed_percent)) continue;
         if(!best || own.debt_funded>best_score.debt_funded ||
             (own.debt_funded==best_score.debt_funded && own.margin>best_score.margin)) {
             best=&q;best_score=own;
