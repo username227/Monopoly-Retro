@@ -93,6 +93,18 @@ const std::array<Menu,7> menus{{
     {"Help",{{"Rules","5.4"},{"Controls",{},Command::help},{"Cheating mechanics","5.10"},{"About",{}}}}
 }};
 enum class Modal { none,display,sound,animation,pacing,shortcuts,help,about,notice,portfolio,new_game,current_rules,transaction,trade_response };
+// Trade windows occupy only the white board interior, including at the
+// minimum logical canvas. Keep the editing and reviewing controls aligned.
+struct TradeLayout {
+    SDL_FRect rect;
+    float x,y,width,half,right,footer;
+    explicit TradeLayout(retro::Canvas canvas) {
+        const auto a=retro::board_layout(canvas).interior;
+        rect={a.x+4,a.y+4,a.w-8,a.h-8};
+        x=rect.x+6;y=rect.y+27;width=rect.w-12;
+        half=(width-6)/2;right=x+half+6;footer=rect.y+rect.h-28;
+    }
+};
 struct Shell {
     SDL_Window* window;
     SDL_Renderer* renderer;
@@ -612,14 +624,17 @@ struct Shell {
         const auto& game=controller.game();
         const bool response=modal==Modal::trade_response;
         if(response&&(!incoming_trade()||shown_trade!=game.pending_trade()->id)) {close();return;}
-        const float w=static_cast<float>(canvas.width),h=static_cast<float>(canvas.height);
-        const float dw=std::min(800.0F,w-16),dh=std::min(520.0F,h-16);
-        const SDL_FRect r{(w-dw)/2,(h-dh)/2,dw,dh};
-        const float x=r.x+10,y=r.y+33,width=r.w-20,half=(width-10)/2,right=x+half+10;
-        const float footer=r.y+r.h-42;
+        const TradeLayout layout(canvas);
+        const auto r=layout.rect;
+        const float x=layout.x,y=layout.y,width=layout.width,half=layout.half,right=layout.right,footer=layout.footer;
         const bool read_only=response&&!counter_draft;
         ui.set_palette(retro::PaletteMode::light_center);
         const auto& colors=ui.colors();
+        const auto button=[&](std::string_view id,SDL_FRect box,std::string_view label,bool enabled=true) {
+            const bool pressed=ui.button(id,box,"",enabled,label);
+            retro::fit_text(ui,{box.x+4,box.y+2,box.w-8,box.h-4},label,enabled?colors.ink:colors.muted,true);
+            return pressed;
+        };
         ui.dialog(r,read_only?"Incoming trade - round "+std::to_string(game.pending_trade()->round):
             counter_draft?"Counteroffer - edit the existing terms":"Trade editor");
         if(!response) {
@@ -634,13 +649,13 @@ struct Shell {
                 retro::fit_text(ui,{rect.x+7,rect.y+2,rect.w-14,rect.h-4},choices.front(),colors.ink);
                 return false;
             };
-            if(select_seat("trade-actor",{x,y,half,25},names,transaction_actor)) reset_trade_draft();
+            if(select_seat("trade-actor",{x,y,half,20},names,transaction_actor)) reset_trade_draft();
             const auto actor=actors[transaction_actor];
             std::vector<PlayerId> peers;std::vector<std::string> peer_names;
             for(const auto& p:game.players()) if(game.trade_window(actor,p.id)) {peers.push_back(p.id);peer_names.push_back(p.setup.name);}
             if(peers.empty()) {close();return;}
             trade_peer=std::min(trade_peer,peers.size()-1);
-            if(select_seat("trade-peer",{right,y,half,25},peer_names,trade_peer)) {
+            if(select_seat("trade-peer",{right,y,half,20},peer_names,trade_peer)) {
                 const auto selected_peer=trade_peer;reset_trade_draft();trade_peer=selected_peer;
             }
             if(trade_draft.proposer!=actor||trade_draft.recipient!=peers[trade_peer]) {
@@ -666,8 +681,8 @@ struct Shell {
                 return retro::wrap_lines(lines,half);
             };
             const auto finance_lines=[&](const TradeAccount& account) {
-                std::vector<std::string> lines{"Current cash: "+money(account.cash_before),
-                    "Cash after trade: "+money(account.cash_after),
+                std::vector<std::string> lines{"Cash before: "+money(account.cash_before),
+                    "Cash after: "+money(account.cash_after),
                     "Transfer fees: "+money(account.mortgage_fees),"Building refunds: "+money(account.development_refund)};
                 for(const auto& mortgage:preview->mortgages) if(mortgage.recipient==account.player) {
                     lines.emplace_back("");
@@ -686,35 +701,35 @@ struct Shell {
                 }
                 return lines;
             };
-            const float top=response?y:y+34;
-            retro::fit_text(ui,{x,top,half,21},game.player(terms.proposer).setup.name+" gives",colors.accent);
-            retro::fit_text(ui,{right,top,half,21},game.player(terms.recipient).setup.name+" gives",colors.accent);
+            const float top=response?y:y+24;
+            retro::fit_text(ui,{x,top,half,17},game.player(terms.proposer).setup.name+" gives",colors.accent);
+            retro::fit_text(ui,{right,top,half,17},game.player(terms.recipient).setup.name+" gives",colors.accent);
             const auto offered=offer_lines(terms.offered),requested=offer_lines(terms.requested);
             // Keep the exchange together at the top; long bundles and costs
             // each have their own scroll region without displacing the other.
-            const float available=footer-top-88;
+            const float available=footer-top-64;
             const float offer_height=std::clamp(8+14*static_cast<float>(std::max(offered.size(),requested.size())),
-                74.0F,available*0.55F);
-            ui.scroll_panel("trade-review-offer",{x,top+24,half,offer_height},offered,trade_review_left);
-            ui.scroll_panel("trade-review-request",{right,top+24,half,offer_height},requested,trade_review_right);
-            const float finance_top=top+24+offer_height+8;
-            retro::fit_text(ui,{x,finance_top,width,20},"Financial details",colors.accent);
-            const float finance_y=finance_top+21;
-            const float finance_height=footer-36-finance_y;
+                46.0F,available*0.55F);
+            ui.scroll_panel("trade-review-offer",{x,top+18,half,offer_height},offered,trade_review_left);
+            ui.scroll_panel("trade-review-request",{right,top+18,half,offer_height},requested,trade_review_right);
+            const float finance_top=top+18+offer_height+4;
+            retro::fit_text(ui,{x,finance_top,width,16},"Financial details",colors.accent);
+            const float finance_y=finance_top+17;
+            const float finance_height=footer-20-finance_y;
             ui.scroll_panel("trade-finance-offer",{x,finance_y,half,finance_height},
                 retro::wrap_lines(finance_lines(preview->accounts[0]),half),trade_finance_left);
             ui.scroll_panel("trade-finance-request",{right,finance_y,half,finance_height},
                 retro::wrap_lines(finance_lines(preview->accounts[1]),half),trade_finance_right);
         } else {
-            const float top=y+34;
+            const float top=y+24;
             const auto draw_side=[&](float left,PlayerId id,TradeBundle& bundle,std::string& cash,
                 std::size_t& selected,std::size_t& offset,std::string_view prefix) {
                 const auto control=std::string(prefix);
-                retro::fit_text(ui,{left,top,half,20},game.player(id).setup.name+" gives",colors.accent);
+                retro::fit_text(ui,{left,top,half,16},game.player(id).setup.name+" gives",colors.accent);
                 const auto& player=game.player(id);
                 const auto cash_label="Cash ("+game.board().currency()+std::to_string(player.cash)+" available)";
-                retro::fit_text(ui,{left,top+23,half,15},cash_label,colors.ink);
-                if(ui.entry(control+"-cash",{left,top+40,half,25},cash,19)) trade_status.clear();
+                retro::fit_text(ui,{left,top+16,half,13},cash_label,colors.ink);
+                if(ui.entry(control+"-cash",{left,top+30,half,20},cash,19)) trade_status.clear();
                 std::vector<SpaceId> deeds;
                 std::vector<std::string> labels;
                 for(const auto& space:game.board().spaces()) if(space.deed&&game.property(space.id).owner==id) {
@@ -734,10 +749,10 @@ struct Shell {
                 for(const auto& card:player.jail_cards)
                     labels.push_back((std::find(bundle.jail_cards.begin(),bundle.jail_cards.end(),card)!=bundle.jail_cards.end()?"[X] ":"[ ] ")+card_label(card));
                 bool activate=false;
-                const float list_top=top+69,list_height=std::max(48.0F,footer-list_top-96);
+                const float list_top=top+53,list_height=footer-list_top-63;
                 (void)ui.list(control+"-assets",{left,list_top,half,list_height},labels,selected,offset,&activate);
                 const float toggle_y=list_top+list_height+3;
-                if((ui.button(control+"-toggle",{left,toggle_y,half,24},"Add/remove selected",!labels.empty())||activate)&&selected<labels.size()) {
+                if((button(control+"-toggle",{left,toggle_y,half,18},"Add/remove selected",!labels.empty())||activate)&&selected<labels.size()) {
                     if(selected<deeds.size()) {
                         const auto space=deeds[selected];
                         if(std::find(bundle.deeds.begin(),bundle.deeds.end(),space)!=bundle.deeds.end()) {
@@ -758,8 +773,8 @@ struct Shell {
                 const auto mortgage=selected<deeds.size()?std::find_if(trade_draft.mortgage_choices.begin(),trade_draft.mortgage_choices.end(),
                     [&](const auto& d){return d.space==deeds[selected];}):trade_draft.mortgage_choices.end();
                 const bool has_mortgage=mortgage!=trade_draft.mortgage_choices.end();
-                const std::string mortgage_label=has_mortgage?(mortgage->choice==MortgageTransferChoice::retain?"Recipient retains - change":"Recipient redeems - change"):"Mortgage choice";
-                if(ui.button(control+"-mortgage",{left,toggle_y+27,half,24},mortgage_label,has_mortgage)) {
+                const std::string mortgage_label=has_mortgage?(mortgage->choice==MortgageTransferChoice::retain?"Retain mortgage":"Redeem mortgage"):"Mortgage choice";
+                if(button(control+"-mortgage",{left,toggle_y+21,half,18},mortgage_label,has_mortgage)) {
                     mortgage->choice=mortgage->choice==MortgageTransferChoice::retain?MortgageTransferChoice::redeem:MortgageTransferChoice::retain;
                     trade_status.clear();
                 }
@@ -769,20 +784,20 @@ struct Shell {
         }
         const float button_width=(width-15)/4;
         const auto status=trade_status.empty()?(preview?"Review both sides and transfer costs.":"Double-click or add/remove assets; then review."):trade_status;
-        retro::fit_text(ui,{x,footer-31,width,28},status,colors.ink);
+        retro::fit_text(ui,{x,footer-19,width,17},status,colors.ink);
         if(read_only) {
-            if(ui.button("trade-accept",{x,footer,button_width,30},"Accept (Y)")) {answer_trade(true);return;}
-            if(ui.button("trade-reject",{x+button_width+5,footer,button_width,30},"Reject (N)")) {answer_trade(false);return;}
-            if(ui.button("trade-counter",{x+2*(button_width+5),footer,button_width,30},"Counter (C)")) {start_counter();return;}
+            if(button("trade-accept",{x,footer,button_width,24},"Accept (Y)")) {answer_trade(true);return;}
+            if(button("trade-reject",{x+button_width+5,footer,button_width,24},"Reject (N)")) {answer_trade(false);return;}
+            if(button("trade-counter",{x+2*(button_width+5),footer,button_width,24},"Counter (C)")) {start_counter();return;}
         } else if(preview) {
-            if(ui.button("trade-send",{x,footer,button_width,30},"Send offer")) {
+            if(button("trade-send",{x,footer,button_width,24},"Send offer")) {
                 const bool sent=response?controller.submit_counter(*shown_trade,trade_preview->terms,*trade_preview):
                     controller.submit_trade(trade_preview->terms,*trade_preview);
                 if(sent) {close();return;}
                 trade_status="Offer is no longer legal or negotiation limit reached";
             }
-            if(ui.button("trade-edit",{x+button_width+5,footer,button_width,30},"Edit terms")) {trade_preview.reset();trade_status.clear();}
-        } else if(ui.button("trade-review",{x,footer,button_width,30},"Review")) {
+            if(button("trade-edit",{x+button_width+5,footer,button_width,24},"Edit terms")) {trade_preview.reset();trade_status.clear();}
+        } else if(button("trade-review",{x,footer,button_width,24},"Review")) {
             try {
                 trade_draft.offered.cash=trade_cash(trade_offer_cash);
                 trade_draft.requested.cash=trade_cash(trade_request_cash);
@@ -791,7 +806,7 @@ struct Shell {
             } catch(const std::logic_error& e) {trade_status=e.what();}
               catch(const std::overflow_error& e) {trade_status=e.what();}
         }
-        if(ui.button("trade-close",{x+3*(button_width+5),footer,button_width,30},counter_draft?"Cancel counter":"Close")) {
+        if(button("trade-close",{x+3*(button_width+5),footer,button_width,24},counter_draft?"Cancel counter":"Close")) {
             if(counter_draft) show_trade_response();else close();
         }
     }
@@ -1409,6 +1424,16 @@ void financial_smoke(Shell& shell) {
 }
 
 void trade_smoke(Shell& shell) {
+    for(const auto canvas:{retro::Canvas{640,480},retro::Canvas{800,600},retro::Canvas{1066,600},retro::Canvas{1600,900}}) {
+        const auto interior=retro::board_layout(canvas).interior;
+        const TradeLayout layout(canvas);
+        const auto r=layout.rect;
+        check(r.x>=interior.x&&r.y>=interior.y&&r.x+r.w<=interior.x+interior.w&&
+            r.y+r.h<=interior.y+interior.h,"Trade dialog covers perimeter");
+        check(layout.footer-(layout.y+24+53)-63>=48,"Trade asset list is too short");
+        check((layout.footer-layout.y-24-64)*0.55F>=46,"Trade review cannot fit both sections");
+    }
+
     const auto a=static_cast<PlayerId>(1),b=static_cast<PlayerId>(2);
     SetupRules rules;rules.advanced_controls_enabled=true;rules.auctions_enabled=false;
     rules.chance_deck={CardEdition::custom,ShuffleMode::cycle,{{1,"Test release",CardAction::release_card,0,0,{}}}};
@@ -1431,17 +1456,15 @@ void trade_smoke(Shell& shell) {
     shell.tick(0);shell.transaction_request(TransactionKind::trade);shell.draw();
     check(shell.modal==Modal::transaction,"Trade editor not opened");
     const auto state=serialize_game(shell.controller.game());
-    const float w=static_cast<float>(shell.canvas.width),h=static_cast<float>(shell.canvas.height);
-    const float dw=std::min(800.0F,w-16),dh=std::min(520.0F,h-16);
-    const float x=(w-dw)/2+10,y=(h-dh)/2+33,half=(dw-30)/2,right=x+half+10;
-    const float footer=(h-dh)/2+dh-42;
+    const TradeLayout layout(shell.canvas);
+    const float x=layout.x,y=layout.y,right=layout.right,footer=layout.footer;
     const auto click=[&](float px,float py,Uint8 clicks=1) {
         SDL_Event event{};event.type=SDL_EVENT_MOUSE_BUTTON_DOWN;event.button.button=SDL_BUTTON_LEFT;
         event.button.x=px;event.button.y=py;event.button.clicks=clicks;shell.draw(&event);
     };
     for(int i=0;i<3;++i) {
-        click(x+12,y+34+69+12+static_cast<float>(i)*22,2);
-        click(right+12,y+34+69+12+static_cast<float>(i)*22,2);
+        click(x+12,y+24+53+12+static_cast<float>(i)*22,2);
+        click(right+12,y+24+53+12+static_cast<float>(i)*22,2);
     }
     check(shell.trade_draft.offered.deeds.size()==2&&shell.trade_draft.requested.deeds.size()==2,"Multi-deed editor lost an asset");
     check(shell.trade_draft.offered.jail_cards.size()==1&&shell.trade_draft.requested.jail_cards.size()==1,"Jail card editor lost an asset");
