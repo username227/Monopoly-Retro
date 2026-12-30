@@ -157,8 +157,12 @@ TEST_CASE("Lowball offer receives a revised cash counter and expired automated n
     const auto offer=g.pending_trade()->id;
     auto saved=serialize_game(g);
     auto copy=deserialize_game(saved);
-    const auto move=step(g);REQUIRE(move.kind==D::trade_counter);
+    std::optional<TradeReason> reason;
+    const auto actual=step_ai_trade(g,&reason);REQUIRE(actual);
+    const auto move=*actual;REQUIRE(move.kind==D::trade_counter);
+    CHECK(reason==TradeReason::unacceptable);
     CHECK(step(copy)==move);
+    CHECK(serialize_game(g)==serialize_game(copy));
     REQUIRE(g.pending_trade());
     CHECK(g.pending_trade()->id>offer);CHECK(g.pending_trade()->round==2U);
     CHECK(g.pending_trade()->preview.terms.proposer==b);

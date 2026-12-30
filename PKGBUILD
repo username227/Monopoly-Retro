@@ -1,6 +1,6 @@
 # Maintainer: Property Trading project
 # Override _branch in your local copy to test a development branch.
-_branch='phase-5/5.6-property-management'
+_branch='phase-5/5.7-trading-negotiation'
 pkgname=monopoly-git
 pkgver=0.1.0
 pkgrel=1

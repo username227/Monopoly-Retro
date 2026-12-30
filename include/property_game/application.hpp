@@ -58,6 +58,7 @@ struct Event {
     Snapshot before;
     Snapshot after;
     std::optional<CardDrawResult> card;
+    std::optional<TradeReason> trade_reason;
 };
 
 [[nodiscard]] Snapshot snapshot(const GameState& game);
@@ -98,6 +99,8 @@ public:
     [[nodiscard]] std::vector<DecisionAction> transaction_actions(PlayerId actor) const;
     [[nodiscard]] bool submit_transaction(PlayerId actor,const DecisionAction& action);
     [[nodiscard]] bool submit_trade(const TradeTerms& terms,const TradePreview& confirmed);
+    [[nodiscard]] bool submit_counter(std::uint64_t offer_id,const TradeTerms& terms,const TradePreview& confirmed);
+    [[nodiscard]] bool respond_trade(PlayerId actor,std::uint64_t offer_id,bool accept);
     [[nodiscard]] std::optional<Event> take_event();
     // Dismiss presentation only, never advance a timer or execute a decision.
     void skip_delay() noexcept;

@@ -484,3 +484,55 @@ TEST_CASE("Purchase financing holds the landing and exposes only authorized mort
     REQUIRE(app.submit(*decision_context(app.game()),{D::purchase}));drain(app);
     CHECK(app.game().property(target).owner==a);
 }
+
+TEST_CASE("Confirmed multi-asset counteroffer preserves all assets until explicit acceptance","[app][trade]") {
+    SetupRules rules;rules.advanced_controls_enabled=true;
+    rules.chance_deck={CardEdition::custom,ShuffleMode::cycle,{{1,"Test release",CardAction::release_card,0,0,{}}}};
+    rules.community_chest_deck={CardEdition::custom,ShuffleMode::cycle,{{2,"Test release",CardAction::release_card,0,0,{}}}};
+    auto g=setup(false,rules);start(g);
+    const auto at=[&](std::size_t n){return g.board().at_position(n).id;};
+    const auto land=[&](PlayerId id,std::size_t n) {
+        g.advanced_relocate(id,at((n+37)%40));
+        (void)g.roll_movement(id,DiceRoll{1,2});
+    };
+    const auto buy=[&](PlayerId id,std::size_t n) {land(id,n);g.purchase_landing(id,g.preview_purchase(id));end_window(g);};
+    buy(a,3);buy(b,5);buy(a,6);buy(b,8);
+    land(a,7);(void)g.draw_card(a);end_window(g);
+    land(b,17);(void)g.draw_card(b);end_window(g);
+    REQUIRE(g.player(a).jail_cards.size()==1);REQUIRE(g.player(b).jail_cards.size()==1);
+    g.mortgage(a,at(3));
+    const TradeTerms terms{a,b,{25,{at(3),at(6)},g.player(a).jail_cards},
+        {50,{at(5),at(8)},g.player(b).jail_cards},{{at(3),MortgageTransferChoice::retain}}};
+    auto app=interactive(g);app.request_transaction(TransactionKind::trade);
+    REQUIRE(app.submit_trade(terms,app.game().preview_trade(terms)));drain(app);
+    const auto id=app.game().pending_trade()->id;
+    const TradeTerms counter{b,a,{60,terms.requested.deeds,terms.requested.jail_cards},terms.offered,
+        {{at(3),MortgageTransferChoice::redeem}}};
+    const auto preview=app.game().preview_trade(counter);
+    CHECK(preview.mortgages.front().redeemed);
+    const auto before=serialize_game(app.game());
+    CHECK_FALSE(app.submit_counter(id+1,counter,preview));
+    CHECK_FALSE(app.respond_trade(a,id,true));
+    auto stale=preview;stale.accounts[0].cash_after+=1;
+    CHECK_FALSE(app.submit_counter(id,counter,stale));
+    CHECK(serialize_game(app.game())==before);
+    REQUIRE(app.submit_counter(id,counter,preview));drain(app);
+    CHECK(app.game().pending_trade()->round==2);
+    CHECK(app.game().property(at(3)).owner==a);
+    CHECK(app.game().player(a).jail_cards==terms.offered.jail_cards);
+    CHECK_FALSE(app.respond_trade(a,id,true));
+    const auto final_id=app.game().pending_trade()->id;
+    CHECK_FALSE(app.respond_trade(b,final_id,true));
+    REQUIRE(app.respond_trade(a,final_id,true));drain(app);
+    CHECK_FALSE(app.game().pending_trade());
+    CHECK(app.game().property(at(3)).owner==b);
+    CHECK_FALSE(app.game().property(at(3)).mortgage_principal);
+    CHECK(app.game().property(at(6)).owner==b);
+    CHECK(app.game().property(at(5)).owner==a);
+    CHECK(app.game().property(at(8)).owner==a);
+    CHECK(app.game().player(a).jail_cards==terms.requested.jail_cards);
+    CHECK(app.game().player(b).jail_cards==terms.offered.jail_cards);
+    CHECK(app.game().player(b).cash==preview.accounts[0].cash_after);
+    CHECK(app.game().player(a).cash==preview.accounts[1].cash_after);
+    CHECK_FALSE(app.respond_trade(a,final_id,true));
+}

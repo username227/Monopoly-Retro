@@ -1,5 +1,6 @@
 #pragma once
 #include "property_game/decisions.hpp"
+#include "property_game/trade_ai.hpp"
 
 namespace property_game {
 
@@ -8,6 +9,7 @@ namespace property_game {
 struct AiStepPresentation {
     std::optional<DiceRoll> dice;
     std::optional<MovementResult> movement;
+    std::optional<TradeReason> trade_reason;
 };
 
 // Execute exactly one legal decision for the actual computer-controlled actor.

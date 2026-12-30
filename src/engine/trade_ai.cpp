@@ -699,12 +699,31 @@ std::optional<DecisionAction> RuleBasedTradePolicy::choose_with_trade(const AiPe
     if(context.phase==P::awaiting_trade) return DecisionAction{D::trade_reject};
     return std::nullopt;
 }
-std::optional<DecisionAction> step_ai_trade(GameState& g) {
+std::optional<DecisionAction> step_ai_trade(GameState& g,std::optional<TradeReason>* reason) {
+    if(reason) reason->reset();
     const auto context=decision_context(g);
     if(!context || g.player(context->actor).setup.controller==ControllerKind::human) return std::nullopt;
-    const auto action=choose_ai_action(g,RuleBasedTradePolicy{});
-    if(!action) return std::nullopt;
+    const auto opportunity=trade_opportunity(g);
+    if(!opportunity) return std::nullopt;
     const auto actor=context->actor;
+    const auto& seat=g.player(actor);
+    const auto actions=trade_actions(*opportunity);
+    const auto action=RuleBasedTradePolicy{}.choose_with_trade(*seat.personality,seat.advanced,*context,actions,*opportunity);
+    if(!action) return std::nullopt;
+    if(std::find(actions.begin(),actions.end(),*action)==actions.end())
+        throw std::logic_error("AI policy selected an unavailable trade action");
+    if(reason && context->phase==P::awaiting_trade) {
+        const auto incoming=std::find_if(opportunity->quotes.begin(),opportunity->quotes.end(),
+            [](const auto& quote){return quote.action.kind==D::trade_accept;});
+        *reason=TradeReason::unavailable;
+        if(incoming!=opportunity->quotes.end()) {
+            const auto evaluation=evaluate_trade(*incoming,*seat.personality,seat.advanced);
+            if(action->kind==D::trade_accept)
+                *reason=evaluation.debt_funded?TradeReason::funds_debt:
+                    newly_completed(incoming->actor)>0?TradeReason::completes_group:TradeReason::acceptable;
+            else *reason=evaluation.development_shortfall>0?TradeReason::development_capital:TradeReason::unacceptable;
+        }
+    }
     switch(action->kind) {
     case D::trade_propose:
         g.propose_ai_trade(*action->trade_terms,g.preview_trade(*action->trade_terms));break;

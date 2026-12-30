@@ -112,20 +112,20 @@ std::optional<DecisionAction> step_ai(GameState& g, AiStepPresentation* presenta
             }
         }
         if(const auto finance=step_ai_finance(g)) return finance;
-        if(const auto trade=step_ai_trade(g)) return trade;
+        if(const auto trade=step_ai_trade(g,presentation?&presentation->trade_reason:nullptr)) return trade;
         const auto movement = g.roll_movement(id);
         if (presentation) { presentation->dice = movement.dice; presentation->movement = movement; }
         return DecisionAction{D::roll_movement};
     }
     case P::awaiting_turn_end: case P::between_turns:
         if(const auto finance=step_ai_finance(g)) return finance;
-        if(const auto trade=step_ai_trade(g)) return trade;
+        if(const auto trade=step_ai_trade(g,presentation?&presentation->trade_reason:nullptr)) return trade;
         g.continue_turn(id);return DecisionAction{D::continue_turn};
     case P::awaiting_auction:
         if(const auto a=step_ai_acquisition(g)) return a;
         break;
     case P::awaiting_trade:
-        if(const auto a=step_ai_trade(g)) return a;
+        if(const auto a=step_ai_trade(g,presentation?&presentation->trade_reason:nullptr)) return a;
         break;
     case P::awaiting_debt: case P::awaiting_jail_fine:
     case P::awaiting_building_auction: case P::awaiting_bankruptcy_mortgages:

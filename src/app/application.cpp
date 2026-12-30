@@ -81,7 +81,7 @@ void execute(GameState& game, PlayerId id, const DecisionAction& action,
     case D::pay_jail_fine: details.movement = game.pay_jail_fine(id); break;
     case D::continue_turn: game.continue_turn(id); break;
     case D::trade_propose: case D::trade_counter:
-        throw std::logic_error("Interactive trade editor not available in checkpoint 5.1");
+        throw std::logic_error("Trade proposals require an explicit confirmed preview");
     }
 }
 } // namespace
@@ -186,7 +186,7 @@ void Controller::record(const Snapshot& before, std::optional<PlayerId> actor,
     if (action == D::attempt_rent_cheat || action == D::challenge_rent_cheat)
         action = D::resolve_owned;
     events_.push_back({actor, action, details.dice, details.movement, before, snapshot(game_),
-        action==D::draw_card||action==D::card_draw_chance?game_.last_card_draw():std::nullopt});
+        action==D::draw_card||action==D::card_draw_chance?game_.last_card_draw():std::nullopt,details.trade_reason});
     delay_ms_ = delay_for(preferences_, auction);
     travel_.reset();
     const auto step=preferences_.animations?movement_step_ms(preferences_.speed):0;
@@ -298,6 +298,26 @@ bool Controller::submit_trade(const TradeTerms& terms,const TradePreview& confir
     catch(const std::logic_error&) {return false;} catch(const std::overflow_error&) {return false;}
     game_=std::move(next);close_transaction();record(before,terms.proposer,D::trade_propose,{},false);
     return true;
+}
+bool Controller::submit_counter(std::uint64_t offer_id,const TradeTerms& terms,const TradePreview& confirmed) {
+    if(!ready()||paused_||transaction_open_||!game_.pending_trade()||
+       game_.pending_trade()->id!=offer_id||game_.pending_trade()->preview.terms.recipient!=terms.proposer||
+       game_.player(terms.proposer).setup.controller!=ControllerKind::human) return false;
+    const auto before=snapshot(game_);auto next=game_;
+    try {next.counter_trade(terms.proposer,offer_id,terms,confirmed);}
+    catch(const std::logic_error&) {return false;} catch(const std::overflow_error&) {return false;}
+    game_=std::move(next);record(before,terms.proposer,D::trade_counter,{},false);return true;
+}
+bool Controller::respond_trade(PlayerId actor,std::uint64_t offer_id,bool accept) {
+    if(!ready()||paused_||transaction_open_||!game_.pending_trade()||
+       game_.pending_trade()->id!=offer_id||game_.pending_trade()->preview.terms.recipient!=actor||
+       game_.player(actor).setup.controller!=ControllerKind::human) return false;
+    const auto before=snapshot(game_);auto next=game_;
+    try {
+        if(accept) next.accept_trade(actor,offer_id,game_.pending_trade()->preview);
+        else next.reject_trade(actor,offer_id);
+    } catch(const std::logic_error&) {return false;} catch(const std::overflow_error&) {return false;}
+    game_=std::move(next);record(before,actor,accept?D::trade_accept:D::trade_reject,{},false);return true;
 }
 bool Controller::advance() {
     if(paused_||transaction_open_) return false;
