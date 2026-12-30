@@ -106,6 +106,29 @@ bool GameState::timing_allows(TransactionTiming timing, PlayerId id, TurnPhase p
     return phase == TurnPhase::between_turns && timing == TransactionTiming::between_and_own_turn;
 }
 
+bool GameState::construction_window(PlayerId id) const {
+    const auto& p=player(id);
+    return p.active && (!p.jailed || rules_.jailed_can_build_sell) &&
+        timing_allows(rules_.construction_timing,id,phase_);
+}
+
+bool GameState::mortgage_window(PlayerId id) const {
+    const auto& p=player(id);
+    return p.active && (!p.jailed || rules_.jailed_can_mortgage_redeem) &&
+        timing_allows(TransactionTiming::before_roll,id,phase_);
+}
+
+bool GameState::trade_window(PlayerId proposer,PlayerId recipient) const {
+    if(!transaction_boundary(phase_) || proposer==recipient) return false;
+    const auto& a=player(proposer);const auto& b=player(recipient);
+    if(!a.active||!b.active||(!rules_.jailed_can_trade&&(a.jailed||b.jailed))) return false;
+    if(phase_==TurnPhase::between_turns)
+        return timing_allows(rules_.trade_timing,proposer,phase_);
+    if(!current_player_||!timing_allows(rules_.trade_timing,*current_player_,phase_)) return false;
+    return proposer==*current_player_ ||
+        (recipient==*current_player_&&transaction_windows_enabled_&&rules_.trade_timing!=TransactionTiming::before_roll);
+}
+
 void GameState::finish_transaction_window() {
     advance_after_move(false);
     if (phase_ == TurnPhase::awaiting_roll && transaction_windows_enabled_ &&

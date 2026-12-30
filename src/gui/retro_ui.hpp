@@ -37,7 +37,7 @@ public:
                 bool enabled=true,std::string_view help={});
     bool checkbox(std::string_view id,SDL_FRect rect,std::string_view label,bool& value);
     bool list(std::string_view id,SDL_FRect rect,const std::vector<std::string>& items,
-              std::size_t& selected,std::size_t& offset);
+              std::size_t& selected,std::size_t& offset,bool* activated=nullptr);
     bool dropdown(std::string_view id,SDL_FRect rect,const std::vector<std::string>& items,
                   std::size_t& selected);
     bool entry(std::string_view id,SDL_FRect rect,std::string& value,std::size_t maximum=32);

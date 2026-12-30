@@ -8,6 +8,8 @@
 
 namespace property_game::app {
 
+enum class TurnFlow { manual, interactive };
+enum class TransactionKind { construction, mortgage, trade };
 enum class Speed { very_fast, fast, normal, slow, very_slow };
 struct Preferences {
     Speed speed{Speed::normal};
@@ -55,6 +57,7 @@ struct Event {
     std::optional<MovementResult> movement;
     Snapshot before;
     Snapshot after;
+    std::optional<CardDrawResult> card;
 };
 
 [[nodiscard]] Snapshot snapshot(const GameState& game);
@@ -69,7 +72,7 @@ struct Event {
 // timing is driven by the host's monotonic elapsed milliseconds.
 class Controller {
 public:
-    explicit Controller(GameState game, Preferences preferences = {});
+    explicit Controller(GameState game, Preferences preferences = {}, TurnFlow flow = TurnFlow::manual);
     [[nodiscard]] const GameState& game() const noexcept { return game_; }
     [[nodiscard]] const Preferences& preferences() const noexcept { return preferences_; }
     void set_preferences(Preferences preferences) noexcept;
@@ -79,6 +82,21 @@ public:
     // A stale actor/context or unavailable action is rejected without mutation.
     [[nodiscard]] bool submit(const DecisionContext& context, const DecisionAction& action);
     void update(std::uint64_t elapsed_ms);
+    // One deliberate press: roll or finish the turn, never a discretionary choice.
+    [[nodiscard]] bool advance();
+    [[nodiscard]] bool waiting_for_end_ack() const noexcept { return end_ack_.has_value(); }
+    [[nodiscard]] std::optional<PlayerId> end_ack_actor() const noexcept { return end_ack_; }
+    void request_pause(bool value);
+    [[nodiscard]] bool paused() const noexcept { return paused_; }
+    [[nodiscard]] bool pause_pending() const noexcept { return pause_requested_&&!paused_; }
+    void request_transaction(TransactionKind kind);
+    void close_transaction() noexcept;
+    [[nodiscard]] std::optional<TransactionKind> transaction_request() const noexcept { return transaction_request_; }
+    [[nodiscard]] std::optional<TransactionKind> open_transaction() const noexcept { return transaction_open_; }
+    [[nodiscard]] std::vector<PlayerId> transaction_actors(TransactionKind kind) const;
+    [[nodiscard]] std::vector<DecisionAction> transaction_actions(PlayerId actor) const;
+    [[nodiscard]] bool submit_transaction(PlayerId actor,const DecisionAction& action);
+    [[nodiscard]] bool submit_trade(const TradeTerms& terms,const TradePreview& confirmed);
     [[nodiscard]] std::optional<Event> take_event();
     // Dismiss presentation only, never advance a timer or execute a decision.
     void skip_delay() noexcept;
@@ -89,8 +107,15 @@ private:
     void record(const Snapshot& before, std::optional<PlayerId> actor,
                 std::optional<DecisionKind> action, const AiStepPresentation& details,
                 bool auction);
+    bool execute_human(const DecisionContext& context,const DecisionAction& action);
+    void settle_host_requests();
+    [[nodiscard]] bool safe_boundary() const noexcept;
     GameState game_;
     Preferences preferences_;
+    TurnFlow flow_;
+    bool paused_{},pause_requested_{};
+    std::optional<PlayerId> end_ack_;
+    std::optional<TransactionKind> transaction_request_,transaction_open_;
     std::deque<Event> events_;
     std::uint64_t delay_ms_{};
     struct Travel {

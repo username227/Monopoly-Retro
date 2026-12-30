@@ -110,7 +110,8 @@ bool Ui::checkbox(std::string_view id,SDL_FRect r,std::string_view label,bool& v
     return changed;
 }
 bool Ui::list(std::string_view id,SDL_FRect r,const std::vector<std::string>& items,
-              std::size_t& selected,std::size_t& offset) {
+              std::size_t& selected,std::size_t& offset,bool* activated) {
+    if(activated) *activated=false;
     const auto old=selected;
     const auto rows=static_cast<std::size_t>(std::max(1.0F,std::floor((r.h-4)/22)));
     if(items.empty()) { selected=offset=0;background_control(id,r,false);return false; }
@@ -119,7 +120,7 @@ bool Ui::list(std::string_view id,SDL_FRect r,const std::vector<std::string>& it
     const bool pressed=target(id,r,true,{});
     if(pressed) {
         const auto row=static_cast<std::size_t>(std::max(0.0F,event_->button.y-r.y-2)/22);
-        if(row<rows && offset+row<items.size()) selected=offset+row;
+        if(row<rows && offset+row<items.size()) {selected=offset+row;if(activated) *activated=event_->button.clicks>=2;}
     }
     if(focused(id)) {
         if(key(SDLK_UP) && selected>0) --selected;

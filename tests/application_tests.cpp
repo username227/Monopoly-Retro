@@ -243,3 +243,209 @@ TEST_CASE("UK board profile localizes destinations and preserves native game sav
     CHECK(restored.board().at_position(39).name=="Mayfair");
     CHECK(serialize_game(restored)==bytes);
 }
+
+namespace {
+using D=DecisionKind;
+using P=TurnPhase;
+Controller interactive(GameState game) {
+    return Controller(std::move(game),{Speed::very_fast,false},TurnFlow::interactive);
+}
+void drain(Controller& app) {
+    while(app.take_event()) {}
+}
+void step(Controller& app) {app.update(0);drain(app);}
+void end_window(GameState& g) {
+    if(g.phase()==P::awaiting_turn_end) g.continue_turn(*g.current_player());
+    if(g.phase()==P::between_turns) g.continue_turn(*g.current_player());
+}
+}
+
+TEST_CASE("Interactive ordinary rent requires only roll and end turn across timing modes","[app][flow]") {
+    for(auto timing:{TransactionTiming::before_roll,TransactionTiming::own_turn,TransactionTiming::between_and_own_turn}) {
+        SetupRules rules;rules.advanced_controls_enabled=true;rules.construction_timing=timing;rules.trade_timing=timing;
+        auto g=setup(false,rules);start(g);
+        (void)g.roll_movement(a,DiceRoll{2,3});g.purchase_landing(a,g.preview_purchase(a));end_window(g);
+        g.advanced_set_next_throw(b,DiceRoll{2,3});
+        const auto cash=g.player(b).cash;
+        auto app=interactive(g);
+        REQUIRE(app.advance());drain(app);
+        REQUIRE(app.game().phase()==P::awaiting_landing);
+        step(app); // mandatory rent
+        CHECK(app.game().player(b).cash==cash-25);
+        CHECK(app.game().completed_moves()==2);
+        if(timing==TransactionTiming::before_roll) CHECK(app.waiting_for_end_ack());
+        else CHECK(app.game().phase()==P::awaiting_turn_end);
+        REQUIRE(app.advance());drain(app);step(app);
+        CHECK_FALSE(app.waiting_for_end_ack());
+        CHECK(app.game().phase()==P::awaiting_roll);
+        CHECK(app.game().current_player()==a);
+        CHECK(app.game().completed_moves()==2);
+    }
+}
+
+TEST_CASE("Interactive purchase never auto-selects even at zero pacing","[app][flow]") {
+    for(bool auctions:{false,true}) {
+        SetupRules rules;rules.auctions_enabled=auctions;rules.advanced_controls_enabled=true;
+        auto g=setup(false,rules);start(g);g.advanced_set_next_throw(a,DiceRoll{1,2});
+        auto app=interactive(g);
+        REQUIRE(app.advance());drain(app);
+        const auto before=serialize_game(app.game());
+        for(int i=0;i<5;++i) {step(app);CHECK_FALSE(app.advance());}
+        CHECK(serialize_game(app.game())==before);
+        REQUIRE(app.submit(*decision_context(app.game()),{D::decline_purchase}));drain(app);
+        CHECK(app.game().phase()==(auctions?P::awaiting_auction:P::awaiting_turn_end));
+        CHECK_FALSE(app.game().property(g.board().at_position(3).id).owner);
+    }
+}
+
+TEST_CASE("Interactive historical tax choice is not automatic","[app][flow]") {
+    SetupRules rules;rules.advanced_controls_enabled=true;rules.income_tax_mode=IncomeTaxMode::choice;
+    auto g=setup(false,rules);start(g);
+    g.advanced_relocate(a,g.board().at_position(1).id);g.advanced_set_next_throw(a,DiceRoll{1,2});
+    auto app=interactive(g);REQUIRE(app.advance());drain(app);
+    const auto before=serialize_game(app.game());step(app);CHECK_FALSE(app.advance());
+    CHECK(serialize_game(app.game())==before);
+    REQUIRE(app.submit(*decision_context(app.game()),{D::tax_flat}));drain(app);
+    CHECK(app.game().phase()==P::awaiting_turn_end);
+}
+
+TEST_CASE("Interactive card event contains only the actual drawn card and resolves mandatory draw","[app][flow]") {
+    SetupRules rules;rules.advanced_controls_enabled=true;
+    rules.chance_deck={CardEdition::custom,ShuffleMode::cycle,{{1,"Test bank reward",CardAction::collect_bank,50,0,{}}}};
+    auto g=setup(false,rules);start(g);g.advanced_set_next_throw(a,DiceRoll{3,4});
+    auto app=interactive(g);REQUIRE(app.advance());drain(app);app.update(0);
+    const auto event=app.take_event();REQUIRE(event);REQUIRE(event->card);REQUIRE(event->card->card);
+    CHECK(event->action==D::draw_card);CHECK(event->card->card->description=="Test bank reward");
+    CHECK(app.game().player(a).cash==1550);
+    CHECK(app.game().phase()==P::awaiting_turn_end);
+}
+
+TEST_CASE("Interactive doubles resolve without ending the mover's turn","[app][flow]") {
+    SetupRules rules;rules.advanced_controls_enabled=true;
+    auto g=setup(false,rules);start(g);g.advanced_set_next_throw(a,DiceRoll{5,5});
+    auto app=interactive(g);REQUIRE(app.advance());drain(app);step(app);
+    CHECK(app.game().current_player()==a);CHECK(app.game().phase()==P::awaiting_roll);
+    CHECK_FALSE(app.waiting_for_end_ack());CHECK(app.game().consecutive_doubles()==1);
+}
+
+TEST_CASE("Pause and construction requests wait for safe boundaries and freeze progression","[app][flow]") {
+    SetupRules rules;rules.advanced_controls_enabled=true;rules.require_complete_group=false;
+    rules.require_even_building=false;
+    auto g=setup(true,rules);start(g);
+    (void)g.roll_movement(a,DiceRoll{1,2});g.purchase_landing(a,g.preview_purchase(a));end_window(g);
+    // The AI has an unresolved no-action landing. Human request must not
+    // affect that atomic landing, but can interrupt before the next roll.
+    g.advanced_relocate(b,g.board().at_position(17).id);
+    (void)g.roll_movement(b,DiceRoll{1,2});
+    auto app=interactive(g);
+    app.request_transaction(TransactionKind::construction);app.request_pause(true);
+    CHECK_FALSE(app.open_transaction());CHECK(app.pause_pending());
+    CHECK(app.transaction_actions(a).empty());
+    step(app);step(app);
+    CHECK(app.paused());CHECK(app.game().phase()==P::awaiting_turn_end);
+    const auto held=serialize_game(app.game());app.update(5000);CHECK(serialize_game(app.game())==held);
+    app.request_pause(false);
+    step(app);app.update(0);drain(app);app.update(0);
+    REQUIRE(app.open_transaction()==TransactionKind::construction);
+    CHECK(app.game().phase()==P::between_turns);
+    const auto deed=g.board().at_position(3).id;
+    REQUIRE(app.submit_transaction(a,{D::build,deed}));drain(app);
+    CHECK(app.game().property(deed).development_costs.size()==1);
+    const auto locked=serialize_game(app.game());app.update(10000);CHECK(serialize_game(app.game())==locked);
+    CHECK_FALSE(app.advance());
+    app.close_transaction();step(app);
+    CHECK(app.game().phase()==P::awaiting_roll);
+}
+
+TEST_CASE("Independent transaction timing and non-current human trade gate","[app][flow]") {
+    SetupRules rules;rules.construction_timing=TransactionTiming::before_roll;
+    rules.trade_timing=TransactionTiming::between_and_own_turn;
+    auto g=setup(true,rules);start(g);
+    (void)g.roll_movement(a,DiceRoll{1,2});g.purchase_landing(a,g.preview_purchase(a));
+    g.continue_turn(a);
+    REQUIRE(g.phase()==P::between_turns);
+    auto app=interactive(g);
+    CHECK(app.transaction_actors(TransactionKind::construction).empty());
+    CHECK(app.transaction_actors(TransactionKind::mortgage).empty());
+    CHECK(app.transaction_actors(TransactionKind::trade)==std::vector<PlayerId>{a});
+    app.request_transaction(TransactionKind::trade);
+    REQUIRE(app.open_transaction()==TransactionKind::trade);
+    TradeTerms terms;terms.proposer=a;terms.recipient=b;terms.offered.deeds={g.board().at_position(3).id};terms.requested.cash=100;
+    const auto preview=app.game().preview_trade(terms);
+    auto stale=preview;stale.accounts[0].cash_after+=1;
+    const auto before=serialize_game(app.game());
+    CHECK_FALSE(app.submit_trade(terms,stale));CHECK(serialize_game(app.game())==before);
+    REQUIRE(app.submit_trade(terms,preview));drain(app);
+    CHECK_FALSE(app.open_transaction());CHECK(app.game().phase()==P::awaiting_trade);
+    CHECK(app.game().pending_trade()->preview.terms==terms);
+}
+
+TEST_CASE("Transaction requests cannot enter an auction or change a protected bid","[app][flow]") {
+    auto g=setup();start(g);(void)g.roll_movement(a,DiceRoll{1,2});g.decline_landing(a);
+    auto app=interactive(g);app.request_transaction(TransactionKind::mortgage);
+    CHECK_FALSE(app.open_transaction());CHECK(app.transaction_actors(TransactionKind::mortgage).empty());
+    CHECK_FALSE(app.submit_transaction(a,{D::debt_mortgage,g.board().at_position(3).id}));
+    CHECK_FALSE(app.advance());
+    CHECK(app.game().phase()==P::awaiting_auction);
+}
+
+TEST_CASE("Interactive Speed Die destination remains an explicit decision","[app][flow]") {
+    SetupRules rules;rules.speed_die_enabled=true;rules.auctions_enabled=false;
+    rules.community_chest_deck={CardEdition::custom,ShuffleMode::cycle,
+        {{1,"Test forward to start",CardAction::forward,0,0,static_cast<SpaceId>(0),true}}};
+    auto g=setup(false,rules);start(g);
+    (void)g.roll_movement(a,DiceRoll{1,1});(void)g.draw_card(a);g.resolve_no_action_landing(a);
+    REQUIRE(g.speed_die_active(a));(void)g.roll_movement(a,DiceRoll{2,3},SpeedFace::bus);
+    auto app=interactive(g);
+    const auto before=serialize_game(app.game());step(app);CHECK_FALSE(app.advance());
+    CHECK(serialize_game(app.game())==before);
+    REQUIRE(app.submit(*decision_context(app.game()),{D::choose_speed_destination,g.board().at_position(3).id}));
+    drain(app);CHECK(app.game().phase()==P::awaiting_landing);
+}
+
+TEST_CASE("Interactive card choice waits for an explicit answer","[app][flow]") {
+    SetupRules rules;rules.advanced_controls_enabled=true;
+    rules.community_chest_deck={CardEdition::custom,ShuffleMode::cycle,{{1,"Test pay or chance",CardAction::pay_or_chance,10,0,{}}}};
+    auto g=setup(false,rules);start(g);g.advanced_set_next_throw(a,DiceRoll{1,1});
+    auto app=interactive(g);REQUIRE(app.advance());drain(app);step(app);
+    REQUIRE(app.game().phase()==P::awaiting_card_choice);
+    const auto before=serialize_game(app.game());step(app);CHECK_FALSE(app.advance());
+    CHECK(serialize_game(app.game())==before);
+    REQUIRE(app.submit(*decision_context(app.game()),{D::card_pay}));drain(app);
+    CHECK(app.game().player(a).cash==1490);
+}
+
+TEST_CASE("Interactive mortgage operation remains locked to a legal pre-roll human seat","[app][flow]") {
+    SetupRules rules;rules.advanced_controls_enabled=true;rules.construction_timing=TransactionTiming::between_and_own_turn;
+    auto g=setup(false,rules);start(g);
+    (void)g.roll_movement(a,DiceRoll{1,2});g.purchase_landing(a,g.preview_purchase(a));end_window(g);
+    g.advanced_relocate(b,g.board().at_position(17).id);(void)g.roll_movement(b,DiceRoll{1,2});g.resolve_no_action_landing(b);end_window(g);
+    auto app=interactive(g);const auto deed=g.board().at_position(3).id;
+    app.request_transaction(TransactionKind::mortgage);REQUIRE(app.open_transaction()==TransactionKind::mortgage);
+    CHECK_FALSE(app.submit_transaction(b,{D::debt_mortgage,deed}));
+    const auto cash=app.game().player(a).cash;
+    REQUIRE(app.submit_transaction(a,{D::debt_mortgage,deed}));drain(app);
+    REQUIRE(app.game().property(deed).mortgage_principal);
+    CHECK(app.game().player(a).cash==cash+30);
+    REQUIRE(app.submit_transaction(a,{D::redeem,deed}));drain(app);
+    CHECK_FALSE(app.game().property(deed).mortgage_principal);
+    CHECK(app.game().player(a).cash==cash-3);
+    app.close_transaction();CHECK(app.game().phase()==P::awaiting_roll);
+}
+
+TEST_CASE("Own-turn trade timing permits a human offer to the current AI, but before-roll-only does not","[app][flow]") {
+    for(auto timing:{TransactionTiming::before_roll,TransactionTiming::own_turn}) {
+        SetupRules rules;rules.construction_timing=TransactionTiming::before_roll;rules.trade_timing=timing;
+        auto g=setup(true,rules);start(g);
+        (void)g.roll_movement(a,DiceRoll{1,2});g.purchase_landing(a,g.preview_purchase(a));end_window(g);
+        REQUIRE(g.current_player()==b);REQUIRE(g.phase()==P::awaiting_roll);
+        auto app=interactive(g);app.request_transaction(TransactionKind::trade);
+        CHECK(app.open_transaction().has_value()==(timing==TransactionTiming::own_turn));
+        CHECK(app.transaction_actors(TransactionKind::construction).empty());
+        if(app.open_transaction()) {
+            TradeTerms terms;terms.proposer=a;terms.recipient=b;terms.offered.deeds={g.board().at_position(3).id};terms.requested.cash=50;
+            REQUIRE(app.submit_trade(terms,app.game().preview_trade(terms)));drain(app);
+            CHECK(app.game().phase()==P::awaiting_trade);
+        }
+    }
+}

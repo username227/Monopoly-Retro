@@ -377,6 +377,11 @@ public:
     // Close a fully resolved own-turn window or the between-turn window.
     // Between turns current_player() identifies the upcoming seat.
     void continue_turn(PlayerId id);
+    // Read-only legality of discretionary transaction windows. Individual
+    // asset/offer previews remain authoritative for the actual transaction.
+    [[nodiscard]] bool construction_window(PlayerId id) const;
+    [[nodiscard]] bool mortgage_window(PlayerId id) const;
+    [[nodiscard]] bool trade_window(PlayerId proposer, PlayerId recipient) const;
 
     // Every accepted command is atomic; forced rolls are a deterministic testing
     // hook. Player IDs and immutable state views are shared by all controllers.

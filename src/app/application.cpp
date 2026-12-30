@@ -125,12 +125,13 @@ std::optional<Money> visible_net_worth(const GameState& game, PlayerId player) {
     catch(const std::overflow_error&) { return std::nullopt; }
 }
 
-Controller::Controller(GameState game, Preferences preferences)
-    : game_(std::move(game)), preferences_(preferences) {}
+Controller::Controller(GameState game, Preferences preferences, TurnFlow flow)
+    : game_(std::move(game)), preferences_(preferences), flow_(flow) {}
 
 void Controller::replace_game(GameState game) {
     game_ = std::move(game);
     events_.clear();
+    end_ack_.reset();close_transaction();paused_=pause_requested_=false;
     skip_delay();
 }
 void Controller::skip_delay() noexcept {
@@ -150,7 +151,7 @@ std::optional<TokenPosition> Controller::displayed_token() const noexcept {
 bool Controller::ready() const noexcept { return events_.empty() && delay_ms_ == 0; }
 
 std::vector<DecisionAction> Controller::human_actions() const {
-    if (!ready()) return {};
+    if (!ready() || paused_ || transaction_open_ || end_ack_) return {};
     const auto context = decision_context(game_);
     if (!context || game_.player(context->actor).setup.controller != ControllerKind::human) return {};
     return decision_actions(game_);
@@ -161,6 +162,10 @@ bool Controller::submit(const DecisionContext& context, const DecisionAction& ac
         game_.player(context.actor).setup.controller != ControllerKind::human) return false;
     const auto actions = human_actions();
     if (std::find(actions.begin(), actions.end(), action) == actions.end()) return false;
+    return execute_human(context,action);
+}
+
+bool Controller::execute_human(const DecisionContext& context,const DecisionAction& action) {
     const auto before = snapshot(game_);
     auto next = game_; // Compound actions also remain transactional.
     AiStepPresentation details;
@@ -173,10 +178,15 @@ bool Controller::submit(const DecisionContext& context, const DecisionAction& ac
 void Controller::record(const Snapshot& before, std::optional<PlayerId> actor,
                         std::optional<DecisionKind> action, const AiStepPresentation& details,
                         bool auction) {
+    if(flow_==TurnFlow::interactive && game_.completed_moves()!=before.completed_moves &&
+       game_.phase()==P::awaiting_roll && before.turn_player && game_.current_player()!=before.turn_player &&
+       game_.player(*before.turn_player).setup.controller==ControllerKind::human)
+        end_ack_=*before.turn_player;
     // Host-only rent challenge timing must never be announced as a cheat.
     if (action == D::attempt_rent_cheat || action == D::challenge_rent_cheat)
         action = D::resolve_owned;
-    events_.push_back({actor, action, details.dice, details.movement, before, snapshot(game_)});
+    events_.push_back({actor, action, details.dice, details.movement, before, snapshot(game_),
+        action==D::draw_card||action==D::card_draw_chance?game_.last_card_draw():std::nullopt});
     delay_ms_ = delay_for(preferences_, auction);
     travel_.reset();
     const auto step=preferences_.animations?movement_step_ms(preferences_.speed):0;
@@ -201,7 +211,103 @@ void Controller::record(const Snapshot& before, std::optional<PlayerId> actor,
     }
 }
 
+bool Controller::safe_boundary() const noexcept {
+    return ready() && (transaction_boundary(game_.phase()) || game_.phase()==P::awaiting_start_order ||
+        game_.phase()==P::finished);
+}
+void Controller::request_pause(bool value) {
+    pause_requested_=value;
+    if(!value) paused_=false;
+    settle_host_requests();
+}
+void Controller::request_transaction(TransactionKind kind) {
+    if(transaction_open_||game_.phase()==P::finished) return;
+    transaction_request_=kind;
+    settle_host_requests();
+}
+void Controller::close_transaction() noexcept {
+    transaction_open_.reset();transaction_request_.reset();
+}
+std::vector<PlayerId> Controller::transaction_actors(TransactionKind kind) const {
+    std::vector<PlayerId> result;
+    if(!transaction_boundary(game_.phase()) || end_ack_) return result;
+    for(const auto& p:game_.players()) {
+        if(p.setup.controller!=ControllerKind::human || !p.active) continue;
+        const bool eligible=kind==TransactionKind::construction?game_.construction_window(p.id):
+            kind==TransactionKind::mortgage?game_.mortgage_window(p.id):
+            std::any_of(game_.players().begin(),game_.players().end(),
+                [&](const auto& peer){return game_.trade_window(p.id,peer.id);});
+        if(eligible) result.push_back(p.id);
+    }
+    return result;
+}
+void Controller::settle_host_requests() {
+    if(!safe_boundary()) return;
+    if(pause_requested_) paused_=true;
+    if(transaction_request_ && !transaction_open_ &&
+        !transaction_actors(*transaction_request_).empty()) transaction_open_=transaction_request_;
+    if(game_.phase()==P::finished) close_transaction();
+}
+std::vector<DecisionAction> Controller::transaction_actions(PlayerId actor) const {
+    std::vector<DecisionAction> result;
+    if(!transaction_open_ || *transaction_open_==TransactionKind::trade || !ready()) return result;
+    const auto actors=transaction_actors(*transaction_open_);
+    if(std::find(actors.begin(),actors.end(),actor)==actors.end()) return result;
+    for(const auto& space:game_.board().spaces()) {
+        if(!space.deed || game_.property(space.id).owner!=actor) continue;
+        const auto add=[&](D kind) {
+            DecisionAction action{kind,space.id};
+            try {
+                auto next=game_;AiStepPresentation details;
+                execute(next,actor,action,details);
+                result.push_back(action);
+            } catch(const std::logic_error&) {} catch(const std::overflow_error&) {}
+        };
+        if(*transaction_open_==TransactionKind::construction) {add(D::build);add(D::debt_sell);}
+        else {add(D::debt_mortgage);add(D::redeem);}
+    }
+    return result;
+}
+bool Controller::submit_transaction(PlayerId actor,const DecisionAction& action) {
+    const auto offered=transaction_actions(actor);
+    if(std::find(offered.begin(),offered.end(),action)==offered.end()) return false;
+    const auto before=snapshot(game_);
+    auto next=game_;AiStepPresentation details;execute(next,actor,action,details);
+    game_=std::move(next);record(before,actor,action.kind,details,false);
+    // A modal confirmation is immediate; keep the event, not a presentation delay.
+    skip_delay();return true;
+}
+bool Controller::submit_trade(const TradeTerms& terms,const TradePreview& confirmed) {
+    if(transaction_open_!=TransactionKind::trade || !ready()) return false;
+    const auto actors=transaction_actors(TransactionKind::trade);
+    if(std::find(actors.begin(),actors.end(),terms.proposer)==actors.end() ||
+        !game_.trade_window(terms.proposer,terms.recipient)) return false;
+    const auto before=snapshot(game_);auto next=game_;
+    try {next.propose_trade(terms,confirmed);}
+    catch(const std::logic_error&) {return false;} catch(const std::overflow_error&) {return false;}
+    game_=std::move(next);close_transaction();record(before,terms.proposer,D::trade_propose,{},false);
+    return true;
+}
+bool Controller::advance() {
+    if(paused_||transaction_open_) return false;
+    if(!ready()) {
+        if(!auction_phase(game_.phase())) skip_delay();
+        return false;
+    }
+    if(end_ack_) {end_ack_.reset();settle_host_requests();return true;}
+    const auto context=decision_context(game_);
+    if(!context) return false;
+    const auto actions=human_actions();
+    const auto it=std::find_if(actions.begin(),actions.end(),[](const auto& a) {
+        return a.kind==D::roll_order||a.kind==D::roll_movement||a.kind==D::continue_turn||
+            a.kind==D::resolve_owned;
+    });
+    return it!=actions.end()&&submit(*context,*it);
+}
+
 void Controller::update(std::uint64_t elapsed_ms) {
+    settle_host_requests();
+    if(paused_||transaction_open_) return;
     delay_ms_ -= std::min(delay_ms_, elapsed_ms);
     if(travel_) {
         const auto duration=travel_->step_ms*(travel_->frames.size()-1);
@@ -217,8 +323,30 @@ void Controller::update(std::uint64_t elapsed_ms) {
         return;
     }
     if (!ready()) return;
+    settle_host_requests();
+    if(paused_||transaction_open_||end_ack_) return;
     const auto context = decision_context(game_);
-    if (!context || game_.player(context->actor).setup.controller == ControllerKind::human) return;
+    if (!context) return;
+    if(game_.player(context->actor).setup.controller==ControllerKind::human) {
+        if(flow_!=TurnFlow::interactive) return;
+        // Only mandatory actions. Never auto-answer purchase, historical tax,
+        // card choice, bidding, trade, destination, jail options or cheating.
+        const auto phase=context->phase;
+        if(phase!=P::awaiting_landing && phase!=P::between_turns &&
+           phase!=P::awaiting_debt && phase!=P::awaiting_jail_fine) return;
+        const auto actions=decision_actions(game_);
+        const bool cheat=std::any_of(actions.begin(),actions.end(),[](const auto& a){return a.kind==D::attempt_rent_cheat;});
+        const auto found=std::find_if(actions.begin(),actions.end(),[&](const auto& a) {
+            return a.kind==D::resolve_space||a.kind==D::draw_card||a.kind==D::resolve_tax||
+                (a.kind==D::resolve_owned&&!cheat)||a.kind==D::debt_pay||
+                (a.kind==D::continue_turn&&phase==P::between_turns);
+        });
+        if(found!=actions.end()) {
+            (void)execute_human(*context,*found);
+            if(phase==P::between_turns) skip_delay(); // no additional user press or visual delay
+        }
+        return;
+    }
     AiStepPresentation details;
     if (const auto action = step_ai(game_, &details))
         record(before, context->actor, action->kind, details, auction_phase(context->phase));
