@@ -331,19 +331,19 @@ void Controller::update(std::uint64_t elapsed_ms) {
         if(flow_!=TurnFlow::interactive) return;
         // Only mandatory actions. Never auto-answer purchase, historical tax,
         // card choice, bidding, trade, destination, jail options or cheating.
-        const auto phase=context->phase;
-        if(phase!=P::awaiting_landing && phase!=P::between_turns &&
-           phase!=P::awaiting_debt && phase!=P::awaiting_jail_fine) return;
+        const auto decision_phase=context->phase;
+        if(decision_phase!=P::awaiting_landing && decision_phase!=P::between_turns &&
+           decision_phase!=P::awaiting_debt && decision_phase!=P::awaiting_jail_fine) return;
         const auto actions=decision_actions(game_);
         const bool cheat=std::any_of(actions.begin(),actions.end(),[](const auto& a){return a.kind==D::attempt_rent_cheat;});
         const auto found=std::find_if(actions.begin(),actions.end(),[&](const auto& a) {
             return a.kind==D::resolve_space||a.kind==D::draw_card||a.kind==D::resolve_tax||
                 (a.kind==D::resolve_owned&&!cheat)||a.kind==D::debt_pay||
-                (a.kind==D::continue_turn&&phase==P::between_turns);
+                (a.kind==D::continue_turn&&decision_phase==P::between_turns);
         });
         if(found!=actions.end()) {
             (void)execute_human(*context,*found);
-            if(phase==P::between_turns) skip_delay(); // no additional user press or visual delay
+            if(decision_phase==P::between_turns) skip_delay(); // no additional user press or visual delay
         }
         return;
     }
