@@ -94,6 +94,7 @@ public:
     [[nodiscard]] std::optional<TransactionKind> transaction_request() const noexcept { return transaction_request_; }
     [[nodiscard]] std::optional<TransactionKind> open_transaction() const noexcept { return transaction_open_; }
     [[nodiscard]] std::vector<PlayerId> transaction_actors(TransactionKind kind) const;
+    [[nodiscard]] std::optional<std::string> transaction_error(PlayerId actor,const DecisionAction& action) const;
     [[nodiscard]] std::vector<DecisionAction> transaction_actions(PlayerId actor) const;
     [[nodiscard]] bool submit_transaction(PlayerId actor,const DecisionAction& action);
     [[nodiscard]] bool submit_trade(const TradeTerms& terms,const TradePreview& confirmed);

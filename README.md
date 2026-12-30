@@ -28,7 +28,7 @@ The setup command stops before starting-order rolls. The seeded start command ro
 
 Tests use Catch2 v3.8.1 or a compatible newer v3 installation. If unavailable, CMake fetches the pinned v3.8.1 commit. Use `-DPROPERTY_GAME_FETCH_CATCH2=OFF` to require an existing installation or `-DBUILD_TESTING=OFF` to build only the engine and CLI without a test dependency. CI exercises Linux and Windows Debug and Release builds with warnings treated as errors in first-party targets.
 
-To build the SDL3 application explicitly, pass `-DPROPERTY_GAME_BUILD_GUI=ON` to CMake and run `monopoly-gui` (or `./build/monopoly-gui`). On Arch Linux the development `PKGBUILD` builds and installs `monopoly-git` including the CLI, GUI and simulator. The package recipe defaults to the 5.1 branch and SSH access to the private repository. See [checkpoint 5.1](docs/phase-5-checkpoint-5.1.md) for controls, manual acceptance and the strategic trade-initiation calibration.
+To build the SDL3 application explicitly, pass `-DPROPERTY_GAME_BUILD_GUI=ON` to CMake and run `monopoly-gui` (or `./build/monopoly-gui`). On Arch Linux the development `PKGBUILD` builds and installs `monopoly-git` including the CLI, GUI and simulator. The package recipe defaults to the 5.6 property-management branch and SSH access to the Monopoly-Retro repository. See [checkpoint 5.1](docs/phase-5-checkpoint-5.1.md) for controls, manual acceptance and the strategic trade-initiation calibration.
 
 ## Structure
 

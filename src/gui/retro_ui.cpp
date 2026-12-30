@@ -112,7 +112,7 @@ bool Ui::checkbox(std::string_view id,SDL_FRect r,std::string_view label,bool& v
     return changed;
 }
 bool Ui::list(std::string_view id,SDL_FRect r,const std::vector<std::string>& items,
-              std::size_t& selected,std::size_t& offset,bool* activated) {
+              std::size_t& selected,std::size_t& offset,bool* activated,const std::vector<bool>* enabled) {
     if(activated) *activated=false;
     const auto old=selected;
     const auto rows=static_cast<std::size_t>(std::max(1.0F,std::floor((r.h-4)/22)));
@@ -143,7 +143,7 @@ bool Ui::list(std::string_view id,SDL_FRect r,const std::vector<std::string>& it
     for(std::size_t i=offset;i<items.size() && i<offset+rows;++i) {
         const float y=r.y+2+static_cast<float>(i-offset)*22;
         if(i==selected) fill({r.x+2,y,r.w-4,21},colors().border);
-        text(r.x+7,y+7,items[i],i==selected?colors().selected_ink:colors().ink,static_cast<int>((r.w-14)/8));
+        text(r.x+7,y+7,items[i],enabled&&!(*enabled)[i]?colors().muted:i==selected?colors().selected_ink:colors().ink,static_cast<int>((r.w-14)/8));
     }
     if(interactive_ && (focused(id)||contains(r,mouse_x_,mouse_y_))) help_=items[selected];
     return selected!=old;

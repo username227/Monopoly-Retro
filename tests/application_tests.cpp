@@ -449,3 +449,38 @@ TEST_CASE("Own-turn trade timing permits a human offer to the current AI, but be
         }
     }
 }
+
+TEST_CASE("Purchase financing holds the landing and exposes only authorized mortgages","[app][flow]") {
+    SetupRules rules;rules.advanced_controls_enabled=true;rules.auctions_enabled=true;
+    auto g=setup(false,rules);start(g);
+    const auto rail=g.board().at_position(5).id;
+    const auto target=g.board().at_position(8).id;
+    (void)g.roll_movement(a,DiceRoll{2,3});g.purchase_landing(a,g.preview_purchase(a));end_window(g);
+    (void)g.roll_movement(b,DiceRoll{1,2});g.purchase_landing(b,g.preview_purchase(b));end_window(g);
+    g.advanced_set_cash(a,50);
+    (void)g.roll_movement(a,DiceRoll{1,2});
+    REQUIRE(g.pending_landing()->space==target);
+    REQUIRE_FALSE(g.can_purchase_landing(a));
+    auto app=interactive(g);
+    const auto before=serialize_game(app.game());
+    CHECK(app.transaction_actors(TransactionKind::construction).empty());
+    CHECK(app.transaction_actors(TransactionKind::trade).empty());
+    CHECK(app.transaction_actors(TransactionKind::mortgage)==std::vector<PlayerId>{a});
+    app.request_transaction(TransactionKind::mortgage);
+    REQUIRE(app.open_transaction()==TransactionKind::mortgage);
+    CHECK(serialize_game(app.game())==before);
+    CHECK_FALSE(app.submit_transaction(b,{D::debt_mortgage,g.board().at_position(3).id}));
+    CHECK_FALSE(app.submit_transaction(a,{D::build,rail}));
+    REQUIRE(app.submit_transaction(a,{D::debt_mortgage,rail}));drain(app);
+    CHECK(app.game().player(a).cash==150);
+    CHECK(app.game().can_purchase_landing(a));
+    CHECK(app.transaction_error(a,{D::redeem,rail}).has_value());
+    CHECK(app.transaction_error(a,{D::debt_mortgage,rail}).has_value());
+    const auto funded=serialize_game(app.game());
+    app.update(10000);CHECK_FALSE(app.advance());
+    app.close_transaction();step(app);
+    CHECK(serialize_game(app.game())==funded);
+    CHECK(app.game().pending_landing()->space==target);
+    REQUIRE(app.submit(*decision_context(app.game()),{D::purchase}));drain(app);
+    CHECK(app.game().property(target).owner==a);
+}

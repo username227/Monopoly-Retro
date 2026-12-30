@@ -230,11 +230,13 @@ void Controller::close_transaction() noexcept {
 }
 std::vector<PlayerId> Controller::transaction_actors(TransactionKind kind) const {
     std::vector<PlayerId> result;
-    if(!transaction_boundary(game_.phase()) || end_ack_) return result;
+    const bool purchase_finance=kind==TransactionKind::mortgage &&
+        game_.phase()==P::awaiting_landing && game_.financing_player().has_value();
+    if((!transaction_boundary(game_.phase()) && !purchase_finance) || end_ack_) return result;
     for(const auto& p:game_.players()) {
         if(p.setup.controller!=ControllerKind::human || !p.active) continue;
         const bool eligible=kind==TransactionKind::construction?game_.construction_window(p.id):
-            kind==TransactionKind::mortgage?game_.mortgage_window(p.id):
+            kind==TransactionKind::mortgage?(purchase_finance?game_.financing_player()==p.id:game_.mortgage_window(p.id)):
             std::any_of(game_.players().begin(),game_.players().end(),
                 [&](const auto& peer){return game_.trade_window(p.id,peer.id);});
         if(eligible) result.push_back(p.id);
@@ -242,26 +244,36 @@ std::vector<PlayerId> Controller::transaction_actors(TransactionKind kind) const
     return result;
 }
 void Controller::settle_host_requests() {
-    if(!safe_boundary()) return;
-    if(pause_requested_) paused_=true;
-    if(transaction_request_ && !transaction_open_ &&
+    if(safe_boundary() && pause_requested_) paused_=true;
+    if(ready() && transaction_request_ && !transaction_open_ &&
         !transaction_actors(*transaction_request_).empty()) transaction_open_=transaction_request_;
     if(game_.phase()==P::finished) close_transaction();
+}
+std::optional<std::string> Controller::transaction_error(PlayerId actor,const DecisionAction& action) const {
+    if(!transaction_open_ || !ready() || !action.space) return "Transaction unavailable";
+    const auto actors=transaction_actors(*transaction_open_);
+    if(std::find(actors.begin(),actors.end(),actor)==actors.end()) return "Player cannot transact now";
+    const bool construction=*transaction_open_==TransactionKind::construction;
+    const bool mortgage=*transaction_open_==TransactionKind::mortgage;
+    if(!(construction&&(action.kind==D::build||action.kind==D::debt_sell)) &&
+       !(mortgage&&(action.kind==D::debt_mortgage||(action.kind==D::redeem&&game_.phase()!=P::awaiting_landing))))
+        return "Operation unavailable in this window";
+    try {
+        if(game_.property(*action.space).owner!=actor) return "Not an owned property";
+        auto next=game_;AiStepPresentation details;
+        execute(next,actor,action,details);
+        return std::nullopt;
+    } catch(const std::logic_error& e) {return e.what();}
+      catch(const std::overflow_error& e) {return e.what();}
 }
 std::vector<DecisionAction> Controller::transaction_actions(PlayerId actor) const {
     std::vector<DecisionAction> result;
     if(!transaction_open_ || *transaction_open_==TransactionKind::trade || !ready()) return result;
-    const auto actors=transaction_actors(*transaction_open_);
-    if(std::find(actors.begin(),actors.end(),actor)==actors.end()) return result;
     for(const auto& space:game_.board().spaces()) {
         if(!space.deed || game_.property(space.id).owner!=actor) continue;
         const auto add=[&](D kind) {
             DecisionAction action{kind,space.id};
-            try {
-                auto next=game_;AiStepPresentation details;
-                execute(next,actor,action,details);
-                result.push_back(action);
-            } catch(const std::logic_error&) {} catch(const std::overflow_error&) {}
+            if(!transaction_error(actor,action)) result.push_back(action);
         };
         if(*transaction_open_==TransactionKind::construction) {add(D::build);add(D::debt_sell);}
         else {add(D::debt_mortgage);add(D::redeem);}
@@ -269,8 +281,7 @@ std::vector<DecisionAction> Controller::transaction_actions(PlayerId actor) cons
     return result;
 }
 bool Controller::submit_transaction(PlayerId actor,const DecisionAction& action) {
-    const auto offered=transaction_actions(actor);
-    if(std::find(offered.begin(),offered.end(),action)==offered.end()) return false;
+    if(transaction_error(actor,action)) return false;
     const auto before=snapshot(game_);
     auto next=game_;AiStepPresentation details;execute(next,actor,action,details);
     game_=std::move(next);record(before,actor,action.kind,details,false);

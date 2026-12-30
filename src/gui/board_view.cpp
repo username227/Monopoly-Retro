@@ -79,14 +79,58 @@ void tokens(Ui& ui,SDL_FRect area,const GameState& game,SpaceId id,std::optional
         token(ui,slots[i],seat,moving&&moving->player==player.id?moving->jailed:player.jailed,appearance);
     }
 }
+// Small original isometric-style pieces: bright roof, shadowed side,
+// contrasting outline, and a wide hotel body with two windows.
+void building(Ui& ui,SDL_FRect r,bool is_hotel) {
+    const auto base=is_hotel?hotel_red:house_green;
+    const auto dark=mix(base,background,0.72F),shade=mix(base,background,0.42F);
+    const auto light=mix(base,white,0.52F);
+    const float d=r.w*0.22F,roof=r.h*0.40F,front=r.w-d;
+    ui.fill({r.x,r.y+roof,r.w,r.h-roof},dark);
+    ui.fill({r.x+0.7F,r.y+roof,front-1.0F,r.h-roof-0.8F},base);
+    ui.fill({r.x+front,r.y+roof,d-0.5F,r.h-roof-0.8F},shade);
+    // Pitched front roof and receding roof plane, rasterized in screen rows.
+    const int rows=std::max(2,static_cast<int>(std::ceil(roof)));
+    for(int row=0;row<rows;++row) {
+        const float t=static_cast<float>(row+1)/static_cast<float>(rows);
+        const float yy=r.y+roof*static_cast<float>(row)/static_cast<float>(rows);
+        const float xx=r.x+front*(1-t)/2;
+        const float width=front*t;
+        const float step=roof/static_cast<float>(rows)+0.15F;
+        ui.fill({xx,yy,width+d,step},dark);
+        ui.fill({xx+0.5F,yy,width-0.5F>0?width-0.5F:width,step},light);
+        ui.fill({xx+width,yy,d-0.5F,step},shade);
+    }
+    if(r.h>=9&&front>=5) {
+        const float window=std::max(1.0F,front*0.19F);
+        ui.fill({r.x+front*0.23F,r.y+roof+(r.h-roof)*0.34F,window,window},dark);
+        if(is_hotel) ui.fill({r.x+front*0.62F,r.y+roof+(r.h-roof)*0.34F,window,window},dark);
+    }
+}
 void buildings(Ui& ui,SDL_FRect area,const GameState& game,const PropertyState& p) {
     if(p.development_costs.empty()) return;
-    if(hotel(game,p)) {const auto w=std::min(area.w,16.0F);ui.fill({area.x+(area.w-w)/2,area.y,w,area.h},hotel_red);
-        ui.outline({area.x+(area.w-w)/2,area.y,w,area.h},white);return;}
-    const auto count=p.development_costs.size();
-    const float w=std::min(8.0F,area.w/static_cast<float>(count)-1);
-    const float start=area.x+(area.w-static_cast<float>(count)*(w+1)+1)/2;
-    for(std::size_t i=0;i<count;++i) ui.fill({start+static_cast<float>(i)*(w+1),area.y,w,area.h},house_green);
+    const bool is_hotel=hotel(game,p);
+    const auto count=is_hotel?std::size_t{1}:p.development_costs.size();
+    const float aspect=is_hotel?1.75F:1.0F;
+    std::size_t best_cols=1;
+    float best_h=0;
+    for(std::size_t cols=1;cols<=count;++cols) {
+        const auto rows=(count+cols-1)/cols;
+        const float h=std::min({is_hotel?17.0F:14.0F,area.h/static_cast<float>(rows)-1,
+            (area.w/static_cast<float>(cols)-1)/aspect});
+        if(h>best_h) {best_cols=cols;best_h=h;}
+    }
+    if(best_h<=2) return;
+    const auto rows=(count+best_cols-1)/best_cols;
+    const float stride_x=best_h*aspect+1,stride_y=best_h+1;
+    const float start_y=area.y+(area.h-static_cast<float>(rows)*stride_y+1)/2;
+    for(std::size_t i=0;i<count;++i) {
+        const auto row=i/best_cols,col=i%best_cols;
+        const auto in_row=std::min(best_cols,count-row*best_cols);
+        const float start_x=area.x+(area.w-static_cast<float>(in_row)*stride_x+1)/2;
+        building(ui,{start_x+static_cast<float>(col)*stride_x,start_y+static_cast<float>(row)*stride_y,
+            best_h*aspect,best_h},is_hotel);
+    }
 }
 }
 BoardLayout board_layout(Canvas canvas) {
@@ -340,23 +384,21 @@ std::optional<SpaceId> draw_board(Ui& ui,const BoardLayout& layout,const GameSta
             tokens(ui,{r.x+r.w*0.45F,r.y+3,r.w*0.53F,half-4},game,space.id,true,moving,appearance);
             tokens(ui,{r.x+r.w*0.45F,r.y+half+2,r.w*0.53F,half-4},game,space.id,false,moving,appearance);
         } else if(side) {
-            if(space.deed) ui.fill({r.x+2,r.y+2,5,r.h-4},group_color(space.deed->group));
+            const float band=space.kind==SpaceKind::street?std::clamp(r.h*0.60F,18.0F,27.0F):space.deed?5.0F:0.0F;
+            if(space.deed) ui.fill({r.x+2,r.y+2,band,r.h-4},group_color(space.deed->group));
+            if(property&&!property->development_costs.empty()) buildings(ui,{r.x+3,r.y+3,band-2,r.h-6},game,*property);
             const float token_width=31;
-            fit_text(ui,{r.x+9,r.y+2,r.w-token_width-12,r.h-4-(property&&!property->development_costs.empty()?4.0F:0.0F)},space.name,text_color);
+            fit_text(ui,{r.x+4+band,r.y+2,r.w-token_width-band-8,r.h-4},space.name,text_color);
             tokens(ui,{r.x+r.w-token_width-2,r.y+2,token_width,r.h-4},game,space.id,{},moving,appearance);
-            if(property&&!property->development_costs.empty())
-                buildings(ui,{r.x+9,r.y+r.h-5,r.w-token_width-12,3},game,*property);
         } else {
-            const float band=space.deed?5.0F:0.0F;
+            const float band=space.kind==SpaceKind::street?std::clamp(r.h*0.18F,13.0F,19.0F):space.deed?5.0F:0.0F;
             if(space.deed) ui.fill({r.x+2,r.y+2,r.w-4,band},group_color(space.deed->group));
+            if(property&&!property->development_costs.empty()) buildings(ui,{r.x+3,r.y+3,r.w-6,band-2},game,*property);
             const float reserved=property?13.0F:0.0F;
             constexpr float token_strip=29.0F;
             fit_text(ui,{r.x+3,r.y+2+band,r.w-6,r.h-band-reserved-token_strip-7},space.name,text_color,true);
-            if(property) {
-                if(property->development_costs.empty())
-                    fit_text(ui,{r.x+3,r.y+r.h-token_strip-15,r.w-6,11},money(game,space.deed->price),text_color,true);
-                else buildings(ui,{r.x+4,r.y+r.h-token_strip-14,r.w-8,8},game,*property);
-            }
+            if(property)
+                fit_text(ui,{r.x+3,r.y+r.h-token_strip-15,r.w-6,11},money(game,space.deed->price),text_color,true);
             tokens(ui,{r.x+3,r.y+r.h-token_strip-2,r.w-6,token_strip},game,space.id,{},moving,appearance);
         }
         if(selected==space.id||picked==space.id) ui.outline(inset(r,2),accent);

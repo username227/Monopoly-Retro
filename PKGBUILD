@@ -1,16 +1,16 @@
 # Maintainer: Property Trading project
 # Override _branch in your local copy to test a development branch.
-_branch='phase-5/5.5-turn-progression'
+_branch='phase-5/5.6-property-management'
 pkgname=monopoly-git
 pkgver=0.1.0
 pkgrel=1
 pkgdesc='Native Monopoly-style game with SDL3 graphical application'
 arch=('x86_64')
-url='https://github.com/username227/Monopoly-DOS-RE'
+url='https://github.com/username227/Monopoly-Retro'
 depends=('glibc' 'gcc-libs' 'sdl3')
 makedepends=('git' 'cmake' 'ninja' 'catch2')
 conflicts=('property-trading-git')
-source=("property-trading::git+ssh://git@github.com/username227/Monopoly-DOS-RE.git#branch=${_branch}")
+source=("property-trading::git+ssh://git@github.com/username227/Monopoly-Retro.git#branch=${_branch}")
 sha256sums=('SKIP')
 
 pkgver() {
