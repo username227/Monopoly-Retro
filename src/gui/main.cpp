@@ -628,13 +628,19 @@ struct Shell {
             transaction_actor=std::min(transaction_actor,actors.size()-1);
             std::vector<std::string> names;
             for(const auto actor:actors) names.push_back(game.player(actor).setup.name);
-            if(ui.cycle("trade-actor",{x,y,half,25},names,transaction_actor,names.size()>1)) reset_trade_draft();
+            const auto select_seat=[&](std::string_view id,SDL_FRect rect,const std::vector<std::string>& choices,std::size_t& index) {
+                if(choices.size()>1) return ui.cycle(id,rect,choices,index);
+                ui.fill(rect,colors.control);ui.outline(rect);
+                retro::fit_text(ui,{rect.x+7,rect.y+2,rect.w-14,rect.h-4},choices.front(),colors.ink);
+                return false;
+            };
+            if(select_seat("trade-actor",{x,y,half,25},names,transaction_actor)) reset_trade_draft();
             const auto actor=actors[transaction_actor];
             std::vector<PlayerId> peers;std::vector<std::string> peer_names;
             for(const auto& p:game.players()) if(game.trade_window(actor,p.id)) {peers.push_back(p.id);peer_names.push_back(p.setup.name);}
             if(peers.empty()) {close();return;}
             trade_peer=std::min(trade_peer,peers.size()-1);
-            if(ui.cycle("trade-peer",{right,y,half,25},peer_names,trade_peer,peers.size()>1)) {
+            if(select_seat("trade-peer",{right,y,half,25},peer_names,trade_peer)) {
                 const auto selected_peer=trade_peer;reset_trade_draft();trade_peer=selected_peer;
             }
             if(trade_draft.proposer!=actor||trade_draft.recipient!=peers[trade_peer]) {
@@ -711,7 +717,7 @@ struct Shell {
                 for(const auto& card:player.jail_cards)
                     labels.push_back((std::find(bundle.jail_cards.begin(),bundle.jail_cards.end(),card)!=bundle.jail_cards.end()?"[X] ":"[ ] ")+card_label(card));
                 bool activate=false;
-                const float list_top=top+69,list_height=std::max(48.0F,footer-list_top-65);
+                const float list_top=top+69,list_height=std::max(48.0F,footer-list_top-96);
                 (void)ui.list(control+"-assets",{left,list_top,half,list_height},labels,selected,offset,&activate);
                 const float toggle_y=list_top+list_height+3;
                 if((ui.button(control+"-toggle",{left,toggle_y,half,24},"Add/remove selected",!labels.empty())||activate)&&selected<labels.size()) {
