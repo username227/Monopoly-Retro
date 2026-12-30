@@ -1,5 +1,6 @@
 #include "property_game/acquisition_ai.hpp"
 #include "ai_strategy.hpp"
+#include "finance_math.hpp"
 
 #include <algorithm>
 #include <limits>
@@ -214,8 +215,8 @@ AcquisitionEvaluation evaluate_acquisition(const AcquisitionOpportunity& f,
     if(f.wealth_horizon && (tuning.style==detail::AiStyle::normal || tuning.style==detail::AiStyle::hard))
         value=std::min(value,f.list_price);
     const auto reserve=reserve_from_facts(f,tuning);
-    // Do not pledge future development refunds or speculative mortgages to
-    // finance a bid. Actual preview needs to preserve the reserve as well.
+    // Do not count speculative collateral or future development refunds as cash.
+    // The funding planner evaluates actual staged mortgages before committing.
     const auto ceiling=std::min(positive_difference(value,f.redistribution_loss),
         positive_difference(f.cash,reserve));
     const bool acceptable=f.offered_price && f.cash_after && value>=f.redistribution_loss &&
@@ -267,6 +268,98 @@ std::optional<DecisionAction> RuleBasedAcquisitionPolicy::choose_with_acquisitio
     return std::nullopt;
 }
 
+namespace {
+// Cost of interrupting existing income and delaying development. Use the
+// actual portfolio rent change, including the other railroads/utilities,
+// rather than ranking collateral solely by its face value.
+Money mortgage_cost(const GameState& before,const GameState& after,PlayerId actor,
+                    const SpaceDefinition& source,const AcquisitionOpportunity& target) {
+    auto cost=after.property(source.id).mortgage_interest_due;
+    const auto group=source.deed->group;
+    const auto dice=before.rules().dice_sides+1U;
+    unsigned owned=0,total=0;
+    for(const auto& member:before.board().spaces()) {
+        if(!member.deed || member.deed->group!=group) continue;
+        ++total;
+        if(before.property(member.id).owner!=actor) continue;
+        ++owned;
+        cost=sat_add(cost,positive_difference(before.quote_ordinary_rent(member.id,dice),
+            after.quote_ordinary_rent(member.id,dice)));
+    }
+    // A mortgage on a complete street group (or on the group this purchase
+    // completes) also blocks construction until redeemed. Preserve that
+    // development option unless the new acquisition is worth the sacrifice.
+    if(source.kind==SpaceKind::street && (owned==total ||
+       (group==target.group && target.own_group_count+1U==target.group_size)))
+        cost=sat_add(cost,percentage(source.deed->mortgage_value,50));
+    return cost;
+}
+
+struct FundedAcquisition {
+    GameState next;
+    DecisionAction action;
+};
+
+// Plan on copies, never mortgage merely in the hope of a future purchase.
+// Try legal collateral individually, then extend the lowest-cost-per-dollar
+// plan until the exact purchase/bid is viable. Stop at the first viable
+// funding level; there is no random threshold or fixed number of mortgages.
+std::optional<FundedAcquisition> fund_acquisition(const GameState& game,const DecisionContext& context) {
+    const auto actor=context.actor;
+    const auto& player=game.player(actor);
+    if(!player.personality || player.advanced.stupid) return std::nullopt;
+    const auto original=acquisition_opportunity(game);
+    if(!original || !original->offered_price || *original->offered_price==0) return std::nullopt;
+    const auto price=*original->offered_price;
+    const auto valuation=evaluate_acquisition(*original,*player.personality,player.advanced);
+    if(price>=valuation.strategic_value) return std::nullopt;
+    const auto budget=valuation.strategic_value-price;
+    auto staged=game;
+    Money spent=0;
+    for(;;) {
+        struct Candidate { GameState next; Money cost; Money advance; };
+        std::optional<Candidate> best;
+        std::optional<Candidate> funded;
+        for(const auto& source:game.board().spaces()) {
+            if(!source.deed || staged.property(source.id).owner!=actor ||
+               staged.property(source.id).mortgage_principal || !source.deed->mortgage_value) continue;
+            try {
+                auto next=staged;
+                next.mortgage(actor,source.id);
+                const auto advance=source.deed->mortgage_value;
+                const auto cost=sat_add(spent,mortgage_cost(staged,next,actor,source,*original));
+                if(cost>budget) continue;
+                const auto opportunity=acquisition_opportunity(next);
+                if(!opportunity) continue;
+                auto facts=*opportunity;
+                facts.redistribution_loss=sat_add(facts.redistribution_loss,cost);
+                if(evaluate_acquisition(facts,*player.personality,player.advanced).acceptable) {
+                    if(!funded || cost<funded->cost || (cost==funded->cost && advance<funded->advance))
+                        funded=Candidate{std::move(next),cost,advance};
+                    continue;
+                }
+                // Compare marginal cost per dollar without overflowing
+                // custom-board currency values. Board order breaks ties.
+                if(!best || detail::greater_ratio(best->cost-spent,best->advance,cost-spent,advance))
+                    best=Candidate{std::move(next),cost,advance};
+            } catch(const std::logic_error&) {} catch(const std::overflow_error&) {}
+        }
+        if(funded) {
+            auto next=std::move(funded->next);
+            if(context.phase==TurnPhase::awaiting_landing) {
+                next.purchase_landing(actor,next.preview_purchase(actor));
+                return FundedAcquisition{std::move(next),{DecisionKind::purchase}};
+            }
+            next.bid(actor,price,next.preview_bid(actor,price));
+            return FundedAcquisition{std::move(next),{DecisionKind::auction_minimum_bid,{},price}};
+        }
+        if(!best) return std::nullopt;
+        spent=best->cost;
+        staged=std::move(best->next);
+    }
+}
+}
+
 std::optional<DecisionAction> step_ai_acquisition(GameState& game) {
     const auto context=decision_context(game);
     if(!context || (context->phase!=TurnPhase::awaiting_landing && context->phase!=TurnPhase::awaiting_auction))
@@ -274,6 +367,12 @@ std::optional<DecisionAction> step_ai_acquisition(GameState& game) {
     const auto choice=choose_ai_action(game,RuleBasedAcquisitionPolicy{});
     if(!choice) return std::nullopt;
     const auto actor=context->actor;
+    if(choice->kind==DecisionKind::decline_purchase || choice->kind==DecisionKind::auction_pass) {
+        if(auto funded=fund_acquisition(game,*context)) {
+            game=std::move(funded->next);
+            return funded->action;
+        }
+    }
     switch(choice->kind) {
     case DecisionKind::purchase: game.purchase_landing(actor,game.preview_purchase(actor)); break;
     case DecisionKind::decline_purchase: game.decline_landing(actor); break;

@@ -615,6 +615,16 @@ struct Shell {
                     trade_explanation=player.setup.name+": "+reason;
                 }
             }
+            if(event->actor&&(event->action==D::purchase||event->action==D::auction_minimum_bid)) {
+                for(const auto& property:event->after.properties) {
+                    if(property.owner!=event->actor||!property.mortgaged) continue;
+                    const auto old=std::find_if(event->before.properties.begin(),event->before.properties.end(),
+                        [&](const auto& p){return p.space==property.space;});
+                    if(old!=event->before.properties.end()&&!old->mortgaged)
+                        add_log(controller.game().player(*event->actor).setup.name+": Mortgage "+
+                            controller.game().board().by_id(property.space).name);
+                }
+            }
             add_log(std::move(entry));
             for(const auto& after:event->after.players) {
                 const auto before=std::find_if(event->before.players.begin(),event->before.players.end(),

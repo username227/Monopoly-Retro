@@ -371,3 +371,85 @@ TEST_CASE("Contested auction AI uses a funded strategic raise above the minimum"
     CHECK(step_ai_acquisition(restored)==action);
     CHECK(serialize_game(g)==serialize_game(restored));
 }
+
+TEST_CASE("AI mortgages low-cost collateral to buy ordinary unowned property","[ai][acquisition][mortgage]") {
+    SetupRules r;r.advanced_controls_enabled=true;r.bank_budget=5000;r.auctions_enabled=false;
+    auto g=start(r);
+    buy_at(g,a,1);park(g,b);buy_at(g,a,6);park(g,b);
+    g.advanced_set_cash(a,140);
+    land_at(g,a,16);
+    REQUIRE_FALSE(g.can_purchase_landing(a));
+    auto restored=deserialize_game(serialize_game(g));
+    const auto action=step_ai_acquisition(g);
+    REQUIRE(action);CHECK(action->kind==DecisionKind::purchase);
+    CHECK(g.property(at(16)).owner==a);
+    CHECK(g.property(at(1)).mortgage_principal==30);
+    CHECK(g.property(at(6)).mortgage_principal==50);
+    CHECK(g.player(a).cash==40);
+    CHECK(step_ai_acquisition(restored)==action);
+    CHECK(serialize_game(g)==serialize_game(restored));
+    conserved(g);
+}
+
+TEST_CASE("AI prefers to mortgage an isolated deed rather than its established monopoly","[ai][acquisition][mortgage]") {
+    SetupRules r;r.advanced_controls_enabled=true;r.auctions_enabled=false;
+    auto g=start(r,"hard");
+    buy_at(g,a,1);park(g,b);buy_at(g,a,3);park(g,b);
+    buy_at(g,a,6);park(g,b);buy_at(g,a,16);park(g,b);buy_at(g,a,18);park(g,b);
+    g.advanced_set_cash(a,185);land_at(g,a,19);
+    REQUIRE_FALSE(g.can_purchase_landing(a));
+    REQUIRE(step_ai_acquisition(g));
+    CHECK(g.property(at(19)).owner==a);
+    CHECK(g.property(at(6)).mortgage_principal==50);
+    for(const auto pos:{1U,3U,16U,18U}) CHECK_FALSE(g.property(at(pos)).mortgage_principal);
+}
+
+TEST_CASE("AI leaves collateral untouched when mortgages cannot fund a safe acquisition","[ai][acquisition][mortgage]") {
+    SetupRules r;r.advanced_controls_enabled=true;r.auctions_enabled=false;r.bank_budget=5000;
+    auto g=start(r);
+    buy_at(g,a,1);park(g,b);
+    g.advanced_set_cash(a,80);land_at(g,a,16);
+    const auto chosen=step_ai_acquisition(g);REQUIRE(chosen);
+    CHECK(chosen->kind==DecisionKind::decline_purchase);
+    CHECK_FALSE(g.property(at(16)).owner);
+    CHECK_FALSE(g.property(at(1)).mortgage_principal);
+    CHECK(g.player(a).cash==80);
+    conserved(g);
+}
+
+TEST_CASE("AI may fund an actual property auction bid with a mortgage","[ai][acquisition][auction][mortgage]") {
+    SetupRules r;r.advanced_controls_enabled=true;r.auction_opening=100;r.bank_budget=5000;
+    auto g=start(r);
+    buy_at(g,a,6);park(g,b);
+    g.advanced_set_cash(a,95);land_at(g,a,16);g.decline_landing(a);
+    const auto action=step_ai_acquisition(g);REQUIRE(action);
+    CHECK(action->kind==DecisionKind::auction_minimum_bid);
+    CHECK(action->amount==100);
+    CHECK(g.property(at(6)).mortgage_principal==50);
+    g.pass_auction(b);
+    CHECK(g.property(at(16)).owner==a);
+    CHECK(g.player(a).cash==45);
+    conserved(g);
+}
+
+TEST_CASE("AI declines rather than sacrificing high-value rent for a marginal purchase","[ai][acquisition][mortgage]") {
+    SetupRules r;r.advanced_controls_enabled=true;r.auctions_enabled=false;
+    auto g=start(r);
+    buy_at(g,a,5);park(g,b);buy_at(g,a,15);park(g,b);buy_at(g,a,25);park(g,b);
+    g.advanced_set_cash(a,100);land_at(g,a,6);
+    // One railroad could fund the purchase, but the portfolio rent loss
+    // outweighs the value of this isolated street.
+    const auto action=step_ai_acquisition(g);REQUIRE(action);
+    CHECK(action->kind==DecisionKind::decline_purchase);
+    for(const auto pos:{5U,15U,25U}) CHECK_FALSE(g.property(at(pos)).mortgage_principal);
+    CHECK(g.player(a).cash==100);
+}
+
+TEST_CASE("AI never mortgages collateral when an ordinary purchase is already acceptable","[ai][acquisition][mortgage]") {
+    SetupRules r;r.advanced_controls_enabled=true;r.auctions_enabled=false;
+    auto g=start(r);
+    buy_at(g,a,1);park(g,b);land_at(g,a,16);
+    REQUIRE(step_ai_acquisition(g));
+    CHECK(g.property(at(16)).owner==a);
+    CHECK_FALSE(g.property(at(1)).mortgage_principal);
+}

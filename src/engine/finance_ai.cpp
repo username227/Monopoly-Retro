@@ -23,18 +23,7 @@ Money percent(Money a,std::uint32_t p) {
     return sat_add(whole*p,(a%100)*p/100);
 }
 
-// Exact fraction comparison, without multiplying wide monetary values or
-// depending on floating-point rounding across compiler/platform combinations.
-bool greater_ratio(Money a,Money b,Money c,Money d) {
-    bool reverse=false;
-    for(;;) {
-        const auto q1=a/b,q2=c/d;
-        if(q1!=q2) return reverse?q1<q2:q1>q2;
-        const auto r1=a%b,r2=c%d;
-        if(r1==0 || r2==0) return reverse?r1<r2:r1>r2;
-        a=b;b=r1;c=d;d=r2;reverse=!reverse;
-    }
-}
+using detail::greater_ratio;
 
 template<class F> std::optional<GameState> stage(const GameState& game,F&& apply) {
     try {

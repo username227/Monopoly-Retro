@@ -36,6 +36,8 @@ public:
 // Execute one synchronous AI purchase/decline or strategic bid/pass. Does not
 // act for human seats, drive the turn, automate other phases or force a roll.
 // A successful purchase/bid explicitly confirms the engine's live preview.
+// If direct funding fails, the executor can atomically mortgage suitable
+// collateral and buy/bid, returning the completed acquisition action.
 [[nodiscard]] std::optional<DecisionAction> step_ai_acquisition(GameState& game);
 
 } // namespace property_game
