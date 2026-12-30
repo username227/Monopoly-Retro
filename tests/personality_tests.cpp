@@ -13,7 +13,7 @@ GameState game(SetupRules rules={}, std::uint64_t seed=321) {
 }
 
 TEST_CASE("Random profiles follow bounded trial distributions and reproduce exactly","[ai][personality]") {
-    unsigned stupid=0,shuffled=0,lucky=0,unlucky=0,never_sell=0,no_redeem=0;
+    unsigned stupid=0,shuffled=0,never_sell=0,no_redeem=0;
     for(std::uint64_t seed=0;seed<10000U;++seed) {
         const auto p=make_random_ai_profile(seed);
         REQUIRE(p==make_random_ai_profile(seed));
@@ -33,16 +33,13 @@ TEST_CASE("Random profiles follow bounded trial distributions and reproduce exac
         }
         if(s.never_sell) ++never_sell;
         if(!s.unmortgage) ++no_redeem;
-        if(signed_luck(s)>0) ++lucky;
-        if(signed_luck(s)<0) ++unlucky;
-        CHECK(signed_luck(s)>=-19);
-        CHECK(signed_luck(s)<=19);
+        CHECK(s.luck_probability==0U);
+        CHECK(s.luck_direction==LuckDirection::normal);
+        CHECK(signed_luck(s)==0);
         if(s.sell_willingness==0U) CHECK(s.never_sell);
     }
     CHECK(stupid>70U); CHECK(stupid<140U);
     CHECK(shuffled>1750U); CHECK(shuffled<2200U);
-    CHECK(lucky>160U); CHECK(lucky<320U);
-    CHECK(unlucky>160U); CHECK(unlucky<320U);
     CHECK(never_sell>600U); CHECK(never_sell<900U);
     CHECK(no_redeem>850U); CHECK(no_redeem<1150U);
 }
@@ -175,4 +172,20 @@ TEST_CASE("Decision context routes a trade or card debt to another seat","[ai][d
     const auto opts=decision_actions(debt);
     CHECK(opts==std::vector<DecisionAction>{{DecisionKind::bankruptcy}});
     CHECK(decision_actions(deserialize_game(serialize_game(debt)))==opts);
+}
+
+TEST_CASE("All built-in AI difficulties start with neutral luck","[ai][personality]") {
+    for(const auto id:{"easy","normal","hard","stupid"}) {
+        const auto p=make_predefined_ai_profile(id);
+        CHECK(p.settings.luck_probability==0U);
+        CHECK(p.settings.luck_direction==LuckDirection::normal);
+        CHECK(signed_luck(p.settings)==0);
+    }
+    for(const auto difficulty:{AiDifficulty::easy,AiDifficulty::normal,AiDifficulty::hard}) {
+        for(std::uint64_t seed=0;seed<1000U;++seed) {
+            const auto p=make_random_ai_profile(seed,difficulty);
+            CHECK(p.settings.luck_probability==0U);
+            CHECK(p.settings.luck_direction==LuckDirection::normal);
+        }
+    }
 }

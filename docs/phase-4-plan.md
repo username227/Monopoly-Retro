@@ -15,6 +15,7 @@ This phase implements the AI requirements in the [Phase 1 functional specificati
 | 4.9 | Research-based strategic recalibration and final preliminary validation |
 | 4.10 | Independent construction and trade timing; explicit safe transaction windows |
 | 4.11 | Capital-aware AI negotiation and reciprocal monopoly trade protection |
+| 4.12 | Neutral default luck for all AI profiles |
 
 ## Checkpoint 4.1 — personality and decision foundation
 
@@ -278,3 +279,7 @@ Reciprocal completion remains a legitimate and desirable trade; it is not an aut
 - Genuine debt rescue and the final timed-game wealth horizon do not receive the long-term development floor or relative-development penalty. Existing legal checks, Never Sell, debt logic, bounded negotiation rounds and reserve protection remain. No save version changes: all added facts are derived transiently, including bargaining round from the pending offer.
 
 Regression coverage includes the Boardwalk/Vermont reciprocal exchange with a $750 payment leaving the AI unable to develop, cash-neutral reciprocal deals, capability differences, inventory and partial affordability, bargaining preferences and concessions, replay and RNG invariants. No graphical or original-game assets or AI personality identity changes are involved.
+
+## Checkpoint 4.12 — neutral default luck
+
+All predefined and randomly generated AI profiles start with neutral luck. Random personality generation retains the legacy RNG draws at the former luck-selection position solely to preserve other seeded personality characteristics. Explicit advanced luck controls and audit behavior are unchanged; existing saves retain their stored settings. Regression coverage checks neutral luck across 10,000 random seeds, all predefined profiles and all random difficulty levels.

@@ -60,10 +60,9 @@ AiProfile make_random_ai_profile(std::uint64_t seed,AiDifficulty difficulty) {
     s.sell_willingness=s.never_sell?0U:static_cast<std::uint32_t>(rng.uniform_below(101U));
     if(s.sell_willingness==0U) s.never_sell=true;
     s.unmortgage=rng.uniform_below(10U)!=0U;
+    // Preserve the legacy seeded personality stream without assigning luck.
     if(rng.uniform_below(20U)==0U) {
-        s.luck_probability=static_cast<std::uint32_t>(rng.uniform_below(20U));
-        if(s.luck_probability!=0U)
-            s.luck_direction=rng.uniform_below(2U)==0U?LuckDirection::lucky:LuckDirection::unlucky;
+        if(rng.uniform_below(20U)!=0U) (void)rng.uniform_below(2U);
     }
     if(s.stupid) {
         p.personality.name="Stupid";
