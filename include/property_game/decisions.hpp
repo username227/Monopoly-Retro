@@ -20,7 +20,7 @@ enum class DecisionKind {
     auction_pass, auction_minimum_bid, building_pass, building_minimum_bid,
     trade_accept, trade_reject, debt_pay, bankruptcy, debt_liquidate,
     debt_mortgage, mortgage_retain_all, intervention_accept, intervention_cancel,
-    build, redeem, funded_build, debt_sell, trade_propose, trade_counter, attempt_rent_cheat, challenge_rent_cheat, use_jail_card, pay_jail_fine
+    build, redeem, funded_build, debt_sell, trade_propose, trade_counter, attempt_rent_cheat, challenge_rent_cheat, use_jail_card, pay_jail_fine, continue_turn
 };
 struct DecisionAction {
     DecisionKind kind{};

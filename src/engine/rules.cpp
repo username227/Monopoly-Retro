@@ -62,6 +62,14 @@ std::string describe(VictoryMode x) {
     }
     return describe<VictoryMode>(x);
 }
+std::string describe(TransactionTiming x) {
+    switch (x) {
+    case TransactionTiming::before_roll: return "before_roll";
+    case TransactionTiming::own_turn: return "own_turn";
+    case TransactionTiming::between_and_own_turn: return "between_and_own_turn";
+    }
+    return describe<TransactionTiming>(x);
+}
 template<class T> std::string describe(const std::optional<T>& x) { return x ? describe(*x) : "none"; }
 std::string describe(const DeckSetup& x) {
     return "edition=" + describe(x.edition) + ", shuffle=" + describe(x.shuffle) +
@@ -119,6 +127,8 @@ constexpr auto entries = std::array{
     RULE(speed_die_extra_cash, setup_only),
     RULE(cheating_enabled, setup_only),
     RULE(max_cheat_attempts, setup_only),
+    RULE(construction_timing, prospective),
+    RULE(trade_timing, prospective),
 };
 #undef RULE
 constexpr auto descriptors = [] {
@@ -213,6 +223,10 @@ void validate_rule_values(const SetupRules& r) {
             (!r.starting_deeds_paid || r.starting_deeds_per_player > 0), "Invalid starting deed count or payment mode");
     require(r.speed_die_extra_cash >= 0, "Speed die extra cash must be nonnegative");
     require(!r.speed_die_enabled || r.dice_sides == 6, "Speed die requires six-sided regular dice");
+    require(r.construction_timing >= TransactionTiming::before_roll &&
+            r.construction_timing <= TransactionTiming::between_and_own_turn, "Unknown construction timing");
+    require(r.trade_timing >= TransactionTiming::before_roll &&
+            r.trade_timing <= TransactionTiming::between_and_own_turn, "Unknown trade timing");
     validate_deck_options(r.chance_deck);
     validate_deck_options(r.community_chest_deck);
 }

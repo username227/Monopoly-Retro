@@ -259,7 +259,7 @@ void SaveCodec::validate(const GameState& g) {
     require((g.phase_ == P::awaiting_trade) == trade.has_value(),"Trade phase mismatch");
     const auto phase = trade ? trade->resume_phase : g.phase_;
     if (trade) {
-        require(phase == P::awaiting_roll || phase == P::awaiting_landing || phase == P::awaiting_auction ||
+        require(transaction_boundary(phase) || phase == P::awaiting_landing || phase == P::awaiting_auction ||
                 phase == P::awaiting_debt || phase == P::awaiting_jail_fine,"Invalid trade resume phase");
         require(trade->id != 0 && trade->id == g.last_trade_id_ && trade->round >= 1U && trade->round <= 32U,
                 "Invalid saved offer identity");
@@ -297,7 +297,7 @@ void SaveCodec::validate(const GameState& g) {
                      (survivors == 1 && g.victory_.kind == VictoryKind::winner && !r.continue_with_sole_survivor)),
                     "Invalid finished game");
     }
-    require((!first && !expired) || g.phase_ != P::awaiting_roll,"Alternative victory not resolved at safe boundary");
+    require((!first && !expired) || !transaction_boundary(g.phase_),"Alternative victory not resolved at safe boundary");
     if (phase == P::awaiting_start_order) {
         validate_starting_distribution(g.board_,r,count);
         for (const auto& player : g.players_) {
@@ -354,7 +354,7 @@ void SaveCodec::validate(const GameState& g) {
     }
     if (phase == P::awaiting_landing || phase == P::awaiting_card_choice || phase == P::awaiting_rent_challenge ||
         (phase == P::awaiting_auction && !g.bankruptcy_)) require(g.pending_landing_.has_value(),"Missing landing");
-    if (phase == P::awaiting_roll || phase == P::awaiting_start_order || phase == P::finished ||
+    if (transaction_boundary(phase) || phase == P::awaiting_start_order || phase == P::finished ||
         phase == P::awaiting_building_auction || phase == P::awaiting_stalemate_confirmation ||
         phase == P::awaiting_jail_fine || phase == P::awaiting_speed_choice) require(!g.pending_landing_,"Unexpected landing");
     require((phase == P::awaiting_jail_fine) == g.pending_jail_fine_.has_value(),"Jail-fine phase mismatch");
@@ -439,7 +439,23 @@ void SaveCodec::validate(const GameState& g) {
         if (a.leader) (void)g.plan_acquisition(*a.leader,a.space,a.high_bid);
     }
     require((phase == P::awaiting_building_auction) == g.building_auction_.has_value(),"Building auction phase mismatch");
+    require(g.building_auction_ || g.building_auction_resume_ == P::awaiting_roll,
+            "Orphan building auction resume phase");
+    const auto window = g.building_auction_ ? g.building_auction_resume_ : phase;
+    if (window == P::awaiting_turn_end || window == P::between_turns) {
+        require(g.transaction_windows_enabled_ && g.completed_moves_ > 0 &&
+                g.consecutive_doubles_ == 0, "Invalid transaction window");
+        require(window == P::awaiting_turn_end ?
+                (r.trade_timing != TransactionTiming::before_roll || r.construction_timing != TransactionTiming::before_roll) :
+                (r.trade_timing == TransactionTiming::between_and_own_turn || r.construction_timing == TransactionTiming::between_and_own_turn),
+                "Transaction window disabled by rules");
+    }
     if (g.building_auction_) {
+        require(transaction_boundary(g.building_auction_resume_), "Invalid building auction resume phase");
+        require(g.building_auction_resume_ == P::awaiting_roll ||
+                (g.building_auction_resume_ == P::awaiting_turn_end && r.construction_timing != TransactionTiming::before_roll) ||
+                (g.building_auction_resume_ == P::between_turns && r.construction_timing == TransactionTiming::between_and_own_turn),
+                "Building auction timing not allowed");
         const auto& a = *g.building_auction_;
         require(r.auctions_enabled,"Building auction disabled by rules");
         std::set<PlayerId> bidders;

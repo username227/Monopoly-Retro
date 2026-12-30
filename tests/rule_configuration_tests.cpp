@@ -116,7 +116,7 @@ TEST_CASE("Configuration file replacement is validated and distinct from session
     CHECK_THROWS_AS(load_game(file),SaveError);
     auto corrupt=bytes;corrupt.back()^=1U;
     CHECK_THROWS_AS(deserialize_rule_configuration(corrupt),SaveError);
-    corrupt=bytes;corrupt[8]=3;
+    corrupt=bytes;corrupt[8]=static_cast<std::uint8_t>(rule_configuration_version+1U);
     CHECK_THROWS_AS(deserialize_rule_configuration(corrupt),SaveError);
     bytes.pop_back();
     CHECK_THROWS_AS(deserialize_rule_configuration(bytes),SaveError);
@@ -143,7 +143,7 @@ TEST_CASE("Configuration validation rejects malformed custom cards but defers bo
 TEST_CASE("Rule configuration version one migrates with cheating disabled and the default budget","[configuration][cheating]") {
     const auto current=serialize_rule_configuration(make_rule_preset(RulePreset::historical));
     auto old=current;
-    old.resize(old.size()-9U); // v2 appends one flag and an eight-byte cap
+    old.resize(old.size()-9U-16U); // v2 appends one flag and an eight-byte cap
     old[8]=1;
     const auto size=static_cast<std::uint64_t>(old.size()-32U);
     std::uint64_t checksum=UINT64_C(14695981039346656037);
@@ -156,4 +156,15 @@ TEST_CASE("Rule configuration version one migrates with cheating disabled and th
     CHECK_FALSE(restored.rules.cheating_enabled);
     CHECK(restored.rules.max_cheat_attempts==5U);
     CHECK(serialize_rule_configuration(restored)==current);
+}
+
+TEST_CASE("Independent transaction timings round-trip through local defaults","[configuration][transaction_timing]") {
+    auto c=make_rule_preset(RulePreset::historical);
+    c.rules.construction_timing=TransactionTiming::own_turn;
+    c.rules.trade_timing=TransactionTiming::before_roll;
+    const auto restored=deserialize_rule_configuration(serialize_rule_configuration(c));
+    CHECK(restored.rules.construction_timing==TransactionTiming::own_turn);
+    CHECK(restored.rules.trade_timing==TransactionTiming::before_roll);
+    c.rules.trade_timing=static_cast<TransactionTiming>(99);
+    CHECK_THROWS_AS(serialize_rule_configuration(c),SaveError);
 }

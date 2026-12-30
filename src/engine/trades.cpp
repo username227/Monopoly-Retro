@@ -221,10 +221,14 @@ void GameState::redistribute_trade_groups(const std::vector<std::pair<PlayerId, 
 TradePreview GameState::stage_trade(const TradeTerms& terms) {
     const auto effective_phase = pending_trade_ ? pending_trade_->resume_phase : phase_;
     const bool debt = effective_phase == TurnPhase::awaiting_debt || effective_phase == TurnPhase::awaiting_jail_fine;
-    const auto actor = financing_player_for(effective_phase);
-    if (!actor ||
+    const bool between = effective_phase == TurnPhase::between_turns &&
+        timing_allows(rules_.trade_timing, terms.proposer, effective_phase);
+    const bool own_window = effective_phase == TurnPhase::awaiting_turn_end &&
+        current_player_ && timing_allows(rules_.trade_timing, *current_player_, effective_phase);
+    const auto actor = own_window ? current_player_ : financing_player_for(effective_phase);
+    if ((!actor && !between) ||
         terms.proposer == terms.recipient || !player(terms.proposer).active || !player(terms.recipient).active ||
-        (actor != terms.proposer && actor != terms.recipient) ||
+        (!between && actor != terms.proposer && actor != terms.recipient) ||
         (auction_ && auction_->leader && (auction_->leader == terms.proposer || auction_->leader == terms.recipient))) {
         throw std::logic_error("Trade unavailable in current turn");
     }
@@ -234,7 +238,9 @@ TradePreview GameState::stage_trade(const TradeTerms& terms) {
               (terms.recipient == previous.proposer && terms.proposer == previous.recipient))) {
             throw std::logic_error("Trade participants cannot change during negotiation");
         }
-    } else if (actor != terms.proposer) {
+    } else if (!between && actor != terms.proposer &&
+               !(transaction_windows_enabled_ && transaction_boundary(effective_phase) &&
+                 rules_.trade_timing != TransactionTiming::before_roll)) {
         throw std::logic_error("Only current player may initiate trade");
     }
     for (const auto id : {terms.proposer, terms.recipient}) {
@@ -363,8 +369,8 @@ TradePreview GameState::preview_trade(const TradeTerms& terms) const {
 }
 
 void GameState::propose_trade(const TradeTerms& terms, const TradePreview& confirmed) {
-    if (pending_trade_ || phase_ == TurnPhase::awaiting_trade || terms.proposer != financing_player()) {
-        throw std::logic_error("Trade already pending or wrong proposer");
+    if (pending_trade_ || phase_ == TurnPhase::awaiting_trade) {
+        throw std::logic_error("Trade already pending");
     }
     const auto preview = preview_trade(terms);
     if (preview != confirmed || last_trade_id_ == std::numeric_limits<std::uint64_t>::max()) {
@@ -377,9 +383,11 @@ void GameState::propose_trade(const TradeTerms& terms, const TradePreview& confi
 }
 
 bool GameState::can_ai_propose_trade(PlayerId actor, PlayerId peer) const {
-    if (phase_ != TurnPhase::awaiting_roll && phase_ != TurnPhase::awaiting_debt &&
+    if (!transaction_boundary(phase_) && phase_ != TurnPhase::awaiting_debt &&
         phase_ != TurnPhase::awaiting_jail_fine) return false;
-    if (financing_player() != actor || actor == peer || !player(actor).active ||
+    const bool eligible = transaction_boundary(phase_) ?
+        current_player_ == actor && timing_allows(rules_.trade_timing, actor, phase_) : financing_player() == actor;
+    if (!eligible || actor == peer || !player(actor).active ||
         !player(peer).active || player(actor).setup.controller == ControllerKind::human ||
         last_trade_id_ == std::numeric_limits<std::uint64_t>::max()) return false;
     const auto debt = pending_debt_ ? pending_debt_->id : std::uint64_t{0};
@@ -426,7 +434,7 @@ void GameState::counter_trade(PlayerId id, std::uint64_t offer_id, const TradeTe
 void GameState::end_trade() {
     phase_ = pending_trade_.value().resume_phase;
     pending_trade_.reset();
-    if (phase_ == TurnPhase::awaiting_roll) (void)check_alternative_victory();
+    if (transaction_boundary(phase_)) (void)check_alternative_victory();
 }
 
 void GameState::accept_trade(PlayerId id, std::uint64_t offer_id, const TradePreview& confirmed) {

@@ -18,8 +18,13 @@ namespace property_game {
 
 enum class ControllerKind { human, random_ai, predefined_ai };
 enum class TurnPhase {
-    awaiting_start_order, awaiting_roll, awaiting_landing, awaiting_jail_fine, awaiting_auction, awaiting_building_auction, awaiting_trade, awaiting_bankruptcy_mortgages, awaiting_debt, awaiting_card_choice, awaiting_stalemate_confirmation, finished, awaiting_speed_choice, awaiting_rent_challenge
+    awaiting_start_order, awaiting_roll, awaiting_landing, awaiting_jail_fine, awaiting_auction, awaiting_building_auction, awaiting_trade, awaiting_bankruptcy_mortgages, awaiting_debt, awaiting_card_choice, awaiting_stalemate_confirmation, finished, awaiting_speed_choice, awaiting_rent_challenge, awaiting_turn_end, between_turns
 };
+
+[[nodiscard]] constexpr bool transaction_boundary(TurnPhase phase) noexcept {
+    return phase == TurnPhase::awaiting_roll || phase == TurnPhase::awaiting_turn_end ||
+        phase == TurnPhase::between_turns;
+}
 
 struct OrderRoll {
     PlayerId player{};
@@ -353,6 +358,13 @@ public:
     [[nodiscard]] const std::optional<PendingLanding>& pending_landing() const noexcept { return pending_landing_; }
     [[nodiscard]] const std::optional<PendingJailFine>& pending_jail_fine() const noexcept { return pending_jail_fine_; }
     [[nodiscard]] std::optional<PlayerId> next_order_player() const noexcept;
+    // Interactive hosts opt in before the first order roll to expose explicit
+    // transaction windows. Automatic hosts retain the original move cadence.
+    void enable_transaction_windows();
+    [[nodiscard]] bool transaction_windows_enabled() const noexcept { return transaction_windows_enabled_; }
+    // Close a fully resolved own-turn window or the between-turn window.
+    // Between turns current_player() identifies the upcoming seat.
+    void continue_turn(PlayerId id);
 
     // Every accepted command is atomic; forced rolls are a deterministic testing
     // hook. Player IDs and immutable state views are shared by all controllers.
@@ -497,6 +509,10 @@ private:
     void record_mortgage_transfer_payment(const CashObligation& debt, Money paid);
     [[nodiscard]] LiquidationEstimate liquidation_estimate(PlayerId id) const;
     TurnPhase phase_{TurnPhase::awaiting_start_order};
+    bool transaction_windows_enabled_{false};
+    TurnPhase building_auction_resume_{TurnPhase::awaiting_roll};
+    [[nodiscard]] bool timing_allows(TransactionTiming timing, PlayerId id, TurnPhase phase) const noexcept;
+    void finish_transaction_window();
     std::optional<PlayerId> current_player_;
     std::uint64_t completed_moves_{};
     std::uint64_t initial_seed_{};
@@ -582,7 +598,7 @@ private:
     void advance_building_auction(PlayerId after);
 
     [[nodiscard]] bool liquidation_context(PlayerId id) const noexcept;
-    void require_asset_action(PlayerId id, bool allowed_in_jail, bool liquidation) const;
+    void require_asset_action(PlayerId id, bool allowed_in_jail, bool liquidation, bool construction = false) const;
     [[nodiscard]] std::vector<SpaceId> owned_group(PlayerId id, SpaceId space) const;
     [[nodiscard]] bool complete_group(PlayerId id, SpaceId space) const;
     [[nodiscard]] bool even_levels(const std::vector<std::size_t>& levels) const;

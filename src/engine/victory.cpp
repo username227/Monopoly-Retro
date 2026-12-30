@@ -45,7 +45,7 @@ void GameState::advance_clock(std::uint64_t elapsed_ms) {
     if (rules_.victory_mode == VictoryMode::timed)
         next.timer_.elapsed_ms += std::min(elapsed_ms,rules_.time_limit_ms-timer_.elapsed_ms);
     next.advance_rent_challenge(elapsed_ms);
-    if (next.phase_==TurnPhase::awaiting_roll) (void)next.check_alternative_victory();
+    if (transaction_boundary(next.phase_)) (void)next.check_alternative_victory();
     *this=std::move(next);
 }
 

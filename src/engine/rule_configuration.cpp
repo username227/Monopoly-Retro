@@ -47,6 +47,8 @@ RuleConfiguration make_rule_preset(RulePreset preset, std::uint64_t timed_limit_
     case RulePreset::modern: r=modern(); break;
     case RulePreset::legacy_inspired:
         r=SetupRules{}; // regional tax defaults, rather than fixed US preset values
+        r.construction_timing=TransactionTiming::before_roll;
+        r.trade_timing=TransactionTiming::before_roll;
         r.first_stalemate_enabled=true;
         r.second_stalemate_enabled=true;
         break;

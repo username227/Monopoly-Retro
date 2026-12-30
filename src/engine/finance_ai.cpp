@@ -354,7 +354,7 @@ void investment_continuations(const GameState& game,PlayerId actor,FinanceQuote&
 }
 
 void investment_quotes(const GameState& game,PlayerId actor,FinancialOpportunity& facts) {
-    facts.quotes.push_back(basic_quote({D::roll_movement},facts.cash));
+    facts.quotes.push_back(basic_quote({game.phase()==P::awaiting_roll?D::roll_movement:D::continue_turn},facts.cash));
     // Funding loans are probed only once; only use them for an immediately
     // executed construction which cannot be funded while preserving reserve.
     std::vector<FundingCandidate> funding;
@@ -514,7 +514,7 @@ std::optional<DecisionAction> choose_investment(const FinancialOpportunity& f,co
     Money best_value=0,best_cost=1;
     std::optional<DecisionAction> pass;
     for(const auto& q:f.quotes) {
-        if(q.action.kind==D::roll_movement || q.action.kind==D::building_pass) {
+        if(q.action.kind==D::roll_movement || q.action.kind==D::continue_turn || q.action.kind==D::building_pass) {
             pass=q.action;
             continue;
         }
@@ -586,7 +586,7 @@ std::optional<DecisionAction> choose_investment(const FinancialOpportunity& f,co
 std::optional<FinancialOpportunity> financial_opportunity(const GameState& game) {
     const auto context=decision_context(game);
     if(!context) return std::nullopt;
-    if(context->phase!=P::awaiting_roll && context->phase!=P::awaiting_debt &&
+    if(!transaction_boundary(context->phase) && context->phase!=P::awaiting_debt &&
         context->phase!=P::awaiting_jail_fine && context->phase!=P::awaiting_building_auction &&
         context->phase!=P::awaiting_bankruptcy_mortgages) return std::nullopt;
     const auto actor=context->actor;
@@ -596,7 +596,7 @@ std::optional<FinancialOpportunity> financial_opportunity(const GameState& game)
     facts.cash=player.cash;
     const auto difficulty=player.personality?player.personality->difficulty:AiDifficulty::normal;
     switch(context->phase) {
-    case P::awaiting_roll:
+    case P::awaiting_roll: case P::awaiting_turn_end: case P::between_turns:
         facts.reserve=estimate_ai_cash_reserve(game,actor,difficulty,player.personality && player.advanced.stupid);
         investment_quotes(game,actor,facts);
         break;
@@ -643,11 +643,11 @@ std::optional<DecisionAction> RuleBasedFinancePolicy::choose_with_finance(const 
 std::optional<DecisionAction> step_ai_finance(GameState& game) {
     const auto context=decision_context(game);
     if(!context || game.player(context->actor).setup.controller==ControllerKind::human) return std::nullopt;
-    if(context->phase!=P::awaiting_roll && context->phase!=P::awaiting_debt &&
+    if(!transaction_boundary(context->phase) && context->phase!=P::awaiting_debt &&
         context->phase!=P::awaiting_jail_fine && context->phase!=P::awaiting_building_auction &&
         context->phase!=P::awaiting_bankruptcy_mortgages) return std::nullopt;
     const auto choice=choose_ai_action(game,RuleBasedFinancePolicy{});
-    if(!choice || choice->kind==D::roll_movement) return std::nullopt;
+    if(!choice || choice->kind==D::roll_movement || choice->kind==D::continue_turn) return std::nullopt;
     const auto id=context->actor;
     // Exhaust safe engine funding first; before otherwise declaring bankruptcy,
     // give a legal bounded, fully funded voluntary rescue offer a chance.

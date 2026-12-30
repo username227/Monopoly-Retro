@@ -95,7 +95,8 @@ template<class A> void visit(A& a, BankState& v) { a(v.cash_reserve, v.parking_e
 template<class E> constexpr auto enum_max() {
     if constexpr (std::is_same_v<E, ControllerKind>) return ControllerKind::predefined_ai;
     else if constexpr (std::is_same_v<E, AiDifficulty>) return AiDifficulty::hard;
-    else if constexpr (std::is_same_v<E, TurnPhase>) return TurnPhase::awaiting_rent_challenge;
+    else if constexpr (std::is_same_v<E, TurnPhase>) return TurnPhase::between_turns;
+    else if constexpr (std::is_same_v<E, TransactionTiming>) return TransactionTiming::between_and_own_turn;
     else if constexpr (std::is_same_v<E, SpeedFace>) return SpeedFace::express;
     else if constexpr (std::is_same_v<E, SpaceKind>) return SpaceKind::luxury_tax;
     else if constexpr (std::is_same_v<E, DeckKind>) return DeckKind::community_chest;
@@ -291,6 +292,7 @@ SaveBytes SaveCodec::encode(const GameState& game) {
     ar(g.ai_trade_window_);
     ar(g.luck_rng_);
     ar(g.rules_.cheating_enabled,g.rules_.max_cheat_attempts,g.cheating_rng_,g.pending_rent_challenge_);
+    ar(g.rules_.construction_timing,g.rules_.trade_timing,g.transaction_windows_enabled_,g.building_auction_resume_);
     SaveBytes out(magic.begin(),magic.end());
     header_number(out,save_format_version);
     header_number(out,static_cast<std::uint64_t>(ar.output.size()));
@@ -387,6 +389,7 @@ GameState SaveCodec::decode(std::span<const std::uint8_t> bytes) {
                 [](const auto& a){return a.kind==AuditKind::cheating;}))
             invalid("Cheating state requires save version ten");
     }
+    if (format>=11) ar(g.rules_.construction_timing,g.rules_.trade_timing,g.transaction_windows_enabled_,g.building_auction_resume_);
     if (ar.remaining() != 0) invalid("Trailing data in save payload");
     validate(g);
     return g;
@@ -472,6 +475,7 @@ SaveBytes serialize_rule_configuration(const RuleConfiguration& configuration) {
         Archive<false> ar;
         configuration_fields(ar,copy);
         ar(copy.rules.cheating_enabled,copy.rules.max_cheat_attempts);
+        ar(copy.rules.construction_timing,copy.rules.trade_timing);
         SaveBytes bytes(configuration_magic.begin(),configuration_magic.end());
         header_number(bytes,rule_configuration_version);
         header_number(bytes,static_cast<std::uint64_t>(ar.output.size()));
@@ -495,6 +499,7 @@ RuleConfiguration deserialize_rule_configuration(std::span<const std::uint8_t> b
         Archive<true> ar(body);
         configuration_fields(ar,configuration);
         if (version>=2) ar(configuration.rules.cheating_enabled,configuration.rules.max_cheat_attempts);
+        if (version>=3) ar(configuration.rules.construction_timing,configuration.rules.trade_timing);
         if (ar.remaining()!=0) invalid("Trailing configuration data");
         validate_rule_configuration(configuration);
         return configuration;

@@ -1,4 +1,6 @@
 #include "property_game/game_state.hpp"
+#include "property_game/save_game.hpp"
+#include "property_game/ai_controller.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -503,4 +505,135 @@ TEST_CASE("Two deeds from the same group are acquired simultaneously independent
     CHECK(g.property(at(g, 8)).owner == alice);
     CHECK(g.property(at(g, 13)).owner == alice);
     conserve(g);
+}
+
+// Explicit host scheduling exposes the independent, persisted timing rules.
+TEST_CASE("Transaction windows permit post-move construction and unrelated between-turn trades","[transaction_timing]") {
+    const auto carol = static_cast<PlayerId>(3);
+    SetupRules r; r.require_complete_group=false; r.require_even_building=false;
+    GameState g(make_us_board(),r,{{"Alice",ControllerKind::human,{}},{"Bob",ControllerKind::human,{}},{"Carol",ControllerKind::human,{}}},42);
+    REQUIRE(g.rules().construction_timing==TransactionTiming::between_and_own_turn);
+    REQUIRE(g.rules().trade_timing==TransactionTiming::between_and_own_turn);
+    g.enable_transaction_windows();
+    g.roll_for_order(alice,DiceRoll{6,5});
+    g.roll_for_order(bob,DiceRoll{2,3});
+    g.roll_for_order(carol,DiceRoll{1,2});
+    const auto space=at(g,3);
+    g.roll_movement(alice,DiceRoll{1,2});
+    CHECK_THROWS(g.preview_build(alice,space));
+    CHECK_THROWS(g.preview_trade(TradeTerms{bob,carol,{1,{},{}},{},{}}));
+    g.purchase_landing(alice,g.preview_purchase(alice));
+    REQUIRE(g.phase()==TurnPhase::awaiting_turn_end);
+    REQUIRE(g.current_player()==alice);
+    CHECK_THROWS(g.roll_movement(alice,DiceRoll{1,2}));
+    g.build(alice,space,g.preview_build(alice,space));
+    const TradeTerms unrelated{bob,carol,{1,{},{}},{},{}};
+    CHECK_THROWS(g.preview_trade(unrelated));
+    const TradeTerms incoming{bob,alice,{1,{},{}},{},{}};
+    accept(g,incoming);
+    REQUIRE(g.phase()==TurnPhase::awaiting_turn_end);
+    CHECK_THROWS(g.continue_turn(bob));
+    g=deserialize_game(serialize_game(g));
+    g.continue_turn(alice);
+    REQUIRE(g.phase()==TurnPhase::between_turns);
+    REQUIRE(g.current_player()==bob);
+    g.build(alice,space,g.preview_build(alice,space));
+    const TradeTerms unrelated_to_next{alice,carol,{3,{},{}},{},{}};
+    const auto preview=g.preview_trade(unrelated_to_next);
+    g.propose_trade(unrelated_to_next,preview);
+    g=deserialize_game(serialize_game(g));
+    CHECK_THROWS(g.continue_turn(bob));
+    g.accept_trade(carol,g.pending_trade()->id,preview);
+    REQUIRE(g.phase()==TurnPhase::between_turns);
+    g.continue_turn(bob);
+    REQUIRE(g.phase()==TurnPhase::awaiting_roll);
+    CHECK_THROWS(g.preview_build(alice,space));
+    g.roll_movement(bob,DiceRoll{1,2});
+    CHECK_THROWS(g.preview_build(alice,space));
+    CHECK_THROWS(g.preview_trade(incoming));
+    const auto rent=g.quote_ordinary_rent(space,3);
+    const auto owed=g.resolve_owned_landing(bob);
+    REQUIRE(owed);
+    CHECK(owed->amount==rent);
+    REQUIRE(g.phase()==TurnPhase::awaiting_turn_end);
+}
+
+TEST_CASE("Construction and trading timing rules are independent","[transaction_timing]") {
+    SetupRules r; r.require_complete_group=false; r.require_even_building=false;
+    r.construction_timing=TransactionTiming::own_turn;
+    r.trade_timing=TransactionTiming::before_roll;
+    GameState g(make_us_board(),r,{{"Alice",ControllerKind::human,{}},{"Bob",ControllerKind::human,{}}},42);
+    g.enable_transaction_windows();
+    g.roll_for_order(alice,DiceRoll{6,5});
+    g.roll_for_order(bob,DiceRoll{1,2});
+    const auto space=at(g,3);
+    g.roll_movement(alice,DiceRoll{1,2});
+    g.purchase_landing(alice,g.preview_purchase(alice));
+    REQUIRE(g.phase()==TurnPhase::awaiting_turn_end);
+    g.build(alice,space,g.preview_build(alice,space));
+    CHECK_THROWS(g.preview_trade(deal({1,{},{}},{})));
+    g.continue_turn(alice);
+    CHECK(g.phase()==TurnPhase::awaiting_roll);
+    CHECK(g.current_player()==bob);
+    CHECK_THROWS(g.preview_sell(alice,space));
+    accept(g,TradeTerms{bob,alice,{1,{},{}},{},{}});
+    auto desired=g.rules();
+    desired.trade_timing=TransactionTiming::between_and_own_turn;
+    g.apply_rule_changes(desired,g.preview_rule_changes(desired));
+    g.roll_movement(bob,DiceRoll{4,6});
+    g.resolve_no_action_landing(bob);
+    REQUIRE(g.phase()==TurnPhase::awaiting_turn_end);
+    g.continue_turn(bob);
+    REQUIRE(g.phase()==TurnPhase::between_turns);
+    CHECK_THROWS(g.preview_build(alice,space));
+    accept(g,deal({1,{},{}},{}));
+    g.continue_turn(alice);
+    CHECK(g.phase()==TurnPhase::awaiting_roll);
+    CHECK_NOTHROW(g.preview_build(alice,space));
+}
+
+TEST_CASE("Legacy timing skips windows and the AI advances permissive windows","[transaction_timing]") {
+    SetupRules r; r.construction_timing=TransactionTiming::before_roll; r.trade_timing=TransactionTiming::before_roll;
+    GameState legacy(make_us_board(),r,{{"Alice",ControllerKind::human,{}},{"Bob",ControllerKind::human,{}}},42);
+    legacy.enable_transaction_windows();
+    legacy.roll_for_order(alice,DiceRoll{6,5});
+    legacy.roll_for_order(bob,DiceRoll{1,2});
+    buy(legacy,alice,{1,2},3);
+    CHECK(legacy.phase()==TurnPhase::awaiting_roll);
+    CHECK(legacy.current_player()==bob);
+    GameState g(make_us_board(),{},{{"Alice",ControllerKind::predefined_ai,"normal"},
+                                    {"Bob",ControllerKind::predefined_ai,"normal"}},42);
+    g.enable_transaction_windows();
+    g.roll_for_order(alice,DiceRoll{6,5});
+    g.roll_for_order(bob,DiceRoll{1,2});
+    buy(g,alice,{1,2},3);
+    REQUIRE(g.phase()==TurnPhase::awaiting_turn_end);
+    for (unsigned i=0; i<100 && g.phase()!=TurnPhase::between_turns; ++i) REQUIRE(step_ai(g));
+    REQUIRE(g.phase()==TurnPhase::between_turns);
+    for (unsigned i=0; i<100 && g.phase()!=TurnPhase::awaiting_roll; ++i) REQUIRE(step_ai(g));
+    CHECK(g.phase()==TurnPhase::awaiting_roll);
+    CHECK(g.current_player()==bob);
+}
+
+TEST_CASE("Building auction restores the originating between-turn boundary","[transaction_timing]") {
+    SetupRules r; r.require_complete_group=false; r.require_even_building=false; r.house_limit=1;
+    GameState g(make_us_board(),r,{{"Alice",ControllerKind::human,{}},{"Bob",ControllerKind::human,{}}},42);
+    g.enable_transaction_windows();
+    g.roll_for_order(alice,DiceRoll{6,5});
+    g.roll_for_order(bob,DiceRoll{1,2});
+    buy(g,alice,{1,2},3);
+    g.continue_turn(alice); g.continue_turn(bob);
+    buy(g,bob,{2,4},6);
+    g.continue_turn(bob);
+    REQUIRE(g.phase()==TurnPhase::between_turns);
+    g.start_building_auction(bob,{{alice,at(g,3)},{bob,at(g,6)}});
+    REQUIRE(g.phase()==TurnPhase::awaiting_building_auction);
+    g=deserialize_game(serialize_game(g));
+    const auto bid=*g.minimum_building_bid();
+    g.bid_building(bob,bid,g.preview_building_bid(bob,bid));
+    g.pass_building(alice);
+    REQUIRE(g.phase()==TurnPhase::between_turns);
+    CHECK(g.property(at(g,6)).development_costs.size()==1U);
+    g.continue_turn(alice);
+    CHECK(g.phase()==TurnPhase::awaiting_roll);
 }

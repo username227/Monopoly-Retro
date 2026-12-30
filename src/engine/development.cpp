@@ -75,10 +75,10 @@ bool GameState::liquidation_context(PlayerId id) const noexcept {
            (phase_ == TurnPhase::awaiting_debt || phase_ == TurnPhase::awaiting_jail_fine);
 }
 
-void GameState::require_asset_action(PlayerId id, bool allowed_in_jail, bool liquidation) const {
+void GameState::require_asset_action(PlayerId id, bool allowed_in_jail, bool liquidation, bool construction) const {
     const auto& p = player(id);
     const bool emergency = liquidation && liquidation_context(id);
-    const bool ordinary = phase_ == TurnPhase::awaiting_roll && current_player_ == id;
+    const bool ordinary = timing_allows(construction ? rules_.construction_timing : TransactionTiming::before_roll, id, phase_);
     const bool finance = liquidation && financing_player() == id;
     if (!p.active || (!ordinary && !finance) ||
         (p.jailed && !allowed_in_jail && !emergency)) {
@@ -320,7 +320,7 @@ DevelopmentPlan GameState::plan_build(PlayerId id, SpaceId space, Money price) c
 }
 
 DevelopmentPlan GameState::preview_build(PlayerId id, SpaceId space) const {
-    require_asset_action(id, rules_.jailed_can_build_sell, false);
+    require_asset_action(id, rules_.jailed_can_build_sell, false, true);
     if (board_.by_id(space).kind != SpaceKind::street) {
         throw std::logic_error("Only streets can be developed");
     }
@@ -338,7 +338,7 @@ void GameState::build(PlayerId id, SpaceId space, const DevelopmentPlan& confirm
 }
 
 DevelopmentPlan GameState::preview_sell(PlayerId id, SpaceId space) const {
-    require_asset_action(id, rules_.jailed_can_build_sell, true);
+    require_asset_action(id, rules_.jailed_can_build_sell, true, true);
     const auto& record = property(space);
     if (board_.by_id(space).kind != SpaceKind::street || record.owner != id ||
         record.development_costs.empty()) {
@@ -392,7 +392,7 @@ void GameState::sell(PlayerId id, SpaceId space, const DevelopmentPlan& confirme
 }
 
 void GameState::start_building_auction(PlayerId id, std::vector<BuildingDemand> demand) {
-    require_asset_action(id, rules_.jailed_can_build_sell, false);
+    require_asset_action(id, rules_.jailed_can_build_sell, false, true);
     if (!rules_.auctions_enabled || demand.size() < 2 || demand.size() > players_.size()) {
         throw std::logic_error("No competing building demand");
     }
@@ -422,6 +422,7 @@ void GameState::start_building_auction(PlayerId id, std::vector<BuildingDemand> 
     std::rotate(demand.begin(), first, demand.end());
     auto next = *this;
     next.building_auction_ = BuildingAuction{std::move(demand), id, std::nullopt, 0};
+    next.building_auction_resume_ = phase_;
     next.phase_ = TurnPhase::awaiting_building_auction;
     *this = std::move(next);
 }
@@ -473,7 +474,8 @@ void GameState::advance_building_auction(PlayerId after) {
         apply_development(plan);
     }
     building_auction_.reset();
-    phase_ = TurnPhase::awaiting_roll;
+    phase_ = building_auction_resume_;
+    building_auction_resume_ = TurnPhase::awaiting_roll;
     (void)check_alternative_victory();
 }
 

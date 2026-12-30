@@ -15,6 +15,7 @@ namespace property_game {
 enum class MortgageTransferMode { historical_choice, immediate_redemption, defer };
 enum class IncomeTaxMode { choice, flat, percentage, lower };
 enum class UtilityRollMode { movement, fresh };
+enum class TransactionTiming { before_roll, own_turn, between_and_own_turn };
 enum class VictoryMode { last_survivor, first_bankruptcy, timed };
 
 struct SetupRules {
@@ -66,6 +67,8 @@ struct SetupRules {
     bool speed_die_enabled{false};
     Money speed_die_extra_cash{1000};
     bool cheating_enabled{false}; // setup-only opt-in, at most one human seat
+    TransactionTiming construction_timing{TransactionTiming::between_and_own_turn};
+    TransactionTiming trade_timing{TransactionTiming::between_and_own_turn};
     std::uint64_t max_cheat_attempts{5}; // finite per-seat lifetime budget
 };
 
@@ -165,6 +168,8 @@ enum class RuleId {
     speed_die_extra_cash,
     cheating_enabled,
     max_cheat_attempts,
+    construction_timing,
+    trade_timing,
     count
 };
 enum class RuleChangePolicy {

@@ -27,7 +27,7 @@ int main(int argc,char** argv) {
         if(argc>5 || count==0 || limit==0 || (mode!="mixed" && mode!="natural" && mode!="timed" && mode!="marathon"))
             throw std::invalid_argument("Usage: property-game-simulate [games] [start-seed] [action-limit] [mixed|natural|timed|marathon]");
         std::array<std::uint64_t,4> wins{},shared_wins{},seats{};
-        std::array<std::uint64_t,static_cast<std::size_t>(DecisionKind::pay_jail_fine)+1> actions{};
+        std::array<std::uint64_t,static_cast<std::size_t>(DecisionKind::continue_turn)+1> actions{};
         std::uint64_t completed=0,capped=0,moves=0,steps=0,attempts=0,caught=0,luck=0,draws=0,shared=0;
         const auto started=std::chrono::steady_clock::now();
         for(std::uint64_t i=0;i<count;++i) {
@@ -56,6 +56,7 @@ int main(int argc,char** argv) {
                 ++seats[profile];
             }
             GameState g(make_us_board(),rules,std::move(setup),seed);
+            g.enable_transaction_windows();
             std::uint64_t n=0;
             try {
                 for(;n<limit && g.phase()!=TurnPhase::finished;++n) {

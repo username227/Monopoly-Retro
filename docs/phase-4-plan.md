@@ -13,6 +13,7 @@ This phase implements the AI requirements in the [Phase 1 functional specificati
 | 4.7 | Optional cheating and observation, including human decision opportunities |
 | 4.8 | Full autonomous play, mixed-controller integration, long games and performance |
 | 4.9 | Research-based strategic recalibration and final preliminary validation |
+| 4.10 | Independent construction and trade timing; explicit safe transaction windows |
 
 ## Checkpoint 4.1 — personality and decision foundation
 
@@ -251,3 +252,16 @@ The original 4.8 and corrected 4.9 comparable 24-game runs used historical rules
 | Stupid | 9 | 2 |
 
 The corrected run completed 24/24 games (3,265 moves, 54,123 decisions). Mixed presets seed 101–108: 8/8 completed (930 moves, 13,551 decisions), wins Easy 1, Normal 4, Hard 3, Stupid 0, with 34 cheating attempts (19 caught) and 19 luck events. Timed seed 2001–2008: 8/8 completed (57 moves, 2,074 decisions), sole wins Easy 3, Normal 2, Hard 0, Stupid 0; three games ended in shared victory (Easy shared 1, Normal 3, Hard 2, Stupid 3). No caps or crashes. The 24-game ordinary comparison now has the intended observed ordering, and Stupid had only two sole wins in all 40 games. The short-timed mode does not show the same ordering, and these deliberately small samples do not establish statistically significant universal difficulty ordering. The functionality/legality checkpoint is complete locally; strategic coefficients remain tunable rather than inferred to be uniquely optimal.
+
+## Checkpoint 4.10 — construction and trade timing
+
+Independent prospective rules `construction_timing` and `trade_timing`:
+- `before_roll`: existing active-player pre-roll restriction (including extra rolls).
+- `own_turn`: also permits the active player's actions after a fully resolved move.
+- `between_and_own_turn` (factory default): also permits any active player to build/sell and any two active players to trade between turns. During a turn a trade must involve the turn player; a peer may initiate an offer. Jail restrictions and existing mandatory financing exceptions still apply.
+
+Hosts that support explicit turn controls call `enable_transaction_windows()` before starting-order rolls. The engine stops in `awaiting_turn_end` with the outgoing player, then `between_turns` with the upcoming player, as enabled by the two rules. `continue_turn(current_player)` closes each window; it is illegal while any unresolved transaction is pending. A doubles roll retains the existing pre-roll boundary for that player. The original automatic cadence remains available for headless callers that do not expose these controls. The AI simulator uses explicit windows; its normal controller can invest or negotiate in the post-move and between-turn windows (the upcoming player is the AI decision actor in the latter). Other seats can initiate legal deals or construction through the engine API in the between-turn window.
+
+Movement, unresolved landings, rent challenges, card chains, debts and auctions remain protected: ordinary transactions cannot change a pending obligation. Existing emergency liquidation and financing rules remain, as do building-auction eligibility, jail and property restrictions. Mortgage/redemption timing is unchanged. Trades and building auctions return to their exact originating window; victory is evaluated at safe boundaries, and completed-move stalemate accounting runs once when the next pre-roll boundary is reached.
+
+Game saves v11 persist timing rules, scheduling selection and building-auction resume phase; local rule configurations v3 persist both timing choices. Older files load with new default timing choices and the original automatic scheduling cadence for saved games. The legacy-inspired preset uses pre-roll timing. No GUI or AI difficulty recalibration is part of this checkpoint.

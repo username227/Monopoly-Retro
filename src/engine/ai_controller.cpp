@@ -110,6 +110,10 @@ std::optional<DecisionAction> step_ai(GameState& g) {
         if(const auto finance=step_ai_finance(g)) return finance;
         if(const auto trade=step_ai_trade(g)) return trade;
         g.roll_movement(id);return DecisionAction{D::roll_movement};
+    case P::awaiting_turn_end: case P::between_turns:
+        if(const auto finance=step_ai_finance(g)) return finance;
+        if(const auto trade=step_ai_trade(g)) return trade;
+        g.continue_turn(id);return DecisionAction{D::continue_turn};
     case P::awaiting_auction:
         if(const auto a=step_ai_acquisition(g)) return a;
         break;

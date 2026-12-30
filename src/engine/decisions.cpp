@@ -53,6 +53,7 @@ std::vector<DecisionAction> decision_actions(const GameState& g) {
     switch(ctx->phase) {
     case P::awaiting_start_order: add(D::roll_order); break;
     case P::awaiting_roll: add(D::roll_movement); break;
+    case P::awaiting_turn_end: case P::between_turns: add(D::continue_turn); break;
     case P::awaiting_speed_choice:
         for(const auto s:g.speed_destinations()) result.push_back({D::choose_speed_destination,s});
         break;

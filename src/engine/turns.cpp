@@ -92,6 +92,42 @@ SpaceId GameState::jail_space() const {
     throw std::logic_error("Validated board has no jail");
 }
 
+void GameState::enable_transaction_windows() {
+    if (phase_ != TurnPhase::awaiting_start_order || !order_rolls_.empty())
+        throw std::logic_error("Transaction scheduling must be selected before starting order");
+    transaction_windows_enabled_ = true;
+}
+
+bool GameState::timing_allows(TransactionTiming timing, PlayerId id, TurnPhase phase) const noexcept {
+    if (phase == TurnPhase::awaiting_roll) return current_player_ == id;
+    if (!transaction_windows_enabled_) return false;
+    if (phase == TurnPhase::awaiting_turn_end)
+        return timing != TransactionTiming::before_roll && current_player_ == id;
+    return phase == TurnPhase::between_turns && timing == TransactionTiming::between_and_own_turn;
+}
+
+void GameState::finish_transaction_window() {
+    advance_after_move(false);
+    if (phase_ == TurnPhase::awaiting_roll && transaction_windows_enabled_ &&
+        (rules_.construction_timing == TransactionTiming::between_and_own_turn ||
+         rules_.trade_timing == TransactionTiming::between_and_own_turn)) {
+        phase_ = TurnPhase::between_turns;
+    } else check_stalemates();
+}
+
+void GameState::continue_turn(PlayerId id) {
+    if (phase_ != TurnPhase::awaiting_turn_end && phase_ != TurnPhase::between_turns)
+        throw std::logic_error("No transaction window to close");
+    require_current(id, phase_);
+    auto next = *this;
+    if (next.phase_ == TurnPhase::awaiting_turn_end) next.finish_transaction_window();
+    else {
+        next.phase_ = TurnPhase::awaiting_roll;
+        if (!next.check_alternative_victory()) next.check_stalemates();
+    }
+    *this = std::move(next);
+}
+
 void GameState::finish_move(bool extra_roll) {
     if (continue_speed_move(extra_roll)) return;
     speed_roll_.reset();
@@ -102,6 +138,22 @@ void GameState::finish_move(bool extra_roll) {
     pending_jail_fine_.reset();
     diagnose("Move completed player=" +
              std::to_string(current_player_ ? static_cast<unsigned>(*current_player_) : 0U));
+    // A doubles roll already yields a safe pre-roll boundary for the same
+    // seat. Do not open a discretionary window for a bankrupt mover or
+    // delay a terminal victory.
+    if (transaction_windows_enabled_ && !extra_roll &&
+        (rules_.construction_timing != TransactionTiming::before_roll ||
+         rules_.trade_timing != TransactionTiming::before_roll)) {
+        if (check_alternative_victory()) return;
+        const auto survivors = std::count_if(players_.begin(), players_.end(), [](const auto& p) { return p.active; });
+        if (current_player_ && player(*current_player_).active && survivors > 1) {
+            consecutive_doubles_ = 0;
+            phase_ = TurnPhase::awaiting_turn_end;
+            return;
+        }
+        finish_transaction_window();
+        return;
+    }
     advance_after_move(extra_roll);
     check_stalemates();
 }

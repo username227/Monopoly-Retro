@@ -101,7 +101,7 @@ TEST_CASE("Board-aware rule preflight validates card definitions without live RN
 TEST_CASE("Rule catalog identifies every existing setting and exactly the changed fields","[rules]") {
     const auto catalog=rule_catalog();
     REQUIRE(catalog.size()==static_cast<std::size_t>(RuleId::count));
-    REQUIRE(catalog.size()==49U);
+    REQUIRE(catalog.size()==51U);
     std::set<std::string_view> keys;
     for(std::size_t i=0;i<catalog.size();++i) {
         CHECK(static_cast<std::size_t>(catalog[i].id)==i);
@@ -164,6 +164,8 @@ TEST_CASE("Rule catalog identifies every existing setting and exactly the change
     FIELD_CHANGE(speed_die_extra_cash,Money{0});
     FIELD_CHANGE(cheating_enabled,true);
     FIELD_CHANGE(max_cheat_attempts,12U);
+    FIELD_CHANGE(construction_timing,TransactionTiming::own_turn);
+    FIELD_CHANGE(trade_timing,TransactionTiming::before_roll);
 #undef FIELD_CHANGE
     auto edited=original;
     edited.go_salary=100;

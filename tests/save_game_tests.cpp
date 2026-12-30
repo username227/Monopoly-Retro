@@ -297,7 +297,8 @@ TEST_CASE("Rechecksummed inconsistent finite bank and duplicate card state are r
 
 // The fixture uses one human and one neutral profile named "profile":
 // two optional flags, name length and bytes, difficulty, preference length and ten group IDs.
-constexpr std::size_t fixture_v10_extension=18U;
+constexpr std::size_t fixture_v11_extension=25U;
+constexpr std::size_t fixture_v10_extension=18U+fixture_v11_extension;
 constexpr std::size_t fixture_v7_v8_extension=fixture_v10_extension+2U+8U+7U+8U+8U+10U*8U+1U+8U;
 
 TEST_CASE("Version-one portable fixture has identical length and checksum on both platforms","[save]") {
@@ -389,7 +390,7 @@ TEST_CASE("Version-four saves migrate with speed die disabled and independent se
     CHECK(serialize_game(restored)==current);
 }
 
-TEST_CASE("Version-five sessions migrate to version ten without changing the saved state","[save][rule_changes]") {
+TEST_CASE("Version-five sessions migrate to version eleven without changing the saved state","[save][rule_changes]") {
     const auto current=serialize_game(started());
     auto old=current;
     old.resize(old.size()-fixture_v7_v8_extension);
@@ -512,8 +513,8 @@ TEST_CASE("Rechecksummed rent-challenge saves reject expired pending challenge a
     const auto current=serialize_game(g);
     auto corrupt=current;
     // The v10 pending challenge's final field is elapsed time.
-    corrupt[corrupt.size()-8U]=0x10U;
-    corrupt[corrupt.size()-7U]=0x27U; // 10000 ms, must already have resolved
+    corrupt[corrupt.size()-8U-fixture_v11_extension]=0x10U;
+    corrupt[corrupt.size()-7U-fixture_v11_extension]=0x27U; // 10000 ms, must already have resolved
     rechecksum(corrupt);
     CHECK_THROWS_AS(deserialize_game(corrupt),SaveError);
     corrupt=current;

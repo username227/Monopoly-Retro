@@ -476,7 +476,7 @@ std::optional<TradeOpportunity> trade_opportunity(const GameState& g) {
     const auto& seat=g.player(actor);
     if(!seat.personality) throw std::logic_error("AI seat has no personality");
     const auto phase=context->phase;
-    if(phase!=P::awaiting_roll && phase!=P::awaiting_debt && phase!=P::awaiting_jail_fine &&
+    if(!transaction_boundary(phase) && phase!=P::awaiting_debt && phase!=P::awaiting_jail_fine &&
        phase!=P::awaiting_trade) return std::nullopt;
     TradeOpportunity result{*context,{}};
     // The public quote schema has ten canonical group slots. Some custom
