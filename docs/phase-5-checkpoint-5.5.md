@@ -82,3 +82,29 @@ settings, double-click exceptional actions, actual card descriptions,
 queued finance requests during AI moves and cancellation, legal financial
 operations, Pause/Resume during and after movement. The future visual polish
 and dice-roll animation remain 5.9; flexible bidding remains 5.8.
+
+## Desktop acceptance corrections
+
+The maintainer confirmed Y/N purchases, two-press ordinary turns and basic
+trade details. The deck edition editor was stuck on Latest when Custom
+was unavailable. Each selector now excludes unavailable Custom choices
+before cycling. Loaded custom decks are kept independently in the setup
+draft (not in a built-in engine deck); they can be reselected after cycling
+through built-in editions or reopening the category. Loading another preset,
+reopening New Game, or restoring factory card defaults resets the applicable
+cached definitions. The active built-in deck remains valid and contains no
+custom definitions.
+
+The GUI now consumes the actual card event's description for both human and
+AI drawers, appends it to the game log, and retains it in the current
+presentation until the next dice roll. Empty draws and card-chain limits are
+reported honestly. No new card definitions or changes to card wording are
+introduced. SDL smoke verifies forward and backward cycling for both decks,
+custom reselection without leaking definitions between decks, and actual
+Chance and Community Chest log entries for humans and AI without duplicates.
+
+The roadmap explicitly places legal mortgage financing during pending
+property purchase and shaded three-dimensional houses/hotels in 5.6.
+Dedicated graphical Chance/Community Chest cards with mandatory manual
+Space/Continue acknowledgement, no reading time limit, and no held-key
+repetition are reserved for 5.9.

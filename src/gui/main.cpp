@@ -305,9 +305,15 @@ struct Shell {
             message=event->action?action_name(*event->action):"Game clock updated";
             std::string entry=event->actor?controller.game().player(*event->actor).setup.name+": ":"";
             entry+=message;
-            if(event->dice) {dice=event->dice;entry+=" ("+std::to_string(dice->first)+" + "+std::to_string(dice->second)+")";}
-            if(event->card && event->actor) {
-                selected_space=controller.game().player(*event->actor).location;detail_offset=0;
+            if(event->dice) {dice=event->dice;card_text.clear();entry+=" ("+std::to_string(event->dice->first)+" + "+std::to_string(event->dice->second)+")";}
+            if(event->card) {
+                card_text=event->card->deck==DeckKind::chance?"Chance: ":"Community Chest: ";
+                if(event->card->card) card_text+=event->card->card->description;
+                else card_text+=event->card->status==CardDrawStatus::chain_limit?"Card chain limit reached":"No available card";
+                entry+=" - "+card_text;
+                if(event->actor) {
+                    selected_space=controller.game().player(*event->actor).location;detail_offset=0;
+                }
             }
             if(event->movement) {
                 selected_space=event->movement->position;detail_offset=0;
@@ -970,6 +976,29 @@ void flow_smoke(Shell& shell) {
     shell.restart();
 }
 
+void card_log_smoke(Shell& shell) {
+    const auto a=static_cast<PlayerId>(1),b=static_cast<PlayerId>(2);
+    for(bool ai:{false,true}) for(auto kind:{DeckKind::chance,DeckKind::community_chest}) {
+        SetupRules rules;
+        rules.chance_deck={CardEdition::custom,ShuffleMode::cycle,{{1,"Test Chance award",CardAction::collect_bank,50,0,{}}}};
+        rules.community_chest_deck={CardEdition::custom,ShuffleMode::cycle,{{1,"Test Chest award",CardAction::collect_bank,100,0,{}}}};
+        GameState game(make_us_board(),rules,{{"Drawer",ai?ControllerKind::predefined_ai:ControllerKind::human,
+            ai?std::optional<std::string>{"normal"}:std::nullopt},{"Peer",ControllerKind::human,{}}},42);
+        game.enable_transaction_windows();game.roll_for_order(a,DiceRoll{5,6});game.roll_for_order(b,DiceRoll{1,2});
+        (void)game.roll_movement(a,kind==DeckKind::chance?DiceRoll{3,4}:DiceRoll{1,1});
+        shell.controller.replace_game(std::move(game));shell.clear_presentation("Card log test");
+        shell.controller.set_preferences({Speed::very_fast,false,false});
+        shell.tick(0);shell.draw();
+        const std::string expected=kind==DeckKind::chance?"Chance: Test Chance award":"Community Chest: Test Chest award";
+        check(shell.card_text==expected,"Actual card description missing from turn presentation");
+        const auto count=[&] {return std::count_if(shell.game_log.begin(),shell.game_log.end(),
+            [&](const auto& line){return line.find("Drawer: Draw card - "+expected)!=std::string::npos;});};
+        check(count()==1,"Actual card description missing from game log");
+        shell.tick(0);shell.draw();check(count()==1,"Card log duplicated");
+    }
+    shell.restart();
+}
+
 void setup_smoke(Shell& shell) {
     // Every stable engine rule ID is represented by the setup editor.
     for(const auto& descriptor:rule_catalog()) check(std::any_of(retro::rule_fields().begin(),retro::rule_fields().end(),
@@ -1020,10 +1049,27 @@ void setup_smoke(Shell& shell) {
         SDL_Event event{};event.type=SDL_EVENT_MOUSE_BUTTON_DOWN;event.button.button=SDL_BUTTON_LEFT;event.button.x=x;event.button.y=y;
         return frame(&event);
     };
+    const float edit_y=top+area_h-122,bottom=top+area_h-32;
+    const auto open_cards=[&] {(void)frame();(void)click(left+3*(w-12)/4+15,preset_y+33+10);(void)frame();};
+    const auto edition_row=[&](bool chest){(void)click(left+20,top+33+(chest?44:0)+10);};
+    const auto next_edition=[&]{(void)click(left+20,edit_y+27);};
+    const auto previous_edition=[&]{SDL_Event e{};e.type=SDL_EVENT_KEY_DOWN;e.key.key=SDLK_LEFT;(void)frame(&e);};
+    const auto accept_cards=[&]{(void)click(left+20,bottom+10);(void)frame();};
+    for(bool chest:{false,true}) {
+        open_cards();edition_row(chest);
+        // Factory/default edition is Original: three mouse presses must
+        // wrap past Latest without attempting unavailable Custom.
+        next_edition();next_edition();next_edition();accept_cards();
+        const auto edition=[&]{return chest?screen.draft().rules.community_chest_deck.edition:screen.draft().rules.chance_deck.edition;};
+        check(edition()==CardEdition::original,"Built-in deck forward cycle stuck");
+        open_cards();edition_row(chest);next_edition();previous_edition();previous_edition();accept_cards();
+        check(edition()==CardEdition::latest,"Built-in deck backward cycle stuck");
+        open_cards();edition_row(chest);next_edition();accept_cards();
+        check(edition()==CardEdition::original,"Built-in deck Latest did not wrap");
+    }
     (void)frame();
     (void)click(left+20,preset_y+33+10); // economic category
     (void)frame();
-    const float edit_y=top+area_h-122,bottom=top+area_h-32;
     (void)click(left+20,edit_y+27);
     SDL_Event key{};key.type=SDL_EVENT_KEY_DOWN;key.key.key=SDLK_A;key.key.mod=SDL_KMOD_CTRL;
     (void)frame(&key);
@@ -1070,6 +1116,33 @@ void setup_smoke(Shell& shell) {
     (void)click(left+20,top+82);const auto path_text=imported.string();type_text(path_text.c_str());
     (void)click(left+w*0.80F,top+area_h-23);
     check(screen.draft().rules.chance_deck==custom_rules.chance_deck,"Native custom deck import failed");
+    open_cards();edition_row(false);
+    // Retain the loaded custom deck in the editor when switching to a
+    // built-in edition, without storing custom definitions in built-in rules.
+    next_edition();accept_cards();
+    check(screen.draft().rules.chance_deck.edition==CardEdition::original&&screen.draft().rules.chance_deck.custom_cards.empty(),"Custom to Original did not clear active custom definitions");
+    open_cards();edition_row(false);next_edition();previous_edition();previous_edition();accept_cards();
+    check(screen.draft().rules.chance_deck==custom_rules.chance_deck,"Loaded custom deck could not be reselected");
+    open_cards();edition_row(false);next_edition();next_edition();next_edition();next_edition();accept_cards();
+    check(screen.draft().rules.chance_deck==custom_rules.chance_deck,"Loaded custom deck forward cycle lost definitions");
+    open_cards();edition_row(true);next_edition();next_edition();next_edition();accept_cards();
+    check(screen.draft().rules.community_chest_deck.edition==CardEdition::original,"Chance custom definitions leaked into Community Chest");
+    // Replacing the preset with a Chest-only custom deck must also replace
+    // the editor's dormant definitions rather than mixing the two presets.
+    SetupRules chest_rules;
+    chest_rules.community_chest_deck.edition=CardEdition::custom;
+    chest_rules.community_chest_deck.custom_cards={{1,"Chest test reward",CardAction::collect_bank,30,0,std::nullopt,true}};
+    const auto chest_import=dir/"chest.rules";
+    save_rule_configuration({"Chest example",chest_rules},chest_import);
+    (void)click(left+w*0.39F,bottom+10);
+    (void)click(left+20,top+82);const auto chest_path=chest_import.string();type_text(chest_path.c_str());
+    (void)click(left+w*0.80F,top+area_h-23);
+    check(screen.draft().rules.community_chest_deck==chest_rules.community_chest_deck,"Chest custom import failed");
+    open_cards();edition_row(true);next_edition();next_edition();next_edition();next_edition();accept_cards();
+    check(screen.draft().rules.community_chest_deck==chest_rules.community_chest_deck,"Chest custom cycle lost definitions");
+    open_cards();edition_row(false);next_edition();next_edition();next_edition();accept_cards();
+    check(screen.draft().rules.chance_deck.edition==CardEdition::original,"Prior Chance custom data survived preset replacement");
+
     for(const auto dimensions:{retro::Canvas{640,480},retro::Canvas{1066,600},retro::Canvas{1600,900}}) {
         ui.begin();ui.clear();(void)screen.draw(ui,dimensions);ui.end();
     }
@@ -1140,6 +1213,7 @@ int run(bool smoke) {
         board_smoke(shell);
         movement_smoke(shell);
         flow_smoke(shell);
+        card_log_smoke(shell);
         setup_smoke(shell);
         std::cout<<"SDL3 foundation smoke OK\n";return 0;
     }

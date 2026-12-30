@@ -15,6 +15,7 @@ struct RuleField {
     std::function<std::string(const property_game::SetupRules&)> get;
     std::function<void(property_game::SetupRules&,std::string_view)> set;
     std::function<void(property_game::SetupRules&,const property_game::SetupRules&)> copy;
+    std::optional<property_game::DeckKind> deck_edition{};
 };
 const std::vector<RuleField>& rule_fields();
 void copy_category(property_game::SetupRules& to,const property_game::SetupRules& from,RuleCategory category);
@@ -51,6 +52,7 @@ public:
     void remember();
 private:
     void refresh_presets();
+    void reset_loaded_custom();
     void save_defaults(const property_game::SetupRules& rules);
     void select_category(RuleCategory category);
     bool apply_field();
@@ -63,6 +65,9 @@ private:
     std::filesystem::path directory_;
     NewGameDraft draft_;
     property_game::SetupRules local_defaults_, category_rules_;
+    // Dormant custom definitions belong to the setup editor, not to built-in
+    // engine DeckSetup values, which must never contain custom rows.
+    std::array<std::vector<property_game::CardDefinition>,2> loaded_custom_,category_custom_;
     Lineup remembered_{factory_lineup()};
     std::vector<property_game::RuleConfiguration> presets_;
     std::vector<std::size_t> category_fields_;

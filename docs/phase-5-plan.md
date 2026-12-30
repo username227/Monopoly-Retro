@@ -194,6 +194,8 @@ Use one contextual purchase question, with property name and price and explicit 
 
 Doubles, jail decisions, card choices, Speed Die decisions and other exceptional actions receive appropriate contextual controls.
 
+The 5.5 desktop correction ensures both Chance and Community Chest edition selectors wrap through the available editions in either direction, omitting Custom when its own deck has not been loaded. Imported custom definitions remain available for reselection within the current New Game draft without being embedded in built-in deck settings. Actual drawn card descriptions from both human and AI turns must appear in the game log. The separate graphical card acknowledgement is scheduled for 5.9.
+
 Holding Space must never advance multiple gameplay stages. Repeated keyboard events are ignored where a fresh deliberate press is required.
 
 ### **Engine integration**
@@ -231,6 +233,14 @@ There is no individual confirmation for routine construction or mortgage transac
 Letter assignments remain fixed while the dialog is open. Ineligible properties become disabled rather than causing subsequent letters to shift. Invalid actions receive a brief inline explanation.
 
 All existing construction, mortgage, inventory and debt rules remain enforced by the engine.
+
+### **Purchase financing**
+
+When a human lands on an unowned property, the mortgage dialog must be available for legal purchase financing, even if the player cannot currently afford the list price. Only the engine-authorized financing player may access permitted transactions. Raise cash by mortgaging eligible holdings, update the available cash and purchase eligibility immediately, then close the dialog to return to the same unresolved property purchase. Opening or closing the dialog must not buy, decline, start an auction, roll dice, or advance the turn. The pending purchase and all other players' transactions remain protected. Debt and auction-specific financing receive their full treatment in 5.8.
+
+### **House and hotel graphics**
+
+Replace flat rectangles with original three-dimensional-looking building pieces in the agreed retro board design. Green houses and red hotels must have clearly recognizable pitched roofs, shaded walls, contrasting lit/dark faces and visible depth, with a distinct larger hotel silhouette. Fit the pieces in board squares on all supported window sizes, keeping property names, ownership colors, tokens and house counts legible. Preserve the authoritative engine building state and the existing color conventions.
 
 ## **5.7 — Trading and AI negotiation interface**
 
@@ -292,6 +302,10 @@ Optional square-by-square movement, without elaborate transitions or bouncing ef
 These timings were revised after 5.3 desktop feedback; initial square-by-square dice movement was implemented in the 5.3 correction. The remaining 5.9 work retains its original scope, including richer movement metadata for cards and other special movements.
 
 At Normal speed, animate the dice faces briefly (initial target approximately 600 ms) before displaying the authoritative engine result and starting token movement. Visual dice faces must not consume gameplay RNG or misrepresent the final roll. Dice animation is independently configurable. Disabling token movement animation does not require disabling dice animation or financial transaction graphics.
+
+### **Chance and Community Chest card presentation**
+
+Display the complete text of the actual drawn card in a dedicated graphical card, visibly distinguishing Chance from Community Chest and identifying the drawing player. This applies to both human and AI turns and to chained card draws. Card reading is an explicit acknowledgement, not a timed animation: progression must remain paused until the player deliberately presses Space or clicks Continue. There is no reading time limit, regardless of game speed or animation preferences; the timed-game clock must also be paused during the acknowledgement. Holding Space must never acknowledge multiple cards, and the acknowledgement must not simultaneously roll, end a turn, answer a card choice or confirm another decision. Preserve the actual card text in the game log; never expose undrawn cards or deck order. Integrate the card presentation event with the existing controller sequencing so the display does not reapply the engine effect, lose pending decisions, or change RNG behavior.
 
 ### **AI progression**
 
@@ -648,9 +662,9 @@ Every existing game function must be accessible through the graphical interface,
 | ------------ | ---------------------------------------------------------------- |
 | Board        | Correct USA and UK property definitions and positions            |
 | Setup        | Every supported game rule configurable                           |
-| Gameplay     | Complete games playable using keyboard or mouse                  |
-| Construction | Rapid letter-based transactions without repeated confirmations   |
-| Mortgages    | Separate operation modes preventing accidental toggling          |
+| Gameplay     | Complete games playable using keyboard or mouse; complete actual card text and untimed manual acknowledgement |
+| Construction | Rapid letter-based transactions without repeated confirmations; legible shaded houses and hotels |
+| Mortgages    | Separate operation modes preventing accidental toggling; legal financing returns to pending purchase |
 | Trading      | Multi-asset trades, counteroffers and AI negotiation             |
 | Auctions     | Human and AI participation with configurable pacing              |
 | Debt         | Complete financial recovery and bankruptcy handling              |

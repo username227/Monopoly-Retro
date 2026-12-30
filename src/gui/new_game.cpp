@@ -70,7 +70,8 @@ template<DeckSetup SetupRules::* M> RuleField deck_field(RuleId id,const char* l
                 d.edition=static_cast<CardEdition>(n);
                 if(d.edition!=CardEdition::custom) d.custom_cards.clear();
             } else d.shuffle=static_cast<ShuffleMode>(n);
-        },[](SetupRules& to,const SetupRules& from){to.*M=from.*M;}};
+        },[](SetupRules& to,const SetupRules& from){to.*M=from.*M;},
+        edition?std::optional{M==&SetupRules::chance_deck?DeckKind::chance:DeckKind::community_chest}:std::nullopt};
 }
 void validate_lineup(const Lineup& l) {
     if(l.board>1||l.count<2||l.count>6) throw std::invalid_argument("Invalid board or player count");
@@ -225,7 +226,10 @@ void NewGameScreen::open() {
         } catch(const std::exception&) {remembered_=factory_lineup();status_="Invalid saved lineup; using factory lineup";}
         try {refresh_presets();}catch(const std::exception& e){status_=e.what();}
     }
-    draft_={remembered_,local_defaults_};
+    draft_={remembered_,local_defaults_};reset_loaded_custom();
+}
+void NewGameScreen::reset_loaded_custom() {
+    loaded_custom_={draft_.rules.chance_deck.custom_cards,draft_.rules.community_chest_deck.custom_cards};
 }
 void NewGameScreen::remember() {
     remembered_=draft_.lineup;
@@ -247,7 +251,7 @@ void NewGameScreen::save_defaults(const SetupRules& rules) {
     local_defaults_=rules;
 }
 void NewGameScreen::select_category(C category) {
-    category_=category;category_rules_=draft_.rules;category_fields_.clear();
+    category_=category;category_rules_=draft_.rules;category_custom_=loaded_custom_;category_fields_.clear();
     for(std::size_t i=0;i<rule_fields().size();++i) if(rule_fields()[i].category==category) category_fields_.push_back(i);
     field_index_=field_offset_=0;refresh_value();page_=Page::category;status_.clear();
 }
@@ -257,6 +261,12 @@ void NewGameScreen::refresh_value() {
 bool NewGameScreen::apply_field() {
     try {
         const auto& field=rule_fields().at(category_fields_.at(field_index_));
+        if(field.deck_edition&&value_=="Custom") {
+            const auto& definitions=category_custom_[static_cast<std::size_t>(*field.deck_edition)];
+            if(definitions.empty()) throw std::invalid_argument("Load a named preset containing custom cards first");
+            auto& deck=*field.deck_edition==DeckKind::chance?category_rules_.chance_deck:category_rules_.community_chest_deck;
+            deck.custom_cards=definitions;
+        }
         field.set(category_rules_,value_);
         status_.clear();return true;
     } catch(const std::exception& e) {status_=e.what();return false;}
@@ -332,7 +342,7 @@ NewGameScreen::Result NewGameScreen::main(Ui& ui,SDL_FRect r) {
         const SDL_FRect b{x+static_cast<float>(i%4)*(bw+4),category_y+static_cast<float>(i/4)*33,bw,30};
         if(ui.button("category-"+std::to_string(i),b,"",true,i<7?categories[i]:"Restore every category to factory rules")) {
             if(i<7) {select_category(static_cast<C>(i));ui.reset_focus();return Result::none;}
-            draft_.rules={};preset_index_=1;status_="Factory rules restored";
+            draft_.rules={};reset_loaded_custom();preset_index_=1;status_="Factory rules restored";
         }
         fit_text(ui,{b.x+2,b.y+2,b.w-4,12},short_labels[i],ink,true);
         fit_text(ui,{b.x+2,b.y+15,b.w-4,12},second[i],ink,true);
@@ -377,10 +387,13 @@ void NewGameScreen::category(Ui& ui,SDL_FRect r) {
         (void)ui.entry("rule-value",{x,edit_y+18,w*0.65F,26},value_,24);
         if(ui.button("apply-rule",{x+w*0.67F,edit_y+18,w*0.33F,26},"Apply Value")) (void)apply_field();
     } else {
-        const auto i=std::find(f.choices.begin(),f.choices.end(),value_);
-        auto selected=i==f.choices.end()?0U:static_cast<std::size_t>(i-f.choices.begin());
-        if(ui.cycle("rule-choice",{x,edit_y+18,w,26},f.choices,selected)) {
-            const auto previous=value_;value_=f.choices[selected];
+        auto choices=f.choices;
+        if(f.deck_edition&&category_custom_[static_cast<std::size_t>(*f.deck_edition)].empty())
+            std::erase(choices,"Custom");
+        const auto i=std::find(choices.begin(),choices.end(),value_);
+        auto selected=i==choices.end()?0U:static_cast<std::size_t>(i-choices.begin());
+        if(ui.cycle("rule-choice",{x,edit_y+18,w,26},choices,selected)) {
+            const auto previous=value_;value_=choices[selected];
             if(!apply_field()) value_=previous;
         }
     }
@@ -395,12 +408,16 @@ void NewGameScreen::category(Ui& ui,SDL_FRect r) {
     if(ui.button("rule-ok",{x,button_y,bw,24},"OK")) {
         if(apply_field()) try {
             auto candidate=draft_.rules;copy_category(candidate,category_rules_,category_);validate_rule_values(candidate);
-            draft_.rules=std::move(candidate);page_=Page::main;ui.reset_focus();status_="Rules updated";
+            draft_.rules=std::move(candidate);
+            if(category_==C::cards) loaded_custom_=category_custom_;
+            page_=Page::main;ui.reset_focus();status_="Rules updated";
         }catch(const std::exception& e){status_=e.what();}
     }
     if(ui.button("rule-cancel",{x+bw+4,button_y,bw,24},"Cancel")) {page_=Page::main;ui.reset_focus();status_.clear();}
     if(ui.button("rule-restore",{x+2*(bw+4),button_y,bw,24},"Restore Defaults")) {
-        copy_category(category_rules_,SetupRules{},category_);refresh_value();status_="Factory defaults for this category restored";
+        copy_category(category_rules_,SetupRules{},category_);
+        if(category_==C::cards) category_custom_={};
+        refresh_value();status_="Factory defaults for this category restored";
     }
     if(ui.button("rule-save-default",{x+3*(bw+4),button_y,bw,24},"Save as Default")) {
         if(apply_field()) try {
@@ -423,7 +440,7 @@ void NewGameScreen::pick_preset(Ui& ui,SDL_FRect r) {
         else if(preset_index_==1) draft_.rules={};
         else if(preset_index_<base_count) draft_.rules=make_rule_preset(rule_presets()[preset_index_-2].id).rules;
         else draft_.rules=presets_[preset_index_-base_count].rules;
-        page_=Page::main;status_="Preset loaded";ui.reset_focus();
+        reset_loaded_custom();page_=Page::main;status_="Preset loaded";ui.reset_focus();
     }
 }
 void NewGameScreen::preset_dialog(Ui& ui,SDL_FRect r) {
@@ -442,7 +459,7 @@ void NewGameScreen::preset_dialog(Ui& ui,SDL_FRect r) {
                 const auto path=preset_path(directory_,imported.name);
                 if(std::filesystem::exists(path)) throw std::runtime_error("That preset name already exists");
                 std::filesystem::create_directories(path.parent_path());save_rule_configuration(imported,path);
-                draft_.rules=imported.rules;preset_name_=imported.name;
+                draft_.rules=imported.rules;reset_loaded_custom();preset_name_=imported.name;
             } else {
             const auto path=preset_path(directory_,preset_name_);
             if(page_==Page::delete_preset) {
