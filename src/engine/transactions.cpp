@@ -176,6 +176,7 @@ void GameState::advance_auction(PlayerId after) {
     }
     if (a.leader) {
         acquire_deed(*a.leader, a.space, a.high_bid);
+        increment_stat_counter(mutable_player(*a.leader).activity.auctions_won);
     }
     auction_.reset();
     if (bankruptcy_) {
@@ -200,6 +201,7 @@ void GameState::bid(PlayerId id, Money amount, std::optional<AcquisitionPreview>
         throw std::logic_error("Current acquisition preview must be confirmed");
     }
     auto next = *this;
+    increment_stat_counter(next.mutable_player(id).activity.auction_bids);
     next.auction_->leader = id;
     next.auction_->high_bid = amount;
     next.advance_auction(id);

@@ -567,6 +567,8 @@ void GameState::accept_trade(PlayerId id, std::uint64_t offer_id, const TradePre
         throw std::logic_error("Trade changed since preview");
     }
     next.verify_auction_reservation(*this);
+    increment_stat_counter(next.mutable_player(confirmed.terms.proposer).activity.trades);
+    increment_stat_counter(next.mutable_player(confirmed.terms.recipient).activity.trades);
     next.end_trade();
     *this = std::move(next);
 }

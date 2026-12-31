@@ -117,6 +117,12 @@ void GameState::initialize_personality(PlayerState& p) {
             (static_cast<std::uint64_t>(p.id)*UINT64_C(0x9e3779b97f4a7c15)),p.setup.random_difficulty) :
         (p.setup.profile ? *p.setup.profile : make_predefined_ai_profile(*p.setup.personality_id));
     validate_ai_profile(profile);
+    if (p.setup.controller==ControllerKind::predefined_ai) {
+        const auto standard=make_predefined_ai_profile(*p.setup.personality_id);
+        // The GUI can select a difficulty independently; nonstandard combinations
+        // are customized, not a standard historical personality.
+        p.custom_ai=p.custom_ai||profile!=standard;
+    }
     if(profile.settings.sell_willingness==0U) profile.settings.never_sell=true;
     p.personality=std::move(profile.personality);
     p.advanced=profile.settings;

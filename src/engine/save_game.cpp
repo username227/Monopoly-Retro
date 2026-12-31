@@ -54,6 +54,7 @@ template<class A> void visit(A& a, PropertyLedger& v) { a(v.rent_received, v.ren
 template<class A> void visit(A& a, OwnershipPeriod& v) { a(v.owner, v.acquired_at_move, v.ended_at_move, v.arrivals, v.ledger); }
 template<class A> void visit(A& a, SquareStatistics& v) { a(v.arrivals, v.player_arrivals, v.lifetime, v.ownership_periods); }
 template<class A> void visit(A& a, PlayerFinanceStatistics& v) { a(v.rent_paid, v.rent_received, v.taxes_paid, v.jail_fines_paid, v.card_payments, v.card_receipts, v.salary_received, v.bank_shortfall, v.completed_moves); }
+template<class A> void visit(A& a, PlayerActivityStatistics& v) { a(v.dice_totals,v.doubles,v.jail_entries,v.jail_rolls,v.turns,v.auction_bids,v.auctions_won,v.trades,v.complete); }
 template<class A> void visit(A& a, RentOrigin& v) { a(v.space, v.period); }
 template<class A> void visit(A& a, AdvancedPlayerSettings& v) { a(v.never_sell, v.sell_willingness, v.luck_direction, v.luck_probability, v.luck_activations_remaining, v.luck_candidates, v.observant, v.cheat_probability, v.cheats_left, v.colour, v.stupid, v.unmortgage); }
 template<class A> void visit(A& a, AuditEntry& v) { a(v.sequence, v.completed_moves, v.kind, v.turn_player, v.affected_player, v.field, v.before, v.after); }
@@ -307,6 +308,8 @@ SaveBytes SaveCodec::encode(const GameState& game) {
     ar(g.pending_rent_decision_);
     for(auto& p:g.players_) ar(p.setup.human_profile_id,p.controller_type_changed);
     ar(g.competitive_result_);
+    for(auto& p:g.players_) ar(p.custom_ai,p.activity);
+    if(g.competitive_result_) for(auto& seat:g.competitive_result_->seats) ar(seat.custom_ai,seat.activity);
     SaveBytes out(magic.begin(),magic.end());
     header_number(out,save_format_version);
     header_number(out,static_cast<std::uint64_t>(ar.output.size()));
@@ -414,6 +417,21 @@ GameState SaveCodec::decode(std::span<const std::uint8_t> bytes) {
         for(auto& p:g.players_) if(p.id==*a.affected_player) p.controller_type_changed=true;
     if(format>=16) ar(g.competitive_result_);
     else if(g.victory_.kind!=VictoryKind::none) g.capture_competitive_result(false);
+    if(format>=17) {
+        for(auto& p:g.players_) ar(p.custom_ai,p.activity);
+        if(g.competitive_result_) for(auto& seat:g.competitive_result_->seats) ar(seat.custom_ai,seat.activity);
+    } else {
+        for(auto& p:g.players_) {
+            p.activity.complete=g.completed_moves_==0&&!g.pending_landing_&&!g.pending_jail_fine_&&!g.pending_debt_&&!g.speed_roll_;
+            if(p.setup.controller==ControllerKind::predefined_ai&&p.setup.personality_id&&p.personality)
+                p.custom_ai=*p.personality!=make_predefined_ai_profile(*p.setup.personality_id).personality;
+        }
+        if(g.competitive_result_) for(auto& seat:g.competitive_result_->seats) {
+            seat.activity.complete=false;
+            if(seat.controller==ControllerKind::predefined_ai&&seat.personality_id&&seat.personality)
+                seat.custom_ai=*seat.personality!=make_predefined_ai_profile(*seat.personality_id).personality;
+        }
+    }
     if (ar.remaining() != 0) invalid("Trailing data in save payload");
     validate(g);
     return g;
@@ -501,6 +519,7 @@ void validate_presentation(const SavedSession& session) {
         std::sort(sorted.begin(),sorted.end());
         if(sorted!=std::array<std::uint8_t,6>{0,1,2,3,4,5}) invalid("Invalid saved seat appearance");
     }
+    if(p.competitive_elapsed_ms&&(!session.game.competitive_result()||*p.competitive_elapsed_ms>p.elapsed_ms)) invalid("Invalid competitive duration");
     if(p.victory_acknowledged&&!session.game.competitive_result()) invalid("Invalid victory acknowledgement");
     if(p.end_ack) {
         const auto seat=std::find_if(session.game.players().begin(),session.game.players().end(),[&](const auto& player){return player.id==*p.end_ack;});
@@ -521,9 +540,11 @@ void save_session(const SavedSession& session,const std::filesystem::path& file)
     header_number(body,p.elapsed_ms);
     body.push_back(static_cast<std::uint8_t>(p.victory_acknowledged));
     body.push_back(p.end_ack?static_cast<std::uint8_t>(*p.end_ack):0U);
+    body.push_back(static_cast<std::uint8_t>(p.competitive_elapsed_ms.has_value()));
+    header_number(body,p.competitive_elapsed_ms.value_or(0));
     body.insert(body.end(),engine.begin(),engine.end());
     SaveBytes bytes(session_magic.begin(),session_magic.end());
-    header_number(bytes,1);header_number(bytes,static_cast<std::uint64_t>(body.size()));
+    header_number(bytes,2);header_number(bytes,static_cast<std::uint64_t>(body.size()));
     header_number(bytes,checksum(body));bytes.insert(bytes.end(),body.begin(),body.end());
     if(bytes.size()>maximum_save_bytes) invalid("Session save exceeds file size limit");
     write_payload(bytes,file,".ptgui-tmp-");
@@ -539,8 +560,9 @@ SavedSession load_session(const std::filesystem::path& file) {
         return {std::move(game),p};
     }
     const auto body=std::span<const std::uint8_t>(bytes).subspan(header_size);
-    constexpr std::size_t presentation_size=22;
-    if(header_number(bytes,8)!=1||header_number(bytes,16)!=body.size()||
+    const auto version=header_number(bytes,8);
+    const std::size_t presentation_size=version==2?31U:22U;
+    if((version!=1&&version!=2)||header_number(bytes,16)!=body.size()||
        header_number(bytes,24)!=checksum(body)||body.size()<presentation_size+header_size)
         invalid("Invalid or unsupported graphical session save");
     SessionPresentation p;
@@ -550,6 +572,10 @@ SavedSession load_session(const std::filesystem::path& file) {
     if(body[20]>1U||body[21]>6U) invalid("Invalid session acknowledgement");
     p.victory_acknowledged=body[20]!=0;
     if(body[21]) p.end_ack=static_cast<PlayerId>(body[21]);
+    if(version==2) {
+        if(body[22]>1U) invalid("Invalid duration flag");
+        if(body[22]) p.competitive_elapsed_ms=header_number(body,23);
+    }
     SavedSession session{deserialize_game(body.subspan(presentation_size)),p};
     validate_presentation(session);
     return session;

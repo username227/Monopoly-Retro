@@ -150,6 +150,7 @@ if(BUILD_TESTING)
         tests/debt_tests.cpp
         tests/card_tests.cpp
         tests/statistics_tests.cpp
+        tests/history_tests.cpp
         tests/advanced_controls_tests.cpp
         tests/save_game_tests.cpp
         tests/integration_tests.cpp

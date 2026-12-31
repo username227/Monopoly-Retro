@@ -138,6 +138,8 @@ struct PlayerState {
     std::optional<DiceRoll> next_throw{};
     std::optional<AiPersonality> personality{}; // persisted resolved identity
     bool controller_type_changed{}; // competitive history eligibility
+    bool custom_ai{}; // sticky setup customization
+    PlayerActivityStatistics activity{};
 };
 
 struct DevelopmentUnit {
@@ -321,6 +323,8 @@ struct CompetitiveSeatResult {
     PlayerFinanceStatistics finance;
     std::optional<std::string> personality_id;
     std::optional<AiPersonality> personality;
+    bool custom_ai{};
+    PlayerActivityStatistics activity{};
 };
 struct CompetitiveResult {
     VictoryState outcome;

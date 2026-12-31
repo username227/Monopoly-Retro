@@ -472,6 +472,7 @@ void GameState::advance_building_auction(PlayerId after) {
     if (auction.leader) {
         const auto plan = plan_build(auction.leader->player, auction.leader->space, auction.high_bid);
         apply_development(plan);
+        increment_stat_counter(mutable_player(auction.leader->player).activity.auctions_won);
     }
     building_auction_.reset();
     phase_ = building_auction_resume_;
@@ -486,6 +487,7 @@ void GameState::bid_building(PlayerId id, Money amount, const DevelopmentPlan& c
     }
     auto next = *this;
     auto& auction = *next.building_auction_;
+    increment_stat_counter(next.mutable_player(id).activity.auction_bids);
     auction.leader = *std::find_if(auction.remaining.begin(), auction.remaining.end(),
                                   [id](const auto& d) { return d.player == id; });
     auction.high_bid = amount;

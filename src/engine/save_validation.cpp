@@ -93,6 +93,13 @@ void SaveCodec::validate(const GameState& g) {
     const auto known_optional = [&](std::optional<PlayerId> p) { return !p || known(*p); };
     const auto check_dice = [&](DiceRoll roll) { validate_roll(roll,r.dice_sides); };
     const auto check_deed = [&](SpaceId s) { require(g.board_.by_id(s).deed.has_value(),"Expected saved deed"); };
+    const auto validate_activity=[&](const PlayerActivityStatistics& a) {
+        std::uint64_t rolls=0;
+        for(auto n:a.dice_totals) rolls=add_counter(rolls,n);
+        require(a.doubles<=rolls&&a.jail_rolls<=rolls&&(!a.complete||a.auctions_won<=a.auction_bids),
+            "Invalid player activity statistics");
+    };
+    for(const auto& p:g.players_) validate_activity(p.activity);
     require(g.square_stats_.size() == g.board_.spaces().size() && g.player_stats_.size() == count,"Wrong statistics dimensions");
     require(g.bank_.cash_reserve.has_value() == r.bank_budget.has_value() && g.bank_.parking_escrow >= 0 &&
             (!g.bank_.cash_reserve || *g.bank_.cash_reserve >= 0),"Invalid saved cash reserve");
@@ -313,6 +320,7 @@ void SaveCodec::validate(const GameState& g) {
             require(seat.personality.has_value()==(seat.controller!=ControllerKind::human),"Invalid competitive personality");
             if(seat.personality) validate_ai_personality(*seat.personality);
             if(seat.active) ++final_survivors;
+            validate_activity(seat.activity);
             const auto& f=seat.finance;
             require(f.rent_paid>=0&&f.rent_received>=0&&f.taxes_paid>=0&&f.jail_fines_paid>=0&&
                 f.card_payments>=0&&f.card_receipts>=0&&f.salary_received>=0&&f.bank_shortfall>=0&&

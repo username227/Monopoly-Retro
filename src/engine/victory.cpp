@@ -12,7 +12,7 @@ void GameState::capture_competitive_result(bool exact) {
     result.outcome=victory_;result.completed_moves=completed_moves_;
     result.elapsed_ms=timer_.elapsed_ms;result.audit_entries=audit_history_.size();result.exact=exact;
     for(const auto& p:players_) result.seats.push_back({p.id,p.setup.name,p.setup.human_profile_id,
-        p.setup.controller,p.controller_type_changed,p.active,p.cash,book_net_worth(p.id),player_statistics(p.id),p.setup.personality_id,p.personality});
+        p.setup.controller,p.controller_type_changed,p.active,p.cash,book_net_worth(p.id),player_statistics(p.id),p.setup.personality_id,p.personality,p.custom_ai,p.activity});
     result.squares=square_stats_;
     competitive_result_=std::move(result);
 }

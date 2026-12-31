@@ -2,6 +2,7 @@
 
 #include "property_game/board.hpp"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -63,6 +64,14 @@ struct PlayerFinanceStatistics {
     Money snake_eyes_received{};
     Money parking_fixed_received{};
     Money parking_jackpot_received{};
+};
+
+// Movement dice only (including attempts to leave jail), not order/utility rolls.
+struct PlayerActivityStatistics {
+    std::array<std::uint64_t,39> dice_totals{}; // sums 2 through 40
+    std::uint64_t doubles{},jail_entries{},jail_rolls{},turns{},auction_bids{},auctions_won{},trades{};
+    bool complete{true}; // older saves lack these counters
+    bool operator==(const PlayerActivityStatistics&) const = default;
 };
 
 struct LiquidationEstimate {

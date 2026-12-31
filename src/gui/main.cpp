@@ -8,6 +8,7 @@
 #include "new_game.hpp"
 #include "sound.hpp"
 #include "save_browser.hpp"
+#include "statistics_view.hpp"
 #include <limits>
 #include "property_game/save_game.hpp"
 
@@ -92,11 +93,11 @@ const std::array<Menu,7> menus{{
     {"Rules",{{"Current rules",{}},{"New Game rules",{}},{"Presets",{}},{"Advanced Game Controls","5.4"},{"Edit current rules",{}}}},
     {"Players",{{"Profiles",{}},{"Portfolios",{}},{"AI configuration","5.4"},{"Controller substitution",{}}}},
     {"Property",{{"Construction",{}},{"Mortgages",{}},{"Trading",{}},{"Property information",{}}}},
-    {"Statistics",{{"Current game","5.14"},{"Historical statistics","5.14"},{"Game history","5.14"}}},
+    {"Statistics",{{"Current game",{}},{"Historical statistics",{}},{"Game history",{}}}},
     {"Options",{{"Display",{}},{"Sound",{}},{"Animations",{}},{"Pacing",{}},{"Shortcuts",{}},{"Fast Mode",{},Command::fast_mode},{"Autosave",{}}}},
     {"Help",{{"Rules","5.4"},{"Controls",{},Command::help},{"Cheating mechanics","5.10"},{"About",{}}}}
 }};
-enum class Modal { startup,save_browser,save_confirm,unsaved,none,display,sound,animation,pacing,shortcuts,help,about,notice,portfolio,new_game,current_rules,edit_rules,transaction,trade_response,profiles,substitution,victory };
+enum class Modal { startup,save_browser,save_confirm,unsaved,none,display,sound,animation,pacing,shortcuts,help,about,notice,portfolio,new_game,current_rules,edit_rules,transaction,trade_response,profiles,substitution,victory,current_statistics,historical_statistics,game_history };
 enum class FileAction { new_game,quit,load,quick_load,continue_game,save,save_as,quick_save };
 // Trade windows occupy only the white board interior, including at the
 // minimum logical canvas. Keep the editing and reviewing controls aligned.
@@ -128,6 +129,11 @@ struct Shell {
     std::optional<FileAction> pending_file,after_save;
     std::uint64_t session_elapsed{},last_auto_move{},last_auto_time{};
     bool auto_final_written{};
+    std::optional<std::uint64_t> competitive_elapsed;
+    bool history_attempted{};
+    HistoryListing history;
+    std::size_t stats_player{},stats_offset{},history_category{},history_board{},history_selected{},history_offset{},history_detail_offset{},victory_offset{};
+    std::string history_status;
 
     std::optional<GameState> setup_preview;
     bool started{true};
@@ -229,6 +235,7 @@ struct Shell {
         else {open_menu.reset();menu_key=false;ui.reset_focus();}
     }
     void clear_presentation(std::string label) {
+        competitive_elapsed.reset();history_attempted=false;victory_offset=0;
         victory_acknowledged=false;message=std::move(label);dice.reset();dice_roller.reset();card_view.reset();rent_evasion_result.reset();card_offset=0;bill.reset();pending_jail_sound.reset();selected_space.reset();portfolio_player.reset();
         pending_substitution.reset();pending_rule_editor=false;rule_preview.reset();game_log={message};detail_offset=log_offset=portfolio_offset=0;log_follow=true;
         selection=action_offset=0;actions.clear();card_text.clear();shown_trade.reset();explained_trade.reset();trade_explanation.clear();bid_context.reset();bid_minimum.reset();bid_space.reset();bid_text.clear();finance_message.clear();bankruptcy_confirmation.reset();close();
@@ -415,6 +422,10 @@ struct Shell {
             portfolio_offset=0;show(Modal::portfolio);
         } else if(menu==3 && row<3) transaction_request(static_cast<TransactionKind>(row));
         else if(menu==3 && row==3) ui.set_focus("deed-info");
+        else if(menu==4) {
+            if(row==0) {stats_player=stats_offset=0;show(Modal::current_statistics);}
+            else open_history(row==1?Modal::historical_statistics:Modal::game_history);
+        }
         else if(menu==5&&row==6) toggle_autosave();
         else if(menu==5) {
             constexpr std::array options{Modal::display,Modal::sound,Modal::animation,Modal::pacing,Modal::shortcuts};
@@ -619,6 +630,7 @@ struct Shell {
         if(started&&controller.game().phase()!=TurnPhase::finished&&!controller.paused()&&
            ((modal==Modal::none&&!open_menu)||controller.game().pending_rent_decision()||controller.game().pending_rent_challenge()))
             session_elapsed+=std::min(elapsed,std::numeric_limits<std::uint64_t>::max()-session_elapsed);
+        capture_history();
         if(pending_file&&modal==Modal::none&&!open_menu&&safe_file_boundary()) {
             const auto request=*pending_file;pending_file.reset();begin_file(request);
         }
@@ -790,6 +802,7 @@ struct Shell {
             }
             selection=action_offset=0;
         }
+        capture_history();
         if(pending_file&&modal==Modal::none&&!open_menu&&safe_file_boundary()) {
             const auto request=*pending_file;pending_file.reset();begin_file(request);
         }
@@ -1365,6 +1378,91 @@ struct Shell {
             add_log(keep_playing?"Solo play: competitive result preserved":"Game ended");
         } catch(const std::exception& e) {add_log(e.what());}
     }
+    void capture_history(bool restored=false) {
+        if(!started||history_attempted||!controller.game().competitive_result()) return;
+        history_attempted=true;
+        const auto& game=controller.game();
+        const auto& result=*game.competitive_result();
+        if(!competitive_elapsed&&(!restored||(result.exact&&result.completed_moves==game.completed_moves())))
+            competitive_elapsed=session_elapsed;
+        if(save_root.empty()) return;
+        try {
+            auto snapshot=session_snapshot();
+            snapshot.presentation.end_ack.reset(); // not needed in a read-only result archive
+            (void)record_history(save_root.parent_path()/"history",snapshot);
+        } catch(const std::exception& e) {
+            add_log(std::string("History could not be recorded: ")+e.what());
+        }
+    }
+    void open_history(Modal page) {
+        capture_history();
+        history={};history_status.clear();
+        history_category=0;history_board=controller.game().board().profile_id()=="uk-classic"?1U:0U;
+        history_selected=history_offset=history_detail_offset=0;
+        try {
+            if(!save_root.empty()) history=load_history(save_root.parent_path()/"history");
+            if(history.unreadable) history_status=std::to_string(history.unreadable)+" unreadable game record(s)";
+        } catch(const std::exception& e) {history_status=e.what();}
+        show(page);
+    }
+    void draw_statistics() {
+        ui.set_palette(retro::PaletteMode::light_center);
+        const auto area=retro::board_layout(canvas).interior;
+        const SDL_FRect r{area.x+6,area.y+6,area.w-12,area.h-12};
+        const float x=r.x+8,y=r.y+28,w=r.w-16,footer=r.y+r.h-32;
+        const auto& game=controller.game();
+        if(modal==Modal::current_statistics) {
+            ui.dialog(r,"Current game statistics");
+            std::vector<std::string> names;
+            for(const auto& seat:game.players()) names.push_back(seat.setup.name+(seat.active?"":" (out)"));
+            if(ui.dropdown("statistics-player",{x,y,w,25},names,stats_player)) stats_offset=0;
+            auto lines=retro::current_statistics(game,game.players().at(stats_player).id);
+            lines.insert(lines.begin(),"Total game moves: "+std::to_string(game.completed_moves())+
+                " / Elapsed: "+retro::elapsed_label(session_elapsed));
+            ui.scroll_panel("statistics-detail",{x,y+32,w,footer-y-38},retro::wrap_lines(lines,w),stats_offset);
+        } else {
+            const bool aggregate=modal==Modal::historical_statistics;
+            ui.dialog(r,aggregate?"Historical statistics":"Game history");
+            const std::vector<std::string> categories{"Human games","AI-only games","Human - intervened","AI-only - intervened","Legacy / inexact"};
+            const float half=(w-6)/2;
+            const bool category_changed=ui.dropdown("history-category",{x,y,half,25},categories,history_category);
+            const bool board_changed=ui.dropdown("history-board",{x+half+6,y,half,25},{"USA - Classic","UK - Classic"},history_board);
+            if(category_changed||board_changed) history_selected=history_offset=history_detail_offset=0;
+            const auto category=static_cast<HistoryCategory>(history_category);
+            const std::string board=history_board?"uk-classic":"us-classic";
+            const std::string currency=history_board?"GBP ":"$";
+            std::vector<std::string> names,details;
+            if(aggregate) {
+                auto rows=aggregate_history(history,category,board);
+                // Stable profile identifiers survive renames; deleted profiles
+                // remain in game records but not the active profile registry.
+                std::vector<retro::HumanProfile> profiles;
+                try {if(!save_root.empty()) profiles=retro::load_profiles(save_root.parent_path()/"profiles.cfg");}catch(const std::exception&) {}
+                for(auto& row:rows) if(row.key.starts_with("human:")) {
+                    const auto match=std::find_if(profiles.begin(),profiles.end(),[&](const auto& profile){return row.key=="human:"+std::to_string(profile.id);});
+                    row.label=match==profiles.end()?row.label+" (deleted profile)":match->name;
+                }
+                for(const auto& row:rows) names.push_back(row.label+" ("+std::to_string(row.games)+")");
+                if(ui.list("history-list",{x,y+32,half,footer-y-56},names,history_selected,history_offset)) history_detail_offset=0;
+                if(history_selected<rows.size()) details=retro::aggregate_details(rows[history_selected],currency);
+            } else {
+                std::vector<const HistoricalGame*> games;
+                for(const auto& record:history.games) if(record.category==category&&record.board==board) {
+                    games.push_back(&record);
+                    std::string label="Draw";
+                    for(const auto& seat:record.seats) if(winner(record.outcome,seat.result.player)) {label=seat.result.name;break;}
+                    names.push_back(label+" - "+std::to_string(record.moves)+" moves");
+                }
+                if(ui.list("history-list",{x,y+32,half,footer-y-56},names,history_selected,history_offset)) history_detail_offset=0;
+                if(history_selected<games.size()) details=retro::result_summary(*games[history_selected],true);
+            }
+            if(names.empty()) details={"No records for this selection."};
+            ui.scroll_panel("history-detail",{x+half+6,y+32,half,footer-y-56},retro::wrap_lines(details,half),history_detail_offset);
+            retro::fit_text(ui,{x,footer-20,w,16},history_status.empty()?
+                (aggregate?"Guests and modified seats are excluded from aggregates.":"First completed result per saved game lineage."):history_status,ui.colors().muted);
+        }
+        if(ui.button("statistics-close",{x,footer,w,25},"Close")) close();
+    }
     void draw_victory() {
         ui.set_palette(retro::PaletteMode::light_center);
         const auto& game=controller.game();
@@ -1376,26 +1474,10 @@ struct Shell {
         const float x=r.x+14,y=r.y+42,width=r.w-28;
         const auto& colors=ui.colors();
         ui.dialog(r,outcome.kind==VictoryKind::winner?"VICTORY!":outcome.kind==VictoryKind::shared?"SHARED VICTORY":"GAME RESULT");
-        const auto money=[&](Money value){return game.board().currency()+std::to_string(value);};
-        float line=y;
-        const std::string reason=outcome.reason==VictoryReason::time_limit?"Time limit reached":
-            outcome.reason==VictoryReason::first_bankruptcy?"First bankruptcy":"Competitive game concluded";
-        retro::fit_text(ui,{x,line,width,18},reason,colors.ink);line+=24;
-        for(const auto& seat:result.seats) {
-            if(outcome.winner!=seat.player&&std::find(outcome.shared_winners.begin(),outcome.shared_winners.end(),seat.player)==outcome.shared_winners.end()) continue;
-            if(outcome.kind==VictoryKind::shared) {
-                retro::fit_text(ui,{x,line,width,18},seat.name+": "+money(seat.cash)+" cash / "+money(seat.net_worth)+" net",colors.ink);line+=20;
-            } else {
-                retro::fit_text(ui,{x,line,width,18},seat.name,colors.accent);line+=24;
-                ui.text(x,line,"Final cash",colors.ink);line+=18;
-                retro::fit_text(ui,{x,line,width,20},money(seat.cash),colors.ink);line+=28;
-                ui.text(x,line,"Net worth",colors.ink);line+=18;
-                retro::fit_text(ui,{x,line,width,20},money(seat.net_worth),colors.ink);line+=26;
-            }
-        }
-        if(outcome.kind==VictoryKind::draw) {ui.text(x,line,"No winner.",colors.ink);line+=22;}
-        retro::fit_text(ui,{x,line,width,18},"Competitive moves: "+std::to_string(result.completed_moves),colors.ink);
         const float footer=r.y+r.h-36,half=(width-8)/2;
+        const auto summary=retro::result_summary(historical_game(session_snapshot()));
+        const float height=std::max(24.0F,footer-y-30);
+        ui.scroll_panel("victory-summary",{x,y,width,height},retro::wrap_lines(summary,width),victory_offset);
         if(game.can_continue_solo()) {
             retro::fit_text(ui,{x,footer-25,width,18},"Solo play does not change the competitive result.",colors.ink);
             if(ui.button("victory-continue",{x,footer,half,26},"Continue Playing")) {answer_victory(true);return;}
@@ -1546,6 +1628,7 @@ struct Shell {
             p.shapes[i]=static_cast<std::uint8_t>(appearance.shapes[i]);
         }
         p.elapsed_ms=session_elapsed;p.victory_acknowledged=victory_acknowledged;
+        p.competitive_elapsed_ms=competitive_elapsed;
         p.end_ack=controller.end_ack_actor();
         return {controller.game(),p};
     }
@@ -1591,6 +1674,8 @@ struct Shell {
                 appearance.colors[i]=p.colors[i];appearance.shapes[i]=p.shapes[i];
             }
             session_elapsed=p.elapsed_ms;victory_acknowledged=p.victory_acknowledged;
+            competitive_elapsed=p.competitive_elapsed_ms;
+            capture_history(true);
             dirty=false;auto_final_written=controller.game().phase()==TurnPhase::finished;
             if(path.parent_path()==save_root/"manual") current_save=path;
             if(controller.game().pending_landing()) dice=controller.game().pending_landing()->dice;
@@ -1771,6 +1856,7 @@ struct Shell {
         if(modal==Modal::none) return;
         if(modal==Modal::startup||modal==Modal::save_browser||modal==Modal::save_confirm||modal==Modal::unsaved) {draw_files();return;}
         if(modal==Modal::victory) {draw_victory();return;}
+        if(modal==Modal::current_statistics||modal==Modal::historical_statistics||modal==Modal::game_history) {draw_statistics();return;}
         if(modal==Modal::edit_rules) {draw_rule_editor();return;}
         if(modal==Modal::new_game) {
             const auto result=setup.draw(ui,canvas);
@@ -1810,7 +1896,7 @@ struct Shell {
         case Modal::profiles:return;
         case Modal::substitution:title="Controller substitution";break;
         case Modal::trade_response:return;
-        case Modal::victory:return;
+        case Modal::victory:case Modal::current_statistics:case Modal::historical_statistics:case Modal::game_history:return;
         case Modal::new_game:return;
         case Modal::startup:case Modal::save_browser:case Modal::save_confirm:case Modal::unsaved:case Modal::none:return;
         }
@@ -3001,6 +3087,18 @@ void victory_smoke(Shell& shell) {
     check(shell.controller.game().phase()==TurnPhase::finished&&shell.modal==Modal::none,"End Game did not finish solo play");
     shell.restart();
 }
+void statistics_smoke(Shell& shell) {
+    shell.restart();
+    shell.menu_action(4,0);shell.draw();
+    check(shell.modal==Modal::current_statistics,"Current statistics unavailable");
+    shell.stats_player=1;shell.draw();shell.close();
+    shell.menu_action(4,1);shell.draw();
+    check(shell.modal==Modal::historical_statistics,"Historical statistics unavailable");
+    shell.history_category=1;shell.draw();shell.close();
+    shell.menu_action(4,2);shell.draw();
+    check(shell.modal==Modal::game_history,"Game history unavailable");
+    shell.close();
+}
 void live_rules_smoke(Shell& shell) {
     shell.close();
     GameState game(make_us_board(),{},{{"Winner",ControllerKind::human,{}},
@@ -3417,6 +3515,7 @@ int run(bool smoke) {
         fast_mode_smoke(shell);
         live_rules_smoke(shell);
         save_management_smoke(shell);
+        statistics_smoke(shell);
         std::cout<<"SDL3 foundation smoke OK\n";return 0;
     }
     auto last=SDL_GetTicks();

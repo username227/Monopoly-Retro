@@ -8,6 +8,7 @@ namespace property_game {
 struct SessionPresentation {
     std::array<std::uint8_t,6> colors{0,1,2,3,4,5}, shapes{0,1,2,3,4,5};
     std::uint64_t elapsed_ms{};
+    std::optional<std::uint64_t> competitive_elapsed_ms;
     bool victory_acknowledged{};
     std::optional<PlayerId> end_ack;
     bool operator==(const SessionPresentation&) const=default;

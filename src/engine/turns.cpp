@@ -162,7 +162,10 @@ void GameState::finish_move(bool extra_roll) {
     if (continue_speed_move(extra_roll)) return;
     speed_roll_.reset();
     increment(completed_moves_);
-    if (current_player_) increment_stat_counter(mutable_player_statistics(*current_player_).completed_moves);
+    if (current_player_) {
+        increment_stat_counter(mutable_player_statistics(*current_player_).completed_moves);
+        if(!extra_roll) increment_stat_counter(mutable_player(*current_player_).activity.turns);
+    }
     card_chain_count_ = 0;
     pending_landing_.reset();
     pending_jail_fine_.reset();
@@ -242,6 +245,7 @@ void GameState::send_to_jail(PlayerState& player_state) {
     speed_roll_.reset();
     player_state.location = jail_space();
     record_arrival(player_state.id, player_state.location);
+    increment_stat_counter(player_state.activity.jail_entries);
     player_state.jailed = true;
     player_state.failed_jail_rolls = 0;
     finish_move(false);
@@ -352,6 +356,9 @@ MovementResult GameState::roll_movement(PlayerId id, std::optional<DiceRoll> for
         }
     }
     if (!overridden) next.select_lucky_movement(id, roll, speed);
+    increment_stat_counter(p.activity.dice_totals.at(roll.total()-2U));
+    if(roll.doubles()) increment_stat_counter(p.activity.doubles);
+    if(p.jailed) increment_stat_counter(p.activity.jail_rolls);
     next.diagnose("Movement roll player=" + std::to_string(static_cast<unsigned>(id)) +
                   " dice=" + std::to_string(roll.first) + "+" + std::to_string(roll.second));
     MovementResult result{id, roll, p.location, p.location, MoveOutcome::stayed_in_jail, 0, 0};
