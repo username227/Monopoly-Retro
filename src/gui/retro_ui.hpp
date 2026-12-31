@@ -70,7 +70,8 @@ public:
               std::size_t& selected,std::size_t& offset,bool* activated=nullptr,const std::vector<bool>* enabled=nullptr);
     bool dropdown(std::string_view id,SDL_FRect rect,const std::vector<std::string>& items,
                   std::size_t& selected);
-    bool entry(std::string_view id,SDL_FRect rect,std::string& value,std::size_t maximum=32);
+    bool entry(std::string_view id,SDL_FRect rect,std::string& value,std::size_t maximum=32,
+               std::string_view help={});
     bool cycle(std::string_view id,SDL_FRect rect,const std::vector<std::string>& items,
                std::size_t& selected,bool enabled=true);
     bool numeric(std::string_view id,SDL_FRect rect,int& value,int minimum,int maximum,int step=1);
@@ -81,6 +82,7 @@ public:
     [[nodiscard]] bool consumed() const { return consumed_; }
     [[nodiscard]] bool editing() const { return !edit_id_.empty() && focus_==edit_id_; }
     [[nodiscard]] bool has_focus(std::string_view id) const { return focus_==id; }
+    [[nodiscard]] bool hovered(SDL_FRect rect) const { return interactive_ && contains(rect,mouse_x_,mouse_y_); }
 private:
     bool target(std::string_view id,SDL_FRect rect,bool enabled,std::string_view help);
     bool click(SDL_FRect rect);

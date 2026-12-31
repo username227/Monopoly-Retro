@@ -803,14 +803,20 @@ void NewGameScreen::custom_ai(Ui& ui,SDL_FRect r) {
     (void)ui.checkbox("custom-ai-stupid",{right,y+49,half,20},"Stupid behavior",s.stupid);
     (void)ui.checkbox("custom-ai-never-sell",{right,y+75,half,20},"Never sell",s.never_sell);
     (void)ui.checkbox("custom-ai-unmortgage",{right,y+101,half,20},"Auto-unmortgage",s.unmortgage);
-    static const std::array<const char*,3> fields{"Sell willingness (0-100)","Observance (0-99)","Cheating chance (0-100)"};
+    static constexpr std::string_view sale_hint="Sale willingness: lower requires more compensation; 0 refuses cash-only sales.";
+    static constexpr std::string_view sale_explanation="Lower values require greater compensation. At 100, normal strategic considerations apply. At 0, the AI refuses cash-only sales but may still exchange properties. Ignored in Stupid mode.";
+    static const std::array<const char*,3> fields{"Sale willingness (0-100)","Observance (0-99)","Cheating chance (0-100)"};
     for(std::size_t i=0;i<fields.size();++i) {
         const float yy=y+130+static_cast<float>(i)*43;
         ui.text(right,yy,fields[i],ui.colors().accent);
-        (void)ui.entry("custom-ai-value-"+std::to_string(i),{right,yy+15,half,23},custom_values_[i],3);
+        (void)ui.entry("custom-ai-value-"+std::to_string(i),{right,yy+15,half,23},custom_values_[i],3,
+            i==0?sale_hint:std::string_view{});
     }
+    const bool sale_help=ui.hovered({right,y+130,half,38})||ui.has_focus("custom-ai-value-0");
+    const std::string_view explanation=sale_help?sale_explanation:
+        "Cheating traits apply only when enabled. Luck is a separate game control.";
     fit_text(ui,{right,y+263,half,std::max(14.0F,bottom-y-267)},
-        status_.empty()?"Cheating traits apply only when enabled. Luck is a separate game control.":status_,ui.colors().muted);
+        status_.empty()?explanation:std::string_view(status_),ui.colors().muted);
     const float third=(w-8)/3;
     if(ui.button("custom-ai-ok",{x,bottom,third,24},"OK")) {
         try {

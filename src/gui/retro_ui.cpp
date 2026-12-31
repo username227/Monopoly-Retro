@@ -309,8 +309,8 @@ bool Ui::edit(std::string_view id,SDL_FRect r,std::string& value,std::size_t max
     if(active) fill({x+static_cast<float>(caret_-start)*8,y-2,1,12},colors().focus);
     return old!=value;
 }
-bool Ui::entry(std::string_view id,SDL_FRect r,std::string& value,std::size_t maximum) {
-    const bool pressed=target(id,r,true,"Type, drag to select, Ctrl+A/C/X/V, arrows, Home/End");
+bool Ui::entry(std::string_view id,SDL_FRect r,std::string& value,std::size_t maximum,std::string_view help) {
+    const bool pressed=target(id,r,true,help.empty()?"Type, drag to select, Ctrl+A/C/X/V, arrows, Home/End":help);
     return edit(id,r,value,maximum,pressed);
 }
 bool Ui::cycle(std::string_view id,SDL_FRect r,const std::vector<std::string>& items,std::size_t& selected,bool enabled) {

@@ -4298,6 +4298,14 @@ void setup_smoke(Shell& shell) {
         const float edit_button=left+w*0.77F-30;
         (void)cclick(edit_button,row_y+10);(void)cframe();
         const float custom_y=top+32,custom_right=left+(w-12)/2+12;
+        SDL_Event hover{};hover.type=SDL_EVENT_MOUSE_MOTION;
+        hover.motion.x=custom_right+8;hover.motion.y=custom_y+155;
+        (void)cframe(&hover);
+        check(ui.help().find("0 refuses cash-only sales")!=std::string_view::npos,"Sale willingness hover help missing");
+        (void)cclick(custom_right+8,custom_y+155);
+        hover.motion.x=left;hover.motion.y=top;
+        (void)cframe(&hover);
+        check(ui.help().find("0 refuses cash-only sales")!=std::string_view::npos,"Sale willingness keyboard-focus help missing");
         (void)cclick(custom_right+8,custom_y+75+8); // Never sell
         (void)cclick(left+(w-12)/2*0.75F,top+area_h-32-70+10); // Move first preference down
         (void)cclick(left+20,top+area_h-32+10);
