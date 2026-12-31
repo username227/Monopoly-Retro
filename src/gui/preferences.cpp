@@ -48,6 +48,11 @@ bool Settings::bind(Command command,Chord c) {
     for(std::size_t i=0;i<shortcuts.size();++i) if(i!=index && shortcuts[i]==c) return false;
     shortcuts[index]=c;return true;
 }
+bool Settings::remember_window_mode(SDL_WindowFlags flags) {
+    if(fullscreen||(flags&(SDL_WINDOW_FULLSCREEN|SDL_WINDOW_MINIMIZED))!=0) return false;
+    maximized=(flags&SDL_WINDOW_MAXIMIZED)!=0;
+    return !maximized;
+}
 Settings load_settings(const std::filesystem::path& path) {
     Settings out;
     std::ifstream input(path);
@@ -70,6 +75,7 @@ Settings load_settings(const std::filesystem::path& path) {
         else if(name=="x") out.x=std::clamp(n,-1000000,1000000);else if(name=="y") out.y=std::clamp(n,-1000000,1000000);
         else if(name=="positioned") out.positioned=n==1;
         else if(name=="fullscreen") out.fullscreen=n==1;
+        else if(name=="maximized") out.maximized=n==1;
         else if(name=="pinned_menu") out.pinned_menu=n==1;
         else if(name=="autosave") out.autosave=n==1;
         else if(name=="scale") out.scale=std::clamp(n,75,125);
@@ -96,7 +102,7 @@ bool save_settings(const std::filesystem::path& path,const Settings& s) {
     auto temporary=path;temporary+=".tmp";
     std::ofstream output(temporary,std::ios::trunc);
     output<<"width="<<s.width<<"\nheight="<<s.height<<"\nx="<<s.x<<"\ny="<<s.y
-        <<"\npositioned="<<s.positioned<<"\nfullscreen="<<s.fullscreen<<"\nscale="<<s.scale
+        <<"\npositioned="<<s.positioned<<"\nfullscreen="<<s.fullscreen<<"\nmaximized="<<s.maximized<<"\nscale="<<s.scale
         <<"\nautosave="<<s.autosave<<"\npinned_menu="<<s.pinned_menu<<"\nspeed="<<static_cast<int>(s.gameplay.speed)
         <<"\nanimations="<<s.gameplay.animations<<"\nsound="<<s.gameplay.sound<<"\nauction_delay_ms="<<s.gameplay.auction_delay_ms
         <<"\ndice_animation="<<s.gameplay.dice_animation<<"\nfinancial_animation="<<s.gameplay.financial_animation

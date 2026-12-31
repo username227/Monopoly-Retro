@@ -211,8 +211,7 @@ struct Shell {
         if(w>0&&h>0&&(w!=render_width||h!=render_height||settings.scale!=render_scale)) resize();
     }
     void window_state() {
-        const auto flags=SDL_GetWindowFlags(window);
-        if((flags&SDL_WINDOW_FULLSCREEN)!=0 || (flags&SDL_WINDOW_MINIMIZED)!=0 || (flags&SDL_WINDOW_MAXIMIZED)!=0) return;
+        if(!settings.remember_window_mode(SDL_GetWindowFlags(window))) return;
         int w{},h{};if(SDL_GetWindowSize(window,&w,&h)) {settings.width=w;settings.height=h;}
         int x{},y{};if(SDL_GetWindowPosition(window,&x,&y)) {settings.x=x;settings.y=y;settings.positioned=true;}
     }
@@ -2554,7 +2553,7 @@ void toolkit_smoke(Shell& shell) {
         large.width>=640&&large.height>=480,"Responsive logical geometry failed");
 
     Settings saved;saved.x=140;saved.y=80;saved.positioned=true;saved.width=1440;saved.height=900;
-    saved.fullscreen=true;saved.pinned_menu=true;saved.scale=115;saved.autosave=false;
+    saved.fullscreen=true;saved.maximized=true;saved.pinned_menu=true;saved.scale=115;saved.autosave=false;
     saved.gameplay.speed=Speed::slow;saved.gameplay.sound=false;saved.gameplay.animations=false;saved.gameplay.auction_delay_ms=0;saved.gameplay.dice_animation=false;saved.gameplay.financial_animation=false;saved.gameplay.ai_delay_ms=1250;saved.gameplay.volume=40;saved.gameplay.sound_mask=7;
     check(!saved.bind(Command::help,saved.shortcuts[static_cast<std::size_t>(Command::save)]),"Duplicate shortcut accepted");
     check(saved.bind(Command::help,{SDLK_F2,0}),"Valid shortcut rejected");
@@ -2565,10 +2564,22 @@ void toolkit_smoke(Shell& shell) {
     check(retro::save_settings(file,saved),"Settings save failed");
     const auto restored=retro::load_settings(file);
     check(restored.x==140&&restored.y==80&&restored.positioned&&restored.width==1440&&restored.height==900&&
-        restored.fullscreen&&restored.pinned_menu&&!restored.autosave&&restored.scale==115&&restored.shortcuts==saved.shortcuts&&
+        restored.fullscreen&&restored.maximized&&restored.pinned_menu&&!restored.autosave&&restored.scale==115&&restored.shortcuts==saved.shortcuts&&
         restored.gameplay.speed==Speed::slow&&!restored.gameplay.sound&&!restored.gameplay.animations&&restored.gameplay.auction_delay_ms==0&&!restored.gameplay.dice_animation&&!restored.gameplay.financial_animation&&restored.gameplay.ai_delay_ms==1250&&restored.gameplay.volume==40&&restored.gameplay.sound_mask==7,"Settings roundtrip failed");
-    saved.scale=95;check(retro::save_settings(file,saved),"Settings replacement failed");
-    check(retro::load_settings(file).scale==95,"Settings replacement not persisted");
+    saved.scale=95;saved.maximized=false;check(retro::save_settings(file,saved),"Settings replacement failed");
+    check(retro::load_settings(file).scale==95&&!retro::load_settings(file).maximized,"Settings replacement not persisted");
+    const auto legacy=dir/"legacy.cfg";
+    {std::ofstream output(legacy);output<<"width=1440\nheight=900\n";}
+    check(!retro::load_settings(legacy).maximized,"Older settings unexpectedly maximize");
+    Settings modes;
+    check(modes.remember_window_mode(0)&&!modes.maximized,"Normal window mode not recognized");
+    check(!modes.remember_window_mode(SDL_WINDOW_MAXIMIZED)&&modes.maximized,"Maximized mode not retained");
+    check(!modes.remember_window_mode(SDL_WINDOW_MINIMIZED)&&modes.maximized,"Minimizing lost maximized mode");
+    check(!modes.remember_window_mode(SDL_WINDOW_FULLSCREEN)&&modes.maximized,"Fullscreen lost maximized mode");
+    modes.fullscreen=true;
+    check(!modes.remember_window_mode(0)&&modes.maximized,"Pending fullscreen lost maximized mode");
+    modes.fullscreen=false;
+    check(modes.remember_window_mode(0)&&!modes.maximized,"Restoring normal window did not clear maximized mode");
 
     shell.close();shell.command(Command::menu);
     check(shell.open_menu==0,"Alt menu reveal failed");
@@ -3836,6 +3847,12 @@ int run(bool smoke) {
         SDL_free(displays);
         if(visible) (void)SDL_SetWindowPosition(window.get(),settings.x,settings.y);
     }
+    // Apply windowed geometry first so restoring from a maximized window
+    // returns to the saved normal size and position. Maximize before fullscreen.
+    if(!smoke && settings.maximized) {
+        if(SDL_MaximizeWindow(window.get())) (void)SDL_SyncWindow(window.get());
+        else settings.maximized=false;
+    }
     if(!smoke && settings.fullscreen && !SDL_SetWindowFullscreen(window.get(),true)) settings.fullscreen=false;
     std::unique_ptr<SDL_Renderer,decltype(&SDL_DestroyRenderer)> renderer(
         SDL_CreateRenderer(window.get(),smoke?"software":nullptr),SDL_DestroyRenderer);
@@ -3884,7 +3901,8 @@ int run(bool smoke) {
             if(event.type==SDL_EVENT_QUIT) {shell.request_file(FileAction::quit);if(!shell.running) break;continue;}
             if(event.type==SDL_EVENT_WINDOW_ENTER_FULLSCREEN) shell.settings.fullscreen=true;
             if(event.type==SDL_EVENT_WINDOW_LEAVE_FULLSCREEN) shell.settings.fullscreen=false;
-            if(event.type==SDL_EVENT_WINDOW_MOVED||event.type==SDL_EVENT_WINDOW_RESIZED) shell.window_state();
+            if(event.type==SDL_EVENT_WINDOW_MOVED||event.type==SDL_EVENT_WINDOW_RESIZED||
+                event.type==SDL_EVENT_WINDOW_MAXIMIZED||event.type==SDL_EVENT_WINDOW_RESTORED) shell.window_state();
             // Geometry can change in several events during a transition. Do
             // not render intermediate frames into the changing native target.
             if(event.type==SDL_EVENT_WINDOW_RESIZED||event.type==SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED||
