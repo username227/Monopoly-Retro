@@ -156,6 +156,9 @@ struct Shell {
     std::size_t card_offset{};
     struct Bill {RentPayment payment;std::uint64_t elapsed{};};
     std::optional<Bill> bill;
+    struct SalaryBill {GoCredit credit;std::uint64_t elapsed{};};
+    static constexpr std::uint64_t salary_bill_ms=1200;
+    std::optional<SalaryBill> go_bill;
     std::optional<SpaceId> selected_space;
     std::optional<PlayerId> portfolio_player;
     struct Substitution {PlayerId id;ControllerKind kind;AiDifficulty difficulty;};
@@ -243,7 +246,7 @@ struct Shell {
     }
     void clear_presentation(std::string label) {
         competitive_elapsed.reset();history_attempted=false;victory_offset=0;
-        victory_acknowledged=false;message=std::move(label);dice.reset();dice_roller.reset();card_view.reset();rent_evasion_result.reset();card_offset=0;bill.reset();pending_jail_sound.reset();pending_go.reset();selected_space.reset();portfolio_player.reset();
+        victory_acknowledged=false;message=std::move(label);dice.reset();dice_roller.reset();card_view.reset();rent_evasion_result.reset();card_offset=0;bill.reset();go_bill.reset();pending_jail_sound.reset();pending_go.reset();selected_space.reset();portfolio_player.reset();
         pending_substitution.reset();pending_rule_editor=pending_advanced_editor=false;rule_preview.reset();game_log={message};detail_offset=log_offset=portfolio_offset=0;log_follow=true;
         selection=action_offset=0;actions.clear();card_text.clear();shown_trade.reset();explained_trade.reset();trade_explanation.clear();bid_context.reset();bid_minimum.reset();bid_space.reset();bid_text.clear();finance_message.clear();bankruptcy_confirmation.reset();close();
     }
@@ -398,7 +401,7 @@ struct Shell {
     void toggle_fast_mode() {
         controller.set_fast_mode(!controller.fast_mode());
         if(controller.fast_mode()) {
-            bill.reset();pending_jail_sound.reset();
+            bill.reset();go_bill.reset();pending_jail_sound.reset();
             if(!controller.waiting_for_card_ack()) card_view.reset();
         }
         effects.configure(controller.effective_preferences());
@@ -682,6 +685,10 @@ struct Shell {
         if(!running) return;
         const bool had_actions=!actions.empty();
         const auto previous_token=controller.displayed_token();
+        if(go_bill) {
+            go_bill->elapsed+=std::min(elapsed,salary_bill_ms-go_bill->elapsed);
+            if(go_bill->elapsed==salary_bill_ms||!controller.effective_preferences().financial_animation) go_bill.reset();
+        }
         if(bill) {
             bill->elapsed+=std::min<std::uint64_t>(elapsed,700-bill->elapsed);
             if(bill->elapsed==700||!controller.effective_preferences().financial_animation) bill.reset();
@@ -719,6 +726,8 @@ struct Shell {
             const auto currency=controller.game().board().currency();
             add_log(name+": GO +"+currency+std::to_string(arrival.credit.amount));
             add_log(name+" cash: "+currency+std::to_string(arrival.cash_after));
+            if(controller.effective_preferences().financial_animation)
+                go_bill=SalaryBill{arrival.credit,0};
             play(retro::Cue::go);
             return true;
         };
@@ -1047,7 +1056,8 @@ struct Shell {
             selected_space=selected;detail_offset=0;
         }
         ui.set_palette(retro::PaletteMode::light_center);
-        if(const auto player=retro::draw_players(ui,layout.players,game,appearance,controller.pending_go_credit())) {
+        if(const auto player=retro::draw_players(ui,layout.players,game,appearance,controller.pending_go_credit(),
+            go_bill&&controller.effective_preferences().financial_animation?std::optional{go_bill->credit}:std::nullopt)) {
             portfolio_player=player;portfolio_offset=0;show(Modal::portfolio);
         }
         if(bill&&controller.effective_preferences().financial_animation) {
@@ -1061,8 +1071,10 @@ struct Shell {
             const float t=static_cast<float>(bill->elapsed)/700.0F;
             const float from=panel.y+18+(position(bill->payment.payer)+0.5F)*row;
             const float to=panel.y+18+(position(bill->payment.recipient)+0.5F)*row;
-            const float width_bill=std::min(66.0F,panel.w-12);
-            const SDL_FRect note{panel.x+panel.w-width_bill-6,from+(to-from)*t-9,width_bill,18};
+            const float y=from+(to-from)*t-9;
+            const bool alongside_go=go_bill&&std::abs(y+9-(panel.y+18+(position(go_bill->credit.player)+0.5F)*row))<20;
+            const float width_bill=std::min(66.0F,alongside_go?(panel.w-12)*0.43F:panel.w-12);
+            const SDL_FRect note{alongside_go?panel.x+6:panel.x+panel.w-width_bill-6,y,width_bill,18};
             ui.fill(note,{196,224,176,255});ui.outline(note,{32,104,54,255});
             retro::fit_text(ui,note,game.board().currency()+std::to_string(bill->payment.amount),{26,70,36,255},true);
         }
@@ -2297,7 +2309,7 @@ struct Shell {
         } else if(modal==Modal::animation) {
             (void)ui.checkbox("animations",{x,y,480,24},"Animate token movement",settings.gameplay.animations);
             (void)ui.checkbox("dice-animation",{x,y+40,480,24},"Animate dice roll",settings.gameplay.dice_animation);
-            (void)ui.checkbox("financial-animation",{x,y+80,480,24},"Animate rent payments",settings.gameplay.financial_animation);
+            (void)ui.checkbox("financial-animation",{x,y+80,480,24},"Animate cash payments",settings.gameplay.financial_animation);
             ui.text(x,y+124,"Human card reading requires acknowledgment.",retro::muted);
         } else if(modal==Modal::pacing) {
             const std::vector<std::string> speeds{"Very fast","Fast","Normal","Slow","Very slow"};
@@ -2940,7 +2952,7 @@ void movement_smoke(Shell& shell) {
     shell.settings.gameplay={Speed::normal,true,true};shell.controller.set_preferences(shell.settings.gameplay);
     shell.tick(0);shell.dispatch(true);shell.tick(0);
     check(shell.controller.displayed_token()&&shell.controller.displayed_token()->location==game.board().at_position(37).id,"Movement start");
-    check(shell.pending_go&&shell.controller.pending_go_credit()&&shell.pending_go->credit.amount==200,"GO payment waits for token");
+    check(shell.pending_go&&shell.controller.pending_go_credit()&&shell.pending_go->credit.amount==200&&!shell.go_bill,"GO payment waits for token");
     shell.draw();
     shell.tick(199);
     check(shell.controller.displayed_token()&&shell.controller.displayed_token()->location==game.board().at_position(37).id,"Movement dwell");
@@ -2954,13 +2966,23 @@ void movement_smoke(Shell& shell) {
     check(shell.controller.displayed_token()&&shell.controller.displayed_token()->location==game.board().at_position(0).id&&
         !shell.pending_go&&!shell.controller.pending_go_credit(),"GO payment at crossing");
     check(std::count(shell.game_log.begin(),shell.game_log.end(),"Alice: GO +$200")==1,"GO log missing or duplicated");
+    check(shell.go_bill&&shell.go_bill->credit.player==a&&shell.go_bill->credit.amount==200&&shell.go_bill->elapsed==0,
+        "GO bill did not appear at arrival");
     shell.tick(600);shell.draw();
     shell.toggle_pause();check(!shell.controller.pause_pending(),"Cancel queued pause");
     check(shell.controller.displayed_token()&&shell.controller.displayed_token()->location==game.board().at_position(3).id,"Movement crosses GO");
     shell.tick(200);shell.draw();
     check(!shell.controller.displayed_token()&&shell.controller.game().player(a).location==game.board().at_position(4).id,"Movement destination");
     check(std::count(shell.game_log.begin(),shell.game_log.end(),"Alice: GO +$200")==1,"GO payment repeated");
+    check(shell.go_bill&&shell.go_bill->elapsed==800,"GO bill vanished while token was moving");
     check(serialize_game(shell.controller.game())==before,"Presentation altered engine state");
+    shell.tick(400);check(!shell.go_bill,"GO bill did not expire");
+    shell.restart();shell.controller.replace_game(game);
+    shell.toggle_fast_mode();
+    shell.tick(0);shell.dispatch(true);shell.tick(0);
+    check(!shell.go_bill&&!shell.pending_go&&std::count(shell.game_log.begin(),shell.game_log.end(),"Alice: GO +$200")==1,
+        "Fast Mode must credit GO instantly without a bill animation");
+    shell.toggle_fast_mode();
     shell.restart();
 }
 

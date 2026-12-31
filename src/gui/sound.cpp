@@ -62,8 +62,9 @@ void dice_rattle(std::vector<float>& out,float level) {
 // A mechanical cash register: drawer latch and sliding mechanism followed
 // by a struck metal bell. The bell's inharmonic modes decay independently
 // while the drawer settles, rather than playing a sequence of notes.
+constexpr unsigned register_duration_ms=1050;
 void cash_register(std::vector<float>& out,float level) {
-    constexpr unsigned duration_ms=365;
+    constexpr unsigned duration_ms=register_duration_ms;
     out.assign(static_cast<unsigned>(rate)*duration_ms/1000U,0.0F);
     struct Click {unsigned offset;float strength,pitch;};
     constexpr std::array clicks{
@@ -87,8 +88,8 @@ void cash_register(std::vector<float>& out,float level) {
     }
     struct BellMode {float hz,amplitude,damping;};
     constexpr std::array bell{
-        BellMode{1560,0.52F,12},BellMode{2360,0.28F,19},
-        BellMode{3410,0.22F,32},BellMode{4870,0.11F,55},BellMode{6380,0.05F,76}
+        BellMode{1560,0.52F,3.5F},BellMode{2360,0.28F,5.5F},
+        BellMode{3410,0.22F,9},BellMode{4870,0.11F,18},BellMode{6380,0.05F,28}
     };
     const auto strike=static_cast<unsigned>(rate)*56U/1000U;
     for(std::size_t i=strike;i<out.size();++i) {
@@ -101,7 +102,7 @@ void cash_register(std::vector<float>& out,float level) {
     float peak=0;
     for(const auto sample:out) peak=std::max(peak,std::abs(sample));
     const float gain=peak>0?level*2.0F/peak:0.0F;
-    constexpr auto fade=static_cast<unsigned>(rate)*45U/1000U;
+    constexpr auto fade=static_cast<unsigned>(rate)*130U/1000U;
     for(std::size_t i=0;i<out.size();++i)
         out[i]*=gain*std::min(1.0F,static_cast<float>(out.size()-1U-i)/static_cast<float>(fade));
 }
@@ -166,8 +167,10 @@ void cell_door(std::vector<float>& out,float level) {
 }
 Effects::~Effects() {if(stream_) SDL_DestroyAudioStream(stream_);}
 void Effects::configure(const property_game::app::Preferences& settings) {
-    if(stream_&&(volume_!=settings.volume||mask_!=settings.sound_mask||enabled_!=settings.sound))
+    if(stream_&&(volume_!=settings.volume||mask_!=settings.sound_mask||enabled_!=settings.sound)) {
         (void)SDL_ClearAudioStream(stream_);
+        go_priority_until_=0;
+    }
     volume_=settings.volume;mask_=settings.sound_mask;enabled_=settings.sound;
 }
 void Effects::play(Cue cue,const property_game::app::Preferences& settings,bool victory) {
@@ -182,9 +185,14 @@ void Effects::play(Cue cue,const property_game::app::Preferences& settings,bool 
         }
     }
     if(!stream_) return; // unavailable audio never prevents play
+    // Do not queue stale footsteps behind the register, or interrupt its bell.
+    if(cue==Cue::step&&SDL_GetTicks()<go_priority_until_) return;
     // The arrival cue supersedes stale dice/step audio, even when the
     // player skips movement or switches to instant speed.
-    if(cue==Cue::jail||cue==Cue::go) (void)SDL_ClearAudioStream(stream_);
+    if(cue==Cue::jail||cue==Cue::go) {
+        (void)SDL_ClearAudioStream(stream_);
+        go_priority_until_=cue==Cue::go?SDL_GetTicks()+register_duration_ms:0;
+    }
     else if(SDL_GetAudioStreamQueued(stream_)>rate*static_cast<int>(sizeof(float))/2) return;
     std::vector<float> samples;
     const float level=0.25F*static_cast<float>(std::min(volume_,100U))/100.0F;

@@ -21,6 +21,7 @@ public:
 private:
     SDL_AudioStream* stream_{};
     bool attempted_{};
+    Uint64 go_priority_until_{};
     unsigned volume_{75},mask_{0x7ffU};
     bool enabled_{true};
 };

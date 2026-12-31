@@ -31,6 +31,7 @@ std::optional<property_game::SpaceId> draw_board(Ui& ui,const BoardLayout& layou
     std::optional<property_game::app::TokenPosition> moving={},const Appearance& appearance={});
 std::optional<property_game::PlayerId> draw_players(Ui& ui,SDL_FRect rect,
     const property_game::GameState& game,const Appearance& appearance={},
-    std::optional<property_game::app::GoCredit> pending_go={});
+    std::optional<property_game::app::GoCredit> pending_go={},
+    std::optional<property_game::app::GoCredit> go_bill={});
 std::vector<std::string> wrap_lines(const std::vector<std::string>& lines,float width);
 } // namespace retro

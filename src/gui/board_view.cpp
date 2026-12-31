@@ -426,7 +426,7 @@ std::optional<SpaceId> draw_board(Ui& ui,const BoardLayout& layout,const GameSta
     }
     return picked;
 }
-std::optional<PlayerId> draw_players(Ui& ui,SDL_FRect r,const GameState& game,const Appearance& appearance,std::optional<app::GoCredit> pending_go) {
+std::optional<PlayerId> draw_players(Ui& ui,SDL_FRect r,const GameState& game,const Appearance& appearance,std::optional<app::GoCredit> pending_go,std::optional<app::GoCredit> go_bill) {
     const auto& colors=ui.colors();
     ui.outline(r);ui.text(r.x+5,r.y+5,"PLAYERS",colors.accent);
     const auto current=game.current_player().has_value()?game.current_player():game.next_order_player();
@@ -442,8 +442,17 @@ std::optional<PlayerId> draw_players(Ui& ui,SDL_FRect r,const GameState& game,co
         token(ui,{row.x+3,row.y+3,9,13},i,p.jailed,appearance);
         const auto summary=holdings(game,p.id);
         const std::string status=!p.active?" (out)":p.jailed?" (jail)":"";
+        const bool show_go=go_bill&&go_bill->player==p.id;
+        const float note_width=show_go?std::min(66.0F,row.w*0.43F):0.0F;
+        const float reserved=show_go?note_width+4:0.0F;
         fit_text(ui,{row.x+17,row.y+2,row.w-20,(row.h-4)*0.34F},p.setup.name+status,p.active?colors.ink:colors.muted);
-        fit_text(ui,{row.x+4,row.y+2+(row.h-4)*0.34F,row.w-8,(row.h-4)*0.33F},money(game,p.cash-(pending_go&&pending_go->player==p.id?pending_go->amount:0)),colors.ink);
+        fit_text(ui,{row.x+4,row.y+2+(row.h-4)*0.34F,row.w-8-reserved,(row.h-4)*0.33F},money(game,p.cash-(pending_go&&pending_go->player==p.id?pending_go->amount:0)),colors.ink);
+        if(show_go) {
+            const float note_height=std::min(18.0F,(row.h-4)*0.33F);
+            const SDL_FRect note{row.x+row.w-note_width-4,row.y+2+(row.h-4)*0.34F,note_width,note_height};
+            ui.fill(note,{196,224,176,255});ui.outline(note,{32,104,54,255});
+            fit_text(ui,inset(note,1),money(game,go_bill->amount),{26,70,36,255},true);
+        }
         fit_text(ui,{row.x+4,row.y+2+(row.h-4)*0.67F,row.w-8,(row.h-4)*0.33F},
             std::to_string(summary.deeds)+" deeds / "+std::to_string(summary.mortgaged)+" M",colors.muted);
         if(ui.has_focus(control)) ui.outline(inset(row,1),colors.focus);
