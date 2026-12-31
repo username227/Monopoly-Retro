@@ -1,0 +1,29 @@
+# Checkpoint 5.16 — Final visual refinement
+
+This implementation preserves the approved light information center, dark
+perimeter, ownership colors, group bands, house/hotel graphics, and upright
+player tokens. No game rules, timing or save formats change.
+
+- Jail and Just Visiting use a vertical divider, with independent labels and
+  token packing. The jail area has a small original cell-door illustration.
+- Special squares have independently drawn pixel illustrations: direction
+  arrow, car, cell door, Chance compass/star, treasure chest, train,
+  electricity, water and tax notice. Railroad/utility illustrations occupy
+  their existing color bands; other symbols have reserved space away from
+  player tokens. Traditional labels remain visible and authoritative.
+- Chance is orange and Community Chest is yellow; each has a dedicated
+  illustration area and separate scrollable card text. The same space/explicit
+  acknowledgement rules and Fast Mode behavior remain intact.
+- The existing 5.15 application icon, launcher, maximized window preference
+  and help-reference refinements are included in this branch.
+
+Automated smoke coverage checks board geometry, separate jail token regions,
+card layout, actual drawn deck colors, both boards with 2–6 players, varied
+UI scales, crowded developed properties, and rendering without state mutation.
+The existing functional and engine suite is retained.
+
+Manual maintainer acceptance is still required: check the new artwork and
+vertical jail labels in actual gameplay on USA and UK boards; examine crowded
+spaces, built properties, both card types and long card text, minimum-size
+windows, fullscreen and dialog readability. Adjust the visual proportions if
+necessary before the comprehensive 5.17 acceptance gate.

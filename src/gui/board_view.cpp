@@ -1,4 +1,5 @@
 #include "board_view.hpp"
+#include "board_art.hpp"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -383,19 +384,22 @@ std::optional<SpaceId> draw_board(Ui& ui,const BoardLayout& layout,const GameSta
         if(ui.hit(control,r,space.name)) picked=space.id;
         const auto text_color=owner&&property&&!property->mortgage_principal?white:grey;
         if(space.kind==SpaceKind::jail&&corner) {
-            const float half=r.h/2;
-            ui.fill({r.x+2,r.y+2,r.w-4,half-2},panel);
-            ui.outline({r.x+2,r.y+2,r.w-4,half-2},border);
-            fit_text(ui,{r.x+4,r.y+3,r.w*0.42F-4,half-5},"Jail",focus_color,true);
-            fit_text(ui,{r.x+4,r.y+half+2,r.w*0.42F-4,half-4},"Just Visiting",grey,true);
-            tokens(ui,{r.x+r.w*0.45F,r.y+3,r.w*0.53F,half-4},game,space.id,true,moving,appearance);
-            tokens(ui,{r.x+r.w*0.45F,r.y+half+2,r.w*0.53F,half-4},game,space.id,false,moving,appearance);
+            const auto jail=jail_layout(r);
+            ui.fill(jail.jailed,panel);ui.outline(jail.jailed,border);
+            fit_text(ui,jail.jail_label,"Jail",focus_color,true);
+            fit_text(ui,jail.visiting_label,"Just Visiting",grey,true);
+            draw_board_art(ui,jail.art,BoardArt::jail);
+            tokens(ui,jail.jailed_tokens,game,space.id,true,moving,appearance);
+            tokens(ui,jail.visiting_tokens,game,space.id,false,moving,appearance);
         } else if(side) {
             const float band=space.deed?std::clamp(r.h*0.60F,18.0F,27.0F):0.0F;
             if(space.deed) ui.fill({r.x+2,r.y+2,band,r.h-4},group_color(space.deed->group));
             if(property&&!property->development_costs.empty()) buildings(ui,{r.x+3,r.y+3,band-2,r.h-6},game,*property);
+            const auto art=board_art(space);
+            const float icon_width=art&&!space.deed?20.0F:0.0F;
+            if(art) draw_board_art(ui,{r.x+3,r.y+3,space.deed?band-2:icon_width-3,r.h-6},*art);
             const float token_width=31;
-            fit_text(ui,{r.x+4+band,r.y+2,r.w-token_width-band-8,r.h-4},space.name,text_color);
+            fit_text(ui,{r.x+4+band+icon_width,r.y+2,r.w-token_width-band-icon_width-8,r.h-4},space.name,text_color);
             tokens(ui,{r.x+r.w-token_width-2,r.y+2,token_width,r.h-4},game,space.id,{},moving,appearance);
         } else {
             const float band=space.deed?std::clamp(r.h*0.18F,13.0F,19.0F):0.0F;
@@ -403,7 +407,10 @@ std::optional<SpaceId> draw_board(Ui& ui,const BoardLayout& layout,const GameSta
             if(property&&!property->development_costs.empty()) buildings(ui,{r.x+3,r.y+3,r.w-6,band-2},game,*property);
             const float reserved=property?13.0F:0.0F;
             constexpr float token_strip=29.0F;
-            fit_text(ui,{r.x+3,r.y+2+band,r.w-6,r.h-band-reserved-token_strip-7},space.name,text_color,true);
+            const auto art=board_art(space);
+            const float art_height=art&&!space.deed?std::clamp(r.h*0.20F,13.0F,21.0F):0.0F;
+            if(art) draw_board_art(ui,{r.x+3,r.y+3,r.w-6,space.deed?band-2:art_height},*art);
+            fit_text(ui,{r.x+3,r.y+2+band+art_height,r.w-6,r.h-band-art_height-reserved-token_strip-7},space.name,text_color,true);
             if(property)
                 fit_text(ui,{r.x+3,r.y+r.h-token_strip-15,r.w-6,11},money(game,space.deed->price),text_color,true);
             tokens(ui,{r.x+3,r.y+r.h-token_strip-2,r.w-6,token_strip},game,space.id,{},moving,appearance);

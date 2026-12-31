@@ -6,6 +6,7 @@
 #include "app_icon.hpp"
 #include "preferences.hpp"
 #include "board_view.hpp"
+#include "board_art.hpp"
 #include "new_game.hpp"
 #include "sound.hpp"
 #include "save_browser.hpp"
@@ -2333,18 +2334,18 @@ struct Shell {
     }
     void draw_card_acknowledgment() {
         if(!controller.waiting_for_card_ack()||!card_view) return;
-        const auto area=retro::board_layout(canvas).interior;
-        const float w=std::min(430.0F,area.w-16),h=std::min(235.0F,area.h-16);
-        const SDL_FRect r{area.x+(area.w-w)/2,area.y+(area.h-h)/2,w,h};
+        const auto card=retro::card_layout(retro::board_layout(canvas).interior);
         ui.set_palette(retro::PaletteMode::light_center);
-        ui.fill(r,ui.colors().surface);ui.outline(r,ui.colors().accent);
-        const SDL_Color header=card_view->deck==DeckKind::chance?SDL_Color{219,154,62,255}:SDL_Color{96,174,193,255};
-        ui.fill({r.x+1,r.y+1,r.w-2,29},header);
-        retro::fit_text(ui,{r.x+6,r.y+3,r.w-12,24},card_view->deck==DeckKind::chance?"CHANCE":"COMMUNITY CHEST",{14,24,29,255},true);
-        retro::fit_text(ui,{r.x+8,r.y+34,r.w-16,20},card_view->player,ui.colors().ink,true);
-        const SDL_FRect body{r.x+8,r.y+58,r.w-16,r.h-101};
-        ui.scroll_panel("drawn-card",body,retro::wrap_lines({card_view->text},body.w),card_offset);
-        if(ui.button("acknowledge-card",{r.x+8,r.y+r.h-38,r.w-16,30},"Continue (Space)")) {
+        ui.fill(card.dialog,ui.colors().surface);ui.outline(card.dialog,ui.colors().accent);
+        const auto header=retro::card_color(card_view->deck);
+        ui.fill(card.header,header);
+        retro::fit_text(ui,card.header,card_view->deck==DeckKind::chance?"CHANCE":"COMMUNITY CHEST",{14,24,29,255},true);
+        retro::fit_text(ui,card.player,card_view->player,ui.colors().ink,true);
+        ui.fill(card.art,{252,248,232,255});ui.outline(card.art,ui.colors().border);
+        const SDL_FRect picture{card.art.x+7,card.art.y+7,card.art.w-14,card.art.h-14};
+        retro::draw_board_art(ui,picture,card_view->deck==DeckKind::chance?retro::BoardArt::chance:retro::BoardArt::chest);
+        ui.scroll_panel("drawn-card",card.body,retro::wrap_lines({card_view->text},card.body.w),card_offset);
+        if(ui.button("acknowledge-card",card.acknowledge,"Continue (Space)")) {
             if(controller.acknowledge_card()) card_view.reset();
         }
         ui.set_palette(retro::PaletteMode::dark);
@@ -2753,9 +2754,23 @@ void board_smoke(Shell& shell) {
         // Board pieces must stand taller than they are wide, and even six
         // occupants must fit independently in a horizontal, side or jail slot.
         const auto horizontal=layout.cells[1],side=layout.cells[11],jail=layout.cells[10];
+        const auto split=retro::jail_layout(jail);
+        const auto card=retro::card_layout(layout.interior);
+        const auto inside=[](SDL_FRect a,SDL_FRect b) {
+            return a.w>0&&a.h>0&&a.x>=b.x&&a.y>=b.y&&a.x+a.w<=b.x+b.w+0.01F&&a.y+a.h<=b.y+b.h+0.01F;
+        };
+        check(inside(split.jailed,jail)&&inside(split.visiting,jail)&&split.jailed.x+split.jailed.w<split.visiting.x,
+            "Jail vertical divider outside corner");
+        check(inside(split.jail_label,split.jailed)&&inside(split.art,split.jailed)&&inside(split.jailed_tokens,split.jailed)&&
+            inside(split.visiting_label,split.visiting)&&inside(split.visiting_tokens,split.visiting)&&
+            split.jail_label.y+split.jail_label.h<=split.art.y&&split.art.y+split.art.h<=split.jailed_tokens.y&&
+            split.visiting_label.y+split.visiting_label.h<=split.visiting_tokens.y,"Jail label, art and token areas overlap");
+        check(inside(card.dialog,layout.interior)&&inside(card.header,card.dialog)&&inside(card.player,card.dialog)&&
+            inside(card.art,card.dialog)&&inside(card.body,card.dialog)&&inside(card.acknowledge,card.dialog)&&
+            card.art.x+card.art.w<card.body.x&&card.body.y+card.body.h<card.acknowledge.y&&card.body.w>=160,
+            "Card artwork, text or acknowledgment no longer fit");
         for(const auto region: {SDL_FRect{horizontal.x+3,horizontal.y+horizontal.h-31,horizontal.w-6,29},
-            SDL_FRect{side.x+side.w-33,side.y+2,31,side.h-4},
-            SDL_FRect{jail.x+jail.w*0.45F,jail.y+3,jail.w*0.53F,jail.h/2-4}}) {
+            SDL_FRect{side.x+side.w-33,side.y+2,31,side.h-4},split.jailed_tokens,split.visiting_tokens}) {
             for(std::size_t count=1;count<=6;++count) {
                 const auto slots=retro::board_token_slots(region,count);
                 check(slots.size()==count,"Token packing lost a player");
@@ -2778,6 +2793,26 @@ void board_smoke(Shell& shell) {
         check(layout.players.x+layout.players.w<layout.center.x&&layout.center.x+layout.center.w<layout.detail.x,
             "Panel ordering");
     }
+    for(const auto& board:{make_us_board(),make_uk_board()}) {
+        for(const auto& space:board.spaces())
+            check(retro::board_art(space).has_value()==(space.kind!=SpaceKind::street),"Special space artwork missing");
+        for(std::size_t count=2;count<=6;++count) {
+            std::vector<PlayerSetup> players;
+            for(std::size_t i=0;i<count;++i)
+                players.push_back({"Player "+std::to_string(i+1),ControllerKind::human,{}});
+            GameState preview(board,SetupRules{},players,42);
+            const auto before=serialize_game(preview);
+            for(int scale:{75,100,125}) {
+                const auto canvas=retro::logical_canvas(1024,768,scale);
+                require(SDL_SetRenderLogicalPresentation(shell.renderer,canvas.width,canvas.height,SDL_LOGICAL_PRESENTATION_LETTERBOX));
+                shell.ui.begin();shell.ui.clear();
+                (void)retro::draw_board(shell.ui,retro::board_layout(canvas),preview,std::nullopt);
+                shell.ui.end();
+            }
+            check(serialize_game(preview)==before,"Board art changed game state");
+        }
+    }
+    shell.resize();
     using Id=PlayerId;
     const auto one=static_cast<Id>(1),two=static_cast<Id>(2),three=static_cast<Id>(3),
         four=static_cast<Id>(4),five=static_cast<Id>(5),six=static_cast<Id>(6);
@@ -3305,6 +3340,19 @@ void card_log_smoke(Shell& shell) {
             [&](const auto& line){return line.find("Drawer: Draw card - "+expected)!=std::string::npos;});};
         check(count()==1,"Actual card description missing from game log");
         check(shell.controller.waiting_for_card_ack()&&shell.card_view.has_value(),"Missing card overlay");
+        shell.draw(nullptr,false);
+        {
+            const auto card=retro::card_layout(retro::board_layout(shell.canvas).interior);
+            std::unique_ptr<SDL_Surface,decltype(&SDL_DestroySurface)> pixels(
+                SDL_RenderReadPixels(shell.renderer,nullptr),SDL_DestroySurface);
+            require(pixels!=nullptr);
+            const int x=static_cast<int>((card.header.x+4)*static_cast<float>(pixels->w)/static_cast<float>(shell.canvas.width));
+            const int y=static_cast<int>((card.header.y+4)*static_cast<float>(pixels->h)/static_cast<float>(shell.canvas.height));
+            Uint8 red{},green{},blue{},alpha{};
+            require(SDL_ReadSurfacePixel(pixels.get(),x,y,&red,&green,&blue,&alpha));
+            const auto target=kind==DeckKind::chance?SDL_Color{247,157,56,255}:SDL_Color{249,218,69,255};
+            check(red==target.r&&green==target.g&&blue==target.b,"Drawn card deck color incorrect");
+        }
         const auto bytes=serialize_game(shell.controller.game());
         shell.tick(10000);shell.draw();check(count()==1,"Card log duplicated");
         check(serialize_game(shell.controller.game())==bytes,"Card reading advanced gameplay");
