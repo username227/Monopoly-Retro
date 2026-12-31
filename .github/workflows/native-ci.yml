@@ -31,3 +31,62 @@ jobs:
         run: cmake --build build --config ${{ matrix.configuration }} --parallel 2
       - name: Test
         run: ctest --test-dir build -C ${{ matrix.configuration }} --output-on-failure --no-tests=error
+
+      - name: Package Ubuntu Release
+        if: runner.os == 'Linux' && matrix.configuration == 'Release'
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage="$PWD/package-root"
+          DESTDIR="$stage" cmake --install build --config Release --prefix /usr
+          version="$("$stage/usr/bin/monopoly" --version | awk '{print $2}')+git${GITHUB_SHA:0:8}"
+          mkdir -p "$stage/DEBIAN" build/debian artifacts
+          printf 'Source: monopoly-retro\nSection: games\nPriority: optional\nMaintainer: Monopoly-Retro project\n\nPackage: monopoly-retro\nArchitecture: any\nDescription: Retro property trading game\n' > build/debian/control
+          depends="$(cd build && dpkg-shlibdeps -O -e"$stage/usr/bin/monopoly" -e"$stage/usr/bin/monopoly-gui" -e"$stage/usr/bin/monopoly-simulate" | sed -n 's/^shlibs:Depends=//p')"
+          test -n "$depends"
+          printf 'Package: monopoly-retro\nVersion: %s\nArchitecture: amd64\nMaintainer: Monopoly-Retro project\nSection: games\nPriority: optional\nDepends: %s\nRecommends: libx11-6, libxext6, libxrandr2, libxcursor1, libxi6, libxfixes3, libxss1, libwayland-client0, libwayland-cursor0, libxkbcommon0, libegl1, libasound2t64, libpulse0\nDescription: Retro property trading game with SDL3 GUI and command-line engine\n' "$version" "$depends" > "$stage/DEBIAN/control"
+          dpkg-deb --root-owner-group --build "$stage" "artifacts/monopoly-retro_${version}_ubuntu24.04_amd64.deb"
+          dpkg-deb --info artifacts/*.deb
+          "$stage/usr/bin/monopoly" --version
+          SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy "$stage/usr/bin/monopoly-gui" --smoke-test
+      - name: Package Windows Release
+        if: runner.os == 'Windows' && matrix.configuration == 'Release'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cmake --install build --config Release --prefix "$PWD/package-root"
+          if ($LASTEXITCODE -ne 0) { throw 'Install failed' }
+          $stage = "$PWD/package-root/bin"
+          # SDL is built statically by default. Bundle the MSVC runtime app-locally.
+          $vswhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'Visual Studio installation not found' }
+          $redist = Get-ChildItem "$vs/VC/Redist/MSVC" -Directory |
+            Where-Object { $_.Name -match '^\d+\.\d+\.\d+(\.\d+)?$' } |
+            Sort-Object { [version]$_.Name } -Descending |
+            ForEach-Object { Get-ChildItem "$($_.FullName)/x64/Microsoft.VC*.CRT" -Directory -ErrorAction SilentlyContinue } |
+            Select-Object -First 1
+          if (!$redist) { throw 'MSVC x64 redistributable not found' }
+          Copy-Item "$($redist.FullName)/*.dll" $stage
+          if (!(Test-Path "$stage/vcruntime140.dll")) { throw 'MSVC runtime missing' }
+          if (Test-Path build/Release/SDL3.dll) { Copy-Item build/Release/SDL3.dll $stage }
+          & "$stage/monopoly.exe" --version
+          if ($LASTEXITCODE -ne 0) { throw 'CLI package smoke failed' }
+          $env:SDL_VIDEODRIVER = 'dummy'
+          $env:SDL_AUDIODRIVER = 'dummy'
+          & "$stage/monopoly-gui.exe" --smoke-test
+          if ($LASTEXITCODE -ne 0) { throw 'GUI package smoke failed' }
+      - name: Upload Ubuntu Release
+        if: runner.os == 'Linux' && matrix.configuration == 'Release'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: Monopoly-Retro-ubuntu-24.04-amd64
+          path: artifacts/*.deb
+          if-no-files-found: error
+      - name: Upload Windows Release
+        if: runner.os == 'Windows' && matrix.configuration == 'Release'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: Monopoly-Retro-windows-x64
+          path: package-root/bin/
+          if-no-files-found: error
