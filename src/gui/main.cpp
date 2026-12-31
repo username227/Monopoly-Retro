@@ -125,6 +125,8 @@ struct Shell {
     std::optional<PlayerId> pending_jail_sound;
     struct CardView {DeckKind deck;std::string player,text;};
     std::optional<CardView> card_view;
+    struct RentEvasionResult {Money amount;bool caught,unpaid;};
+    std::optional<RentEvasionResult> rent_evasion_result;
     std::size_t card_offset{};
     struct Bill {RentPayment payment;std::uint64_t elapsed{};};
     std::optional<Bill> bill;
@@ -202,7 +204,7 @@ struct Shell {
         else {open_menu.reset();menu_key=false;ui.reset_focus();}
     }
     void clear_presentation(std::string label) {
-        message=std::move(label);dice.reset();dice_roller.reset();card_view.reset();card_offset=0;bill.reset();pending_jail_sound.reset();selected_space.reset();portfolio_player.reset();
+        message=std::move(label);dice.reset();dice_roller.reset();card_view.reset();rent_evasion_result.reset();card_offset=0;bill.reset();pending_jail_sound.reset();selected_space.reset();portfolio_player.reset();
         game_log={message};detail_offset=log_offset=portfolio_offset=0;log_follow=true;
         selection=action_offset=0;actions.clear();card_text.clear();shown_trade.reset();explained_trade.reset();trade_explanation.clear();bid_context.reset();bid_minimum.reset();bid_space.reset();bid_text.clear();finance_message.clear();bankruptcy_confirmation.reset();close();
     }
@@ -428,6 +430,15 @@ struct Shell {
     bool keyboard(const SDL_KeyboardEvent& e) {
         // Repeated editing keys must reach the field; other controls retain single-press activation.
         if(e.repeat) return e.key==SDLK_ESCAPE || !ui.editing() || capture;
+        if(rent_evasion_result) {
+            if(e.key==SDLK_SPACE||e.key==SDLK_RETURN||
+               retro::chord(e)==settings.shortcuts[static_cast<std::size_t>(Command::advance)]) {
+                rent_evasion_result.reset();ui.reset_focus();
+            } else if(e.key==SDLK_F11) set_fullscreen();
+            else if(e.key==SDLK_ESCAPE&&fullscreen_active()) set_fullscreen(false);
+            else if(e.key==SDLK_TAB) return false;
+            return true;
+        }
         if(controller.game().pending_rent_decision()) {
             if(e.key==SDLK_SPACE) (void)submit_kind(D::resolve_owned);
             else if(e.key==SDLK_C) (void)submit_kind(D::attempt_rent_cheat);
@@ -543,8 +554,8 @@ struct Shell {
             bill->elapsed+=std::min<std::uint64_t>(elapsed,700-bill->elapsed);
             if(bill->elapsed==700||!controller.preferences().financial_animation) bill.reset();
         }
-        if((modal==Modal::none && !open_menu)||controller.game().pending_rent_challenge()||
-           controller.game().pending_rent_decision()) {
+        if(!rent_evasion_result&&((modal==Modal::none && !open_menu)||controller.game().pending_rent_challenge()||
+           controller.game().pending_rent_decision())) {
             controller.update(elapsed);
             if(controller.open_transaction()) open_transaction_dialog();
         }
@@ -599,8 +610,23 @@ struct Shell {
             std::string entry=event->actor?controller.game().player(*event->actor).setup.name+": ":"";
             entry+=message;
             // Explicit feedback only for the human's own deliberate attempt.
-            if(event->action==D::attempt_rent_cheat)
-                entry+=(event->rent_payment||controller.game().pending_debt())?" - caught, full rent due":" - rent evaded";
+            if(event->action==D::attempt_rent_cheat&&event->actor&&
+               controller.game().player(*event->actor).setup.controller==ControllerKind::human) {
+                const auto& debt=controller.game().pending_debt();
+                const auto& settlement=controller.game().last_debt_settlement();
+                if(debt&&debt->payer==*event->actor&&debt->cause==PaymentCause::rent)
+                    rent_evasion_result=RentEvasionResult{debt->amount,true,true};
+                else if(settlement&&settlement->obligation.payer==*event->actor&&
+                        settlement->obligation.cause==PaymentCause::rent)
+                    rent_evasion_result=RentEvasionResult{settlement->obligation.amount,settlement->paid>0,false};
+                if(rent_evasion_result) {
+                    const auto& result=*rent_evasion_result;
+                    entry+=result.caught?" - caught, rent ":" - evaded ";
+                    entry+=controller.game().board().currency()+std::to_string(result.amount);
+                    if(result.caught) entry+=result.unpaid?" due":" paid";
+                    ui.reset_focus();
+                }
+            }
             if(event->bid_amount) entry+=" "+controller.game().board().currency()+std::to_string(*event->bid_amount);
             if(event->dice) {dice=event->dice;dice_roller=event->actor;card_text.clear();entry+=" ("+std::to_string(event->dice->first)+" + "+std::to_string(event->dice->second)+")";}
             if(event->card) {
@@ -687,11 +713,11 @@ struct Shell {
         refresh_bid();
         if(!debt_screen()) bankruptcy_confirmation.reset();
         if(modal==Modal::transaction&&!controller.open_transaction()) close();
-        actions=controller.human_actions();
+        actions=rent_evasion_result?std::vector<DecisionAction>{}:controller.human_actions();
         if(transaction_boundary(controller.game().phase()))
             std::erase_if(actions,[](const auto& a){return a.kind==D::build||a.kind==D::funded_build||a.kind==D::redeem;});
         if(selection>=actions.size()) selection=0;
-        if(modal==Modal::none&&!open_menu&&incoming_trade()&&
+        if(!rent_evasion_result&&modal==Modal::none&&!open_menu&&incoming_trade()&&
            controller.ready()&&!controller.paused()&&shown_trade!=controller.game().pending_trade()->id)
             show_trade_response();
         if(!had_actions&&!actions.empty()&&modal==Modal::none&&!open_menu)
@@ -1422,9 +1448,32 @@ struct Shell {
         if(ui.button("rent-evade",{x,r.y+r.h-32,width,26},"Attempt to cheat (C)")) (void)submit_kind(D::attempt_rent_cheat);
         ui.set_palette(retro::PaletteMode::dark);
     }
+    void draw_rent_evasion_result() {
+        if(!rent_evasion_result) return;
+        const auto result=*rent_evasion_result;
+        const auto area=retro::board_layout(canvas).interior;
+        const float w=std::min(470.0F,area.w-16),h=std::min(190.0F,area.h-16);
+        const SDL_FRect r{area.x+(area.w-w)/2,area.y+(area.h-h)/2,w,h};
+        const float x=r.x+8,width=r.w-16;
+        const auto amount=controller.game().board().currency()+std::to_string(result.amount);
+        ui.set_palette(retro::PaletteMode::light_center);
+        ui.dialog(r,"RENT EVASION RESULT");
+        const SDL_Color status=result.caught?SDL_Color{139,42,48,255}:SDL_Color{29,101,65,255};
+        retro::fit_text(ui,{x,r.y+32,width,31},result.caught?"CAUGHT":"SUCCESSFUL",status,true);
+        retro::fit_text(ui,{x,r.y+69,width,25},result.caught?"Your opponent detected the attempt.":"You evaded "+amount+" in rent.",ui.colors().ink,true);
+        if(result.caught) {
+            retro::fit_text(ui,{x,r.y+96,width,25},result.unpaid?"Rent due: "+amount:"Rent paid: "+amount,ui.colors().ink,true);
+            if(result.unpaid)
+                retro::fit_text(ui,{x,r.y+121,width,22},"Raise cash after continuing.",ui.colors().muted,true);
+        }
+        if(ui.button("rent-result-ok",{x,r.y+r.h-36,width,28},"OK (Space)")) {
+            rent_evasion_result.reset();ui.reset_focus();
+        }
+        ui.set_palette(retro::PaletteMode::dark);
+    }
     void draw(const SDL_Event* event=nullptr,bool present=true) {
         ui.begin(event);ui.clear();
-        ui.interactive(!controller.game().pending_rent_decision() && !controller.waiting_for_card_ack() && modal==Modal::none && !open_menu && !finance_screen() && !(event && event->type==SDL_EVENT_MOUSE_BUTTON_DOWN && event->button.y<30));
+        ui.interactive(!rent_evasion_result && !controller.game().pending_rent_decision() && !controller.waiting_for_card_ack() && modal==Modal::none && !open_menu && !finance_screen() && !(event && event->type==SDL_EVENT_MOUSE_BUTTON_DOWN && event->button.y<30));
         if(modal==Modal::new_game) {
             const bool uk=setup.draft().lineup.board==1;
             if(!setup_preview||(setup_preview->board().profile_id()=="uk-classic")!=uk)
@@ -1432,7 +1481,9 @@ struct Shell {
                     std::vector<PlayerSetup>{{"Preview 1",ControllerKind::human,{}},{"Preview 2",ControllerKind::human,{}}},42);
             (void)retro::draw_board(ui,retro::board_layout(canvas),*setup_preview,std::nullopt);
         } else draw_main();
-        if(controller.game().pending_rent_decision()) {
+        if(rent_evasion_result) {
+            ui.interactive(true);draw_rent_evasion_result();
+        } else if(controller.game().pending_rent_decision()) {
             ui.interactive(true);draw_rent_decision();
         } else if(controller.waiting_for_card_ack()) {
             ui.interactive(true);draw_card_acknowledgment();
@@ -2150,15 +2201,16 @@ void flow_smoke(Shell& shell) {
 
 void cheating_smoke(Shell& shell) {
     const auto a=static_cast<PlayerId>(1),b=static_cast<PlayerId>(2);
-    const auto fixture=[&](bool human_owner) {
-        SetupRules rules;rules.cheating_enabled=true;
+    const auto fixture=[&](bool human_owner,std::uint32_t observant=0,std::uint64_t seed=42,bool poor=false) {
+        SetupRules rules;rules.cheating_enabled=true;rules.advanced_controls_enabled=true;
         auto profile=make_predefined_ai_profile("normal");
-        profile.settings.cheat_probability=100;profile.settings.observant=0;
+        profile.settings.cheat_probability=100;profile.settings.observant=observant;
         const PlayerSetup human{"Human",ControllerKind::human,{}};
         const PlayerSetup ai{"AI",ControllerKind::predefined_ai,"custom",profile};
-        GameState g(make_us_board(),rules,human_owner?std::vector<PlayerSetup>{human,ai}:std::vector<PlayerSetup>{ai,human},42);
+        GameState g(make_us_board(),rules,human_owner?std::vector<PlayerSetup>{human,ai}:std::vector<PlayerSetup>{ai,human},seed);
         g.roll_for_order(a,DiceRoll{5,6});g.roll_for_order(b,DiceRoll{1,2});
         g.roll_movement(a,DiceRoll{1,2});g.purchase_landing(a,g.preview_purchase(a));
+        if(poor) g.advanced_set_cash(b,0);
         g.roll_movement(b,DiceRoll{1,2});return g;
     };
     shell.controller.set_preferences({Speed::very_fast,false,false,0});
@@ -2168,8 +2220,50 @@ void cheating_smoke(Shell& shell) {
     check(shell.keyboard(key),"Human evasion key was not consumed");
     shell.tick(0);
     check(shell.controller.game().player(b).advanced.cheats_left==4,"Human evasion did not spend attempt");
+    check(shell.rent_evasion_result&&!shell.rent_evasion_result->caught&&shell.rent_evasion_result->amount==4,
+        "Successful evasion result missing");
+    const auto evaded=serialize_game(shell.controller.game());
+    shell.tick(20000);shell.draw(nullptr,false);
+    check(shell.rent_evasion_result&&serialize_game(shell.controller.game())==evaded,"Result must wait indefinitely");
+    key.key=SDLK_SPACE;
+    check(shell.keyboard(key)&&!shell.rent_evasion_result,"Space failed to acknowledge evasion");
+    check(serialize_game(shell.controller.game())==evaded,"Acknowledgment also advanced the game");
+
+    // Find a deterministic caught fixture without making detection certain in
+    // the actual game. A poor payer must see the result before debt controls.
+    std::uint64_t caught_seed=0;
+    for(;caught_seed<100;++caught_seed) {
+        auto probe=fixture(false,99,caught_seed,true);
+        (void)probe.resolve_owned_landing(b,std::nullopt,true);
+        if(probe.pending_debt()) break;
+    }
+    check(caught_seed<100,"Caught evasion fixture not found");
+    shell.controller.replace_game(fixture(false,99,caught_seed));shell.clear_presentation("Caught and paid");
+    shell.tick(0);key.key=SDLK_C;check(shell.keyboard(key),"Paid evasion key");
+    shell.tick(0);shell.draw(nullptr,false);
+    check(shell.rent_evasion_result&&shell.rent_evasion_result->caught&&!shell.rent_evasion_result->unpaid&&
+          shell.rent_evasion_result->amount==4&&!shell.controller.game().pending_debt(),"Caught paid result missing");
+    key.key=SDLK_SPACE;check(shell.keyboard(key)&&!shell.rent_evasion_result,"Caught paid acknowledgment");
+    shell.controller.replace_game(fixture(false,99,caught_seed,true));shell.clear_presentation("Caught evasion");
+    shell.tick(0);key.key=SDLK_C;check(shell.keyboard(key),"Caught evasion key");
+    shell.tick(0);shell.draw(nullptr,false);
+    check(shell.rent_evasion_result&&shell.rent_evasion_result->caught&&shell.rent_evasion_result->unpaid&&
+          shell.rent_evasion_result->amount==4&&shell.controller.game().pending_debt()&&shell.actions.empty(),
+          "Caught result must precede debt actions");
+    const auto owing=serialize_game(shell.controller.game());
+    shell.tick(20000);key.key=SDLK_N;(void)shell.keyboard(key);
+    check(shell.rent_evasion_result&&serialize_game(shell.controller.game())==owing,"Debt advanced before acknowledgment");
+    const auto area=retro::board_layout(shell.canvas).interior;
+    const float h=std::min(190.0F,area.h-16);
+    SDL_Event click{};click.type=SDL_EVENT_MOUSE_BUTTON_DOWN;click.button.button=SDL_BUTTON_LEFT;
+    click.button.x=area.x+area.w/2;click.button.y=area.y+(area.h-h)/2+h-22;
+    shell.draw(&click,false);
+    check(!shell.rent_evasion_result&&serialize_game(shell.controller.game())==owing,"OK did not acknowledge caught result cleanly");
+    shell.tick(0);shell.draw(nullptr,false);
+    check(shell.debt_screen()&&!shell.actions.empty(),"Debt screen not restored after acknowledgment");
+
     shell.controller.replace_game(fixture(true));shell.clear_presentation("Silent test");shell.tick(0);shell.draw();
-    check(shell.controller.game().pending_rent_challenge().has_value()&&shell.actions.empty()&&!shell.bill,
+    check(shell.controller.game().pending_rent_challenge().has_value()&&shell.actions.empty()&&!shell.bill&&!shell.rent_evasion_result,
         "AI attempted rent evasion visibly or produced a bill");
     key.key=SDLK_SPACE;
     check(shell.keyboard(key),"Silent challenge key not consumed");

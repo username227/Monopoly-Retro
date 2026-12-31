@@ -13,3 +13,5 @@ Regression coverage includes immediate and late challenge, expiry, wrong owner a
 
 - Blocking the last unowned street retains the existing difficulty-specific denial premium. Additional value is based on the rival's incremental group rent and affordable construction (up to three houses, actual cash after purchase/redemption, available bank inventory and construction rules). An ordinary-roll circuit approximation values two circuits on Normal, three on Hard and one on Easy. Stupid and the short timed-game horizon retain their earlier behavior.
 - Normal and Hard may exchange discretionary cash reserve for this defensive value; near-term rent exposure, remaining mortgage collateral and a fixed-expense buffer constrain any concession. The same valuation drives atomic mortgage-funded purchases and auction bids. No changes to economic rules, random streams or save format.
+
+- Human rent-evasion outcomes have an untimed, centered acknowledgment dialog with the exact rent amount and whether it was evaded, paid, or remains due. The game and debt controls wait for Space/OK; the AI's hidden attempts remain unannounced.
