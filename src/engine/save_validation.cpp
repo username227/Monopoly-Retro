@@ -256,6 +256,10 @@ void SaveCodec::validate(const GameState& g) {
     }
     require(g.card_chain_count_ <= 64U && g.consecutive_doubles_ <= 2U,"Invalid turn-chain counter");
 
+    require(g.ai_trade_initiators_.size()<=count && unique(g.ai_trade_initiators_) &&
+            (g.ai_trade_initiators_.empty() || g.last_trade_id_>0), "Invalid automated turn initiators");
+    for(const auto actor:g.ai_trade_initiators_)
+        require(known(actor), "Invalid automated turn initiator");
     if (g.ai_trade_window_) {
         const auto& w = *g.ai_trade_window_;
         require(known(w.actor) && w.completed_moves <= g.completed_moves_ &&

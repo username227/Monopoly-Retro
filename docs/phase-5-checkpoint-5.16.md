@@ -49,3 +49,13 @@ the earlier horizontal size. Buildings use the same expanded band regions.
 Just Visiting has its own original two-seated-visitors illustration, mirroring
 the cell-door art and reserving an independent upright token region below it.
 The geometry checks cover both illustrations and all six token slots.
+
+### AI trade cadence refinement
+An AI may initiate at most one new trade per full turn, across the between-turn,
+pre-roll, extra-roll (doubles), end-turn and debt-resolution windows. This is a
+deterministic limit on initiation, not a replacement for strategic valuation or
+rejection memory. Accepting, rejecting or withdrawing an offer consumes the
+attempt; responses and counteroffers in an existing negotiation remain legal.
+A new turn resets the limit. Native save format 18 persists the initiators;
+older saves retain the most recent plausible attempt from their existing
+trade-window history, which cannot reconstruct every earlier attempt.

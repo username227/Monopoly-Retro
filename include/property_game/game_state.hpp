@@ -645,6 +645,8 @@ private:
     std::optional<TradeOffer> pending_trade_;
     std::uint64_t last_trade_id_{};
     std::optional<AiTradeWindow> ai_trade_window_;
+    // Initiators already used in the current full turn, including debt rescue.
+    std::vector<PlayerId> ai_trade_initiators_;
     std::vector<AiTradeRebuff> ai_trade_rebuffs_;
     [[nodiscard]] GroupId ai_trade_goal(const TradeTerms&) const;
     [[nodiscard]] TradePreview stage_trade(const TradeTerms& terms);

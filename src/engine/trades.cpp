@@ -428,13 +428,9 @@ bool GameState::can_ai_propose_trade(PlayerId actor, PlayerId peer) const {
     if (!eligible || actor == peer || !player(actor).active ||
         !player(peer).active || player(actor).setup.controller == ControllerKind::human ||
         last_trade_id_ == std::numeric_limits<std::uint64_t>::max()) return false;
-    const auto debt = pending_debt_ ? pending_debt_->id : std::uint64_t{0};
     if (pending_debt_ && player(actor).cash >= pending_debt_->amount) return false;
-    if (!ai_trade_window_ || ai_trade_window_->actor != actor ||
-        ai_trade_window_->completed_moves != completed_moves_ || ai_trade_window_->debt_id.value_or(0) != debt)
-        return true;
-    const auto& peers = ai_trade_window_->approached;
-    return std::find(peers.begin(), peers.end(), peer) == peers.end();
+    return std::find(ai_trade_initiators_.begin(), ai_trade_initiators_.end(), actor) ==
+        ai_trade_initiators_.end();
 }
 
 GroupId GameState::ai_trade_goal(const TradeTerms& terms) const {
@@ -528,6 +524,7 @@ void GameState::propose_ai_trade(const TradeTerms& terms, const TradePreview& co
         next.ai_trade_window_ = AiTradeWindow{terms.proposer, completed_moves_, {}, {}};
     if (debt != 0) next.ai_trade_window_->debt_id = debt;
     next.ai_trade_window_->approached.push_back(terms.recipient);
+    next.ai_trade_initiators_.push_back(terms.proposer);
     next.propose_trade(terms, confirmed);
     *this = std::move(next);
 }

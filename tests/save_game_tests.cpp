@@ -298,8 +298,8 @@ TEST_CASE("Rechecksummed inconsistent finite bank and duplicate card state are r
 
 // The fixture uses one human and one neutral profile named "profile":
 // two optional flags, name length and bytes, difficulty, preference length and ten group IDs.
-constexpr std::size_t fixture_v17_extension=2U*(39U*8U+7U*8U+2U);
-constexpr std::size_t fixture_v11_extension=fixture_v17_extension+1U+18U+1U+25U+8U;
+constexpr std::size_t fixture_v17_v18_extension=2U*(39U*8U+7U*8U+2U)+8U;
+constexpr std::size_t fixture_v11_extension=fixture_v17_v18_extension+1U+18U+1U+25U+8U;
 constexpr std::size_t fixture_v10_extension=18U+fixture_v11_extension;
 constexpr std::size_t fixture_v7_v8_extension=fixture_v10_extension+2U+8U+7U+8U+8U+10U*8U+1U+8U;
 
@@ -350,7 +350,7 @@ TEST_CASE("Version-two pending advanced elimination migrates without changing th
     rechecksum(legacy);
     auto copy=deserialize_game(legacy);
     const auto migrated=serialize_game(copy);
-    CHECK(std::equal(migrated.begin()+32,migrated.end()-fixture_v17_extension,current.begin()+32));
+    CHECK(std::equal(migrated.begin()+32,migrated.end()-fixture_v17_v18_extension,current.begin()+32));
     CHECK_FALSE(copy.player(a).activity.complete);
     CHECK(copy.audit_history()==g.audit_history());
     CHECK_FALSE(copy.bankruptcy_context()->voluntary_resignation);
@@ -453,14 +453,25 @@ TEST_CASE("Rechecksummed automated trade history rejects self or unknown peer ID
     g.reject_trade(b,g.pending_trade()->id);
     const auto saved=serialize_game(g);
     CHECK_FALSE(deserialize_game(saved).can_ai_propose_trade(a,b));
+    auto legacy=saved;
+    legacy.resize(legacy.size()-16U); // v18 vector length plus one initiator
+    legacy[8]=17;
+    const auto body=static_cast<std::uint64_t>(legacy.size()-32U);
+    for(unsigned i=0;i<8U;++i) legacy[16U+i]=static_cast<std::uint8_t>(body>>(8U*i));
+    rechecksum(legacy);
+    CHECK(serialize_game(deserialize_game(legacy))==saved);
+    auto invalid_initiator=saved;
+    invalid_initiator[invalid_initiator.size()-8U]=255U;
+    rechecksum(invalid_initiator);
+    CHECK_THROWS_AS(deserialize_game(invalid_initiator),SaveError);
     // Before the v9 stream, the final v8 field is the last (one) peer ID, encoded as eight bytes.
     auto bad=saved;
-    REQUIRE(bad[bad.size()-16U-fixture_v10_extension]==static_cast<std::uint8_t>(b));
-    bad[bad.size()-16U-fixture_v10_extension]=static_cast<std::uint8_t>(a);
+    REQUIRE(bad[bad.size()-24U-fixture_v10_extension]==static_cast<std::uint8_t>(b));
+    bad[bad.size()-24U-fixture_v10_extension]=static_cast<std::uint8_t>(a);
     rechecksum(bad);
     CHECK_THROWS_AS(deserialize_game(bad),SaveError);
     bad=saved;
-    bad[bad.size()-16U-fixture_v10_extension]=255U;
+    bad[bad.size()-24U-fixture_v10_extension]=255U;
     rechecksum(bad);
     CHECK_THROWS_AS(deserialize_game(bad),SaveError);
 }
@@ -536,7 +547,7 @@ TEST_CASE("Rechecksummed rent-challenge saves reject expired pending challenge a
 TEST_CASE("Version-eleven saves migrate with empty trade rejection memory","[save][ai][trade]") {
     const auto current=serialize_game(started());
     auto old=current;
-    old.resize(old.size()-28U-fixture_v17_extension); // v15, v12 empty rejected-offer vector and v14 decision flag
+    old.resize(old.size()-28U-fixture_v17_v18_extension); // v15, v12 empty rejected-offer vector and v14 decision flag
     old[8]=11;
     const auto size=static_cast<std::uint64_t>(old.size()-32U);
     for(unsigned i=0;i<8U;++i) old[16U+i]=static_cast<std::uint8_t>(size>>(8U*i));
@@ -547,7 +558,7 @@ TEST_CASE("Version-eleven saves migrate with empty trade rejection memory","[sav
 
 TEST_CASE("Version-thirteen saves migrate with no human rent decision","[save][cheating]") {
     const auto current=serialize_game(started());
-    auto old=current;old.resize(old.size()-20U-fixture_v17_extension);old[8]=13;
+    auto old=current;old.resize(old.size()-20U-fixture_v17_v18_extension);old[8]=13;
     const auto size=static_cast<std::uint64_t>(old.size()-32U);
     for(unsigned i=0;i<8U;++i) old[16U+i]=static_cast<std::uint8_t>(size>>(8U*i));
     rechecksum(old);
@@ -602,7 +613,7 @@ TEST_CASE("Ordinary substitution cannot add a second human in a cheating game","
 
 TEST_CASE("Version 15 unfinished saves migrate without manufacturing a competitive result","[save][victory]") {
     auto bytes=serialize_game(started());
-    bytes.resize(bytes.size()-fixture_v17_extension);
+    bytes.resize(bytes.size()-fixture_v17_v18_extension);
     REQUIRE(bytes.back()==0U);
     bytes.pop_back();bytes[8]=15U;
     const auto size=static_cast<std::uint64_t>(bytes.size()-32U);
@@ -660,7 +671,7 @@ TEST_CASE("Version 16 activity migration marks missing counters instead of inven
     buy(game,a,{1,2});
     auto bytes=serialize_game(game);
     REQUIRE(game.player(a).activity.dice_totals[1]==1U);
-    bytes.resize(bytes.size()-fixture_v17_extension);
+    bytes.resize(bytes.size()-fixture_v17_v18_extension);
     bytes[8]=16;
     const auto size=static_cast<std::uint64_t>(bytes.size()-32U);
     for(unsigned i=0;i<8U;++i) bytes[16U+i]=static_cast<std::uint8_t>(size>>(i*8U));

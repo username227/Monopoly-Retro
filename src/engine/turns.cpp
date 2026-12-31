@@ -221,6 +221,8 @@ void GameState::advance_after_move(bool extra_roll) {
         phase_ = TurnPhase::awaiting_roll;
         return;
     }
+    ai_trade_initiators_.clear();
+    ai_trade_window_.reset();
     consecutive_doubles_ = 0;
     const auto it = std::find_if(players_.begin(), players_.end(), [this](const auto& p) {
         return current_player_ == p.id;

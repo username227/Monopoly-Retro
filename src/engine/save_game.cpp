@@ -310,6 +310,7 @@ SaveBytes SaveCodec::encode(const GameState& game) {
     ar(g.competitive_result_);
     for(auto& p:g.players_) ar(p.custom_ai,p.activity);
     if(g.competitive_result_) for(auto& seat:g.competitive_result_->seats) ar(seat.custom_ai,seat.activity);
+    ar(g.ai_trade_initiators_);
     SaveBytes out(magic.begin(),magic.end());
     header_number(out,save_format_version);
     header_number(out,static_cast<std::uint64_t>(ar.output.size()));
@@ -430,6 +431,18 @@ GameState SaveCodec::decode(std::span<const std::uint8_t> bytes) {
             seat.activity.complete=false;
             if(seat.controller==ControllerKind::predefined_ai&&seat.personality_id&&seat.personality)
                 seat.custom_ai=*seat.personality!=make_predefined_ai_profile(*seat.personality_id).personality;
+        }
+    }
+    if(format>=18) ar(g.ai_trade_initiators_);
+    else if(g.ai_trade_window_) {
+        // Older saves recorded only the last proposal window, not a full turn.
+        // Retain a plausible current-turn attempt rather than immediately reoffer.
+        const auto& w=*g.ai_trade_window_;
+        if(w.completed_moves<=g.completed_moves_) {
+            const auto elapsed=g.completed_moves_-w.completed_moves;
+            if(elapsed==0 || (g.current_player_==w.actor &&
+                elapsed<=3 && g.phase_!=TurnPhase::between_turns))
+                g.ai_trade_initiators_.push_back(w.actor);
         }
     }
     if (ar.remaining() != 0) invalid("Trailing data in save payload");
