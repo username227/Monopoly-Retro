@@ -111,7 +111,7 @@ const std::array<Menu,7> menus{{
 #endif
     }}
 }};
-enum class Modal { startup,save_browser,save_confirm,unsaved,none,display,sound,animation,pacing,shortcuts,help,about,notice,portfolio,new_game,current_rules,edit_rules,transaction,trade_response,trade_receipt,profiles,substitution,victory,current_statistics,historical_statistics,game_history,advanced,ai_configuration,cheating_help,resign };
+enum class Modal { startup,save_browser,save_confirm,unsaved,none,display,sound,animation,pacing,shortcuts,help,about,notice,purchase_warning,portfolio,new_game,current_rules,edit_rules,transaction,trade_response,trade_receipt,profiles,substitution,victory,current_statistics,historical_statistics,game_history,advanced,ai_configuration,cheating_help,resign };
 enum class FileAction { new_game,quit,load,quick_load,continue_game,save,save_as,quick_save };
 // Trade windows occupy only the white board interior, including at the
 // minimum logical canvas. Keep the editing and reviewing controls aligned.
@@ -161,6 +161,7 @@ struct Shell {
     retro::Canvas canvas{800,600};
     int render_width{},render_height{},render_scale{};
     std::string message{"New demo game"}, notice, binding_status, card_text;
+    std::vector<std::string> purchase_warning;
     std::optional<DiceRoll> dice;
     std::optional<PlayerId> dice_roller;
     retro::Effects effects;
@@ -263,6 +264,7 @@ struct Shell {
     void show(Modal m) {
         if(modal==Modal::transaction&&m!=Modal::transaction) controller.close_transaction();
         if(m!=Modal::trade_receipt) trade_receipt.reset();
+        if(m!=Modal::purchase_warning) purchase_warning.clear();
         modal=m;open_menu.reset();menu_key=false;capture=false;ui.reset_focus();help_offset=0;
     }
     void close() {
@@ -292,9 +294,30 @@ struct Shell {
         add_log(notice);
         show(Modal::notice);
     }
+    bool purchase_short_of_cash() const {
+        const auto& game=controller.game();
+        const auto context=decision_context(game);
+        if(!context||!game.pending_landing()||
+           game.player(context->actor).setup.controller!=ControllerKind::human||
+           !std::any_of(actions.begin(),actions.end(),[](const auto& action){return action.kind==D::decline_purchase;}))
+            return false;
+        const auto& space=game.board().by_id(game.pending_landing()->space);
+        return space.deed&&game.player(context->actor).cash<space.deed->price;
+    }
     bool submit_kind(D kind) {
         const auto it=std::find_if(actions.begin(),actions.end(),[&](const auto& a){return a.kind==kind;});
         const auto context=decision_context(controller.game());
+        if(it==actions.end()&&kind==D::purchase&&context&&purchase_short_of_cash()) {
+            const auto& game=controller.game();
+            const auto& space=game.board().by_id(game.pending_landing()->space);
+            const auto cash=game.player(context->actor).cash, price=space.deed->price;
+            const auto money=[&](Money amount){return game.board().currency()+std::to_string(amount);};
+            purchase_warning={space.name,"","Purchase price: "+money(price),
+                "Available cash: "+money(cash),"Additional cash needed: "+money(price-cash),
+                "","Mortgage properties to raise the required funds."};
+            show(Modal::purchase_warning);
+            return false; // No engine action; retain the pending purchase.
+        }
         if(it==actions.end()||!context) return false;
         if(kind==D::trade_accept||kind==D::trade_reject) {
             if(!shown_trade||!controller.respond_trade(context->actor,*shown_trade,kind==D::trade_accept)) return false;
@@ -646,7 +669,8 @@ struct Shell {
             return true;
         }
         if(matches(Command::fullscreen)) {set_fullscreen();return true;}
-        if(modal==Modal::trade_receipt&&(matches(Command::advance)||e.key==SDLK_SPACE||e.key==SDLK_RETURN)) {
+        if((modal==Modal::trade_receipt||modal==Modal::purchase_warning)&&
+           (matches(Command::advance)||e.key==SDLK_SPACE||e.key==SDLK_RETURN)) {
             close();return true;
         }
         if(modal==Modal::transaction && financial_mode && (e.mod&(SDL_KMOD_CTRL|SDL_KMOD_ALT|SDL_KMOD_GUI))==0) {
@@ -1107,7 +1131,7 @@ struct Shell {
             retro::fit_text(ui,{x+4,action_y+4,width-8,action_height-8},binary->question,colors.ink);
             const auto choose=*binary;
             const bool yes=std::any_of(actions.begin(),actions.end(),[&](const auto& a){return a.kind==choose.yes;});
-            if(ui.button("decision-yes",{x,buttons_y,half,22},choose.yes_label,yes)) (void)submit_kind(choose.yes);
+            if(ui.button("decision-yes",{x,buttons_y,half,22},choose.yes_label,yes||(choose.yes==D::purchase&&purchase_short_of_cash()))) (void)submit_kind(choose.yes);
             if(ui.button("decision-no",{x+half+3,buttons_y,half,22},choose.no_label)) (void)submit_kind(choose.no);
         } else if(controller.waiting_for_end_ack()||labels.size()==1) {
             const std::string label=controller.waiting_for_end_ack()?"End turn":labels.front();
@@ -2313,8 +2337,22 @@ struct Shell {
         if(ui.button("advanced-apply",{x,y+265,252,28},advanced_confirm?"Confirm":"Apply",controller.can_edit_rules())) apply_advanced_field();
         if(ui.button("advanced-close",{x+260,y+265,252,28},"Close")) close();
     }
+    SDL_FRect purchase_warning_rect() const {
+        const auto area=retro::board_layout(canvas).interior;
+        const float w=std::min(350.0F,area.w-12),h=std::min(191.0F,area.h-12);
+        return {area.x+(area.w-w)/2,area.y+(area.h-h)/2,w,h};
+    }
     void draw_modal() {
         if(modal==Modal::none) return;
+        if(modal==Modal::purchase_warning) {
+            const auto r=purchase_warning_rect();
+            ui.set_palette(retro::PaletteMode::light_center);
+            ui.dialog(r,"Insufficient funds");
+            const SDL_FRect body{r.x+8,r.y+24,r.w-16,r.h-62};
+            ui.scroll_panel("purchase-warning-text",body,retro::wrap_lines(purchase_warning,body.w),help_offset);
+            if(ui.button("purchase-warning-ok",{r.x+8,r.y+r.h-33,r.w-16,25},"OK (Space)")) close();
+            return;
+        }
         if(modal==Modal::startup||modal==Modal::save_browser||modal==Modal::save_confirm||modal==Modal::unsaved) {draw_files();return;}
         if(modal==Modal::victory) {draw_victory();return;}
         if(modal==Modal::current_statistics||modal==Modal::historical_statistics||modal==Modal::game_history) {draw_statistics();return;}
@@ -2350,6 +2388,7 @@ struct Shell {
         case Modal::animation:title="Animations";break;case Modal::pacing:title="Gameplay pacing";break;
         case Modal::shortcuts:title="Keyboard shortcuts";break;case Modal::help:title="Controls";break;
         case Modal::about:title="About";break;case Modal::notice:title="Notice";break;
+        case Modal::purchase_warning:return;
         case Modal::portfolio:title="Player portfolio";break;
         case Modal::current_rules:title="Current game rules";break;
         case Modal::advanced:title="Advanced Game Controls";break;
@@ -3292,6 +3331,31 @@ void financial_smoke(Shell& shell) {
     finish();(void)game.roll_movement(b,DiceRoll{1,2});game.purchase_landing(b,game.preview_purchase(b));finish();
     game.advanced_set_cash(a,50);(void)game.roll_movement(a,DiceRoll{1,2});
     shell.close();shell.controller.replace_game(game);shell.tick(0);
+    const auto unfunded=serialize_game(shell.controller.game());
+    SDL_KeyboardEvent warning_key{};warning_key.key=SDLK_Y;
+    check(shell.keyboard(warning_key)&&shell.modal==Modal::purchase_warning,"Unaffordable Y did not warn");
+    check(shell.purchase_warning.size()==7&&shell.purchase_warning[2]=="Purchase price: $100"&&
+        shell.purchase_warning[3]=="Available cash: $50"&&shell.purchase_warning[4]=="Additional cash needed: $50",
+        "Purchase warning amounts incorrect");
+    shell.tick(1000);shell.draw();
+    check(serialize_game(shell.controller.game())==unfunded,"Purchase warning changed game");
+    warning_key.key=SDLK_SPACE;
+    check(shell.keyboard(warning_key)&&shell.modal==Modal::none,"Space did not dismiss warning");
+    check(serialize_game(shell.controller.game())==unfunded,"Warning dismissal changed game");
+    const auto center=retro::board_layout(shell.canvas).center;
+    const float width=center.w-8;
+    const float die=std::min({54.0F,width*0.39F,center.h*0.15F});
+    SDL_Event warning_click{};warning_click.type=SDL_EVENT_MOUSE_BUTTON_DOWN;warning_click.button.button=SDL_BUTTON_LEFT;
+    warning_click.button.x=center.x+4+width*0.25F;
+    warning_click.button.y=center.y+4+die+48+3+std::clamp(center.h*0.20F,40.0F,112.0F)+10;
+    shell.draw(&warning_click);
+    check(shell.modal==Modal::purchase_warning,"Unaffordable Yes button did not warn");
+    const auto warning_rect=shell.purchase_warning_rect();
+    warning_click.button.x=warning_rect.x+warning_rect.w/2;
+    warning_click.button.y=warning_rect.y+warning_rect.h-20;
+    shell.draw(&warning_click);
+    check(shell.modal==Modal::none&&serialize_game(shell.controller.game())==unfunded,
+        "Warning OK button did not preserve purchase");
     SDL_KeyboardEvent mortgage_key{};mortgage_key.key=SDLK_M;
     check(shell.keyboard(mortgage_key),"M did not open mortgage window");shell.draw();
     check(shell.modal==Modal::transaction&&shell.financial_mode==D::debt_mortgage,"Purchase financing not opened");
