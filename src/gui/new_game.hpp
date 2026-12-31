@@ -20,6 +20,7 @@ struct RuleField {
 };
 const std::vector<RuleField>& rule_fields();
 std::vector<std::string> rent_evasion_help(std::uint64_t attempts);
+std::vector<std::string> current_rule_overview(const property_game::SetupRules& rules);
 void copy_category(property_game::SetupRules& to,const property_game::SetupRules& from,RuleCategory category);
 struct SeatSetup {
     std::string name;

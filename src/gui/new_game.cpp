@@ -440,17 +440,44 @@ bool NewGameScreen::apply_field() {
     } catch(const std::exception& e) {status_=e.what();return false;}
 }
 std::vector<std::string> rent_evasion_help(std::uint64_t attempts) {
-    return {"Optional rent evasion (off by default)",
-        "At most one human player. Each seat has up to "+std::to_string(attempts)+" attempts for the entire game.",
-        "When you owe rent to an AI, a five-second choice displays the actual rent.",
-        "Space or Pay Rent pays normally. C or Attempt to Cheat spends one attempt.",
-        "If the AI detects you, the full rent is due; otherwise you keep the money.",
-        "An AI may attempt to avoid paying your rent without an announcement.",
-        "Watch for missing payment sounds, dollar bill graphics and unchanged cash balances.",
-        "Press Space within ten seconds of the missing payment to challenge. You may challenge immediately.",
-        "Only the owner can challenge. A successful challenge collects full rent or begins debt resolution.",
-        "If no challenge is made within ten seconds, the rent is evaded. AI-to-AI evasion resolves immediately.",
-        "Pause waits for unresolved actions to complete. Attempts cannot be replenished by changing controllers."};
+    return {
+        "Optional rent evasion is off by default. At most one human player is allowed. Each seat has up to "+
+            std::to_string(attempts)+" attempts for the entire game.",
+        "",
+        "WHEN YOU OWE RENT",
+        "When you owe rent to an AI, a five-second choice displays the actual rent. Space or Pay Rent pays normally; C or Attempt to Cheat spends one attempt.",
+        "",
+        "If the AI detects you, the full rent is due. Otherwise, you keep the money.",
+        "",
+        "WHEN AN AI OWES YOU RENT",
+        "An AI may attempt to avoid paying your rent without an announcement. Watch for missing payment sounds, missing dollar bill graphics and unchanged cash balances.",
+        "",
+        "Press Space within ten seconds of the missing payment to challenge. You may challenge immediately. Only the owner can challenge.",
+        "",
+        "A successful challenge collects full rent or begins debt resolution. If no challenge is made within ten seconds, the rent is evaded.",
+        "",
+        "ADDITIONAL RULES",
+        "AI-to-AI evasion resolves immediately. Pause waits for unresolved actions to complete. Attempts cannot be replenished by changing controllers."
+    };
+}
+std::vector<std::string> current_rule_overview(const SetupRules& rules) {
+    std::vector<std::string> lines;
+    for(std::size_t i=0;i<categories.size();++i) {
+        if(i!=0) lines.emplace_back();
+        lines.emplace_back(categories[i]);
+        lines.emplace_back();
+        for(const auto& field:rule_fields())
+            if(static_cast<std::size_t>(field.category)==i)
+                lines.push_back(field.label+": "+field.get(rules));
+    }
+    if(rules.cheating_enabled) {
+        lines.emplace_back();
+        lines.emplace_back("Rent evasion and detection");
+        lines.emplace_back();
+        const auto explanation=rent_evasion_help(rules.max_cheat_attempts);
+        lines.insert(lines.end(),explanation.begin(),explanation.end());
+    }
+    return lines;
 }
 
 NewGameScreen::Result NewGameScreen::disclose_cheating(Ui& ui,SDL_FRect r) {

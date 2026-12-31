@@ -50,3 +50,9 @@ and utilities, with board order within each group. B/M/T activate the respective
 financial windows when legal; earlier decision-specific shortcuts take priority.
 The Controls reference uses the board interior, aligned key/description rows,
 and spaced navigation, gameplay and configurable-shortcut sections.
+
+The Arch recipe now checks out the public repository into `src/Monopoly-Retro`
+and uses a separate build directory to avoid stale CMake cache paths from the old
+checkout alias. The current-rule overview groups all fields into the existing
+seven setup categories; shared rent-evasion text is split into short, spaced
+paragraphs for both the in-game help and the setup disclosure.

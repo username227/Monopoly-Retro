@@ -13,6 +13,7 @@
 #include "property_game/save_game.hpp"
 
 #include <algorithm>
+#include <iterator>
 #include <array>
 #include <filesystem>
 #include <fstream>
@@ -2082,7 +2083,7 @@ struct Shell {
         }
         const float w=static_cast<float>(canvas.width),h=static_cast<float>(canvas.height);
         const auto area=retro::board_layout(canvas).interior;
-        const SDL_FRect r=(modal==Modal::portfolio||modal==Modal::help)?
+        const SDL_FRect r=(modal==Modal::portfolio||modal==Modal::help||modal==Modal::current_rules||modal==Modal::cheating_help)?
             SDL_FRect{area.x+6,area.y+6,area.w-12,area.h-12}:SDL_FRect{(w-552)/2,(h-390)/2,552,390};
         const float x=r.x+20,y=r.y+48;
         std::string title;
@@ -2133,8 +2134,10 @@ struct Shell {
             if(ui.button("ai-advanced",{x,y+220,512,28},"Advanced Game Controls",controller.game().advanced_controls_enabled()&&controller.game().phase()!=TurnPhase::finished)) {request_advanced_editor();return;}
         } else if(modal==Modal::cheating_help) {
             auto lines=retro::rent_evasion_help(controller.game().rules().max_cheat_attempts);
+            lines.insert(lines.begin(),"");
             lines.insert(lines.begin(),controller.game().rules().cheating_enabled?"Rent evasion is enabled for this game.":"Rent evasion is disabled for this game.");
-            ui.scroll_panel("cheating-help",{x,y,512,263},retro::wrap_lines(lines,512),help_offset);
+            const SDL_FRect body{r.x+14,r.y+32,r.w-28,r.h-82};
+            ui.scroll_panel("cheating-help",body,retro::wrap_lines(lines,body.w),help_offset);
         } else if(modal==Modal::substitution) {
             std::vector<PlayerId> ids;std::vector<std::string> names;
             for(const auto& p:controller.game().players()) if(p.active) {
@@ -2228,14 +2231,10 @@ struct Shell {
                 retro::fit_text(ui,{x+226,y+239,286,32},status,ui.colors().ink);
             }
         } else if(modal==Modal::current_rules) {
-            std::vector<std::string> lines;
-            for(const auto& f:retro::rule_fields()) lines.push_back(f.label+": "+f.get(controller.game().rules()));
-            if(controller.game().rules().cheating_enabled) {
-                const auto explanation=retro::rent_evasion_help(controller.game().rules().max_cheat_attempts);
-                lines.insert(lines.end(),explanation.begin(),explanation.end());
-            }
-            ui.scroll_panel("current-rules",{r.x+8,r.y+28,r.w-16,r.h-78},retro::wrap_lines(lines,r.w-16),help_offset);
-            if(ui.button("edit-current-rules",{r.x+20,r.y+r.h-43,390,30},
+            const auto lines=retro::current_rule_overview(controller.game().rules());
+            const SDL_FRect body{r.x+14,r.y+32,r.w-28,r.h-82};
+            ui.scroll_panel("current-rules",body,retro::wrap_lines(lines,body.w),help_offset);
+            if(ui.button("edit-current-rules",{r.x+20,r.y+r.h-43,std::min(390.0F,r.w-150),30},
                 pending_rule_editor?"Cancel queued rule editing":controller.can_edit_rules()?"Edit current rules":"Edit at next pre-roll",
                 controller.game().phase()!=TurnPhase::finished)) {request_rule_editor();return;}
         } else if(modal==Modal::portfolio && portfolio_player) {
@@ -3537,6 +3536,19 @@ void save_management_smoke(Shell& shell) {
     shell.save_root=original_root;shell.settings.autosave=original_auto;shell.restart();
 }
 void setup_smoke(Shell& shell) {
+    const auto overview=retro::current_rule_overview(SetupRules{});
+    for(const auto& heading:Shell::rule_categories()) {
+        const auto it=std::find(overview.begin(),overview.end(),heading);
+        check(it!=overview.end()&&std::next(it)!=overview.end()&&std::next(it)->empty(),
+            "Rule category heading or spacing missing");
+    }
+    for(const auto& field:retro::rule_fields()) {
+        const auto line=field.label+": "+field.get(SetupRules{});
+        check(std::count(overview.begin(),overview.end(),line)==1,"Rule overview omitted or duplicated a field");
+    }
+    const auto paragraphs=retro::rent_evasion_help(5);
+    check(std::count(paragraphs.begin(),paragraphs.end(),std::string{})>=5,
+        "Rent evasion help lacks paragraph spacing");
     // Every stable engine rule ID is represented by the setup editor.
     for(const auto& descriptor:rule_catalog()) check(std::any_of(retro::rule_fields().begin(),retro::rule_fields().end(),
         [&](const auto& field){return field.id==descriptor.id;}),"Missing rule editor field");

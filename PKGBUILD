@@ -1,6 +1,6 @@
-# Maintainer: Property Trading project
+# Maintainer: Monopoly-Retro project
 # Override _branch in your local copy to test a development branch.
-_branch='phase-5/5.12-victory'
+_branch='phase-5/5.15-integration'
 pkgname=monopoly-git
 pkgver=0.1.0
 pkgrel=1
@@ -10,29 +10,29 @@ url='https://github.com/username227/Monopoly-Retro'
 depends=('glibc' 'gcc-libs' 'sdl3')
 makedepends=('git' 'cmake' 'ninja' 'catch2')
 conflicts=('property-trading-git')
-source=("property-trading::git+ssh://git@github.com/username227/Monopoly-Retro.git#branch=${_branch}")
+source=("Monopoly-Retro::git+https://github.com/username227/Monopoly-Retro.git#branch=${_branch}")
 sha256sums=('SKIP')
 
 pkgver() {
-    cd property-trading
+    cd Monopoly-Retro
     printf '0.1.0.r%s.g%s' "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
 }
 
 build() {
-    cmake -S property-trading -B build -G Ninja \
+    cmake -S Monopoly-Retro -B build-Monopoly-Retro -G Ninja \
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_INSTALL_PREFIX=/usr \
         -DBUILD_TESTING=ON \
         -DPROPERTY_GAME_BUILD_GUI=ON \
         -DPROPERTY_GAME_FETCH_SDL3=OFF \
         -DPROPERTY_GAME_FETCH_CATCH2=OFF
-    cmake --build build
+    cmake --build build-Monopoly-Retro
 }
 
 check() {
-    ctest --test-dir build --output-on-failure --no-tests=error
+    ctest --test-dir build-Monopoly-Retro --output-on-failure --no-tests=error
 }
 
 package() {
-    DESTDIR="$pkgdir" cmake --install build
+    DESTDIR="$pkgdir" cmake --install build-Monopoly-Retro
 }
