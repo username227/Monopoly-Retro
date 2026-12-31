@@ -195,11 +195,11 @@ void Controller::set_preferences(Preferences preferences) noexcept {
 }
 std::optional<GoCredit> go_credit(const Event& event) noexcept {
     if(!event.path||event.path->kind!=TravelKind::forward) return std::nullopt;
-    Money amount=0;
-    if(event.movement) amount=event.movement->salary_paid+event.movement->go_bonus.paid;
-    else if(event.card) amount=event.card->bank_paid+event.card->go_bonus.paid;
-    if(amount<=0) return std::nullopt;
-    return GoCredit{event.path->player,amount};
+    Money salary=0,bonus=0;
+    if(event.movement) {salary=event.movement->salary_paid;bonus=event.movement->go_bonus.paid;}
+    else if(event.card) {salary=event.card->bank_paid;bonus=event.card->go_bonus.paid;}
+    if(salary==0&&bonus==0) return std::nullopt;
+    return GoCredit{event.path->player,salary+bonus,salary,bonus};
 }
 std::optional<GoCredit> Controller::pending_go_credit() const noexcept {
     if(!go_credit_) return std::nullopt;
@@ -428,6 +428,11 @@ void Controller::request_pause(bool value) {
     pause_requested_=value;
     if(!value) paused_=false;
     settle_host_requests();
+}
+void Controller::pause_after_error() noexcept {
+    paused_=pause_requested_=true;
+    skip_delay();
+    close_transaction();
 }
 void Controller::request_transaction(TransactionKind kind) {
     if(transaction_open_||game_.phase()==P::finished) return;

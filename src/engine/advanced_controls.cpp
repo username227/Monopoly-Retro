@@ -80,8 +80,17 @@ void GameState::audit(AuditKind kind, std::optional<PlayerId> id, std::string fi
         completed_moves_, kind, current_player_, id, std::move(field), std::move(before), std::move(after)});
 }
 void GameState::diagnose(std::string message) {
-    if (rules_.diagnostic_log_enabled)
-        diagnostic_events_.push_back({completed_moves_, std::move(message)});
+    if (!rules_.diagnostic_log_enabled) return;
+    // Keep a bounded, append-only capture so export cursors stay valid and
+    // optional diagnostics cannot consume the entire native save budget.
+    if(diagnostic_events_.size()>=diagnostic_capture_limit) return;
+    if(diagnostic_events_.size()==diagnostic_capture_limit-1)
+        message=diagnostic_limit_notice;
+    else if(message.size()>diagnostic_message_limit) {
+        message.resize(diagnostic_message_limit-3);
+        message+="...";
+    }
+    diagnostic_events_.push_back({completed_moves_, std::move(message)});
 }
 DiagnosticWriteResult GameState::append_diagnostics(const std::filesystem::path& file, std::size_t cursor) const {
     if (cursor > diagnostic_events_.size()) return {cursor, "Invalid diagnostic cursor"};

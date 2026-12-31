@@ -356,7 +356,7 @@ void Ui::progress(SDL_FRect r,float fraction) {
     fill(r,colors().control);outline(r);
     fill({r.x+2,r.y+2,(r.w-4)*std::clamp(fraction,0.0F,1.0F),r.h-4},colors().accent);
 }
-void Ui::scroll_panel(std::string_view id,SDL_FRect r,const std::vector<std::string>& lines,std::size_t& offset) {
+void Ui::scroll_panel(std::string_view id,SDL_FRect r,const std::vector<std::string>& lines,std::size_t& offset,bool centered) {
     const auto rows=static_cast<std::size_t>(std::max(1.0F,std::floor((r.h-4)/14)));
     const auto max_offset=lines.size()>rows?lines.size()-rows:0;
     offset=std::min(offset,max_offset);
@@ -373,7 +373,11 @@ void Ui::scroll_panel(std::string_view id,SDL_FRect r,const std::vector<std::str
         consumed_=true;
     }
     background_control(id,r,true);
-    for(std::size_t i=offset;i<lines.size()&&i<offset+rows;++i)
-        text(r.x+7,r.y+5+static_cast<float>(i-offset)*14,lines[i],colors().ink,static_cast<int>((r.w-14)/8));
+    const float top=centered&&lines.size()<=rows?
+        r.y+(r.h-static_cast<float>(lines.size())*14)/2:r.y+5;
+    for(std::size_t i=offset;i<lines.size()&&i<offset+rows;++i) {
+        const float x=centered?std::max(r.x+7,r.x+(r.w-static_cast<float>(lines[i].size())*8)/2):r.x+7;
+        text(x,top+static_cast<float>(i-offset)*14,lines[i],colors().ink,static_cast<int>((r.w-14)/8));
+    }
 }
 } // namespace retro

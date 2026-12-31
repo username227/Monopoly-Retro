@@ -447,6 +447,15 @@ GameState SaveCodec::decode(std::span<const std::uint8_t> bytes) {
     }
     if (ar.remaining() != 0) invalid("Trailing data in save payload");
     validate(g);
+    // Previously retained diagnostics may be larger than the new bounded
+    // capture. Normalize only that optional stream, never the audit history.
+    if(g.diagnostic_events_.size()>=diagnostic_capture_limit) {
+        g.diagnostic_events_.resize(diagnostic_capture_limit);
+        g.diagnostic_events_.back().message=diagnostic_limit_notice;
+    }
+    for(auto& event:g.diagnostic_events_) if(event.message.size()>diagnostic_message_limit) {
+        event.message.resize(diagnostic_message_limit-3);event.message+="...";
+    }
     return g;
 }
 SaveBytes serialize_game(const GameState& game) {

@@ -1,5 +1,6 @@
 #include "property_game/history.hpp"
 #include "../src/gui/statistics_view.hpp"
+#include "../src/gui/atomic_config.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <fstream>
 
@@ -97,4 +98,39 @@ TEST_CASE("Actual movement activity is persistent and tax privacy applies to sta
     restored.roll_movement(a,DiceRoll{1,1}); // third double -> jail
     CHECK(restored.player(a).activity.jail_entries==1U);
     CHECK(restored.player(a).activity.turns==1U);
+}
+
+TEST_CASE("Current statistics defer salary and bonus until the animated GO crossing","[statistics]") {
+    SetupRules rules;rules.advanced_controls_enabled=true;rules.go_landing_bonus=true;
+    auto game=begin_history(rules);
+    game.advanced_relocate(a,game.board().at_position(37).id);
+    game.advanced_set_next_throw(a,DiceRoll{1,2});
+    app::Controller controller(game,{app::Speed::normal,true},app::TurnFlow::interactive);
+    REQUIRE(controller.advance());
+    REQUIRE(controller.take_event());
+    REQUIRE(controller.pending_go_credit());
+    const auto before=retro::current_statistics(controller.game(),a,controller.pending_go_credit());
+    const auto has=[](const auto& lines,const std::string& line){return std::find(lines.begin(),lines.end(),line)!=lines.end();};
+    CHECK(has(before,"Cash: $1500"));CHECK(has(before,"Net worth: $1500"));
+    CHECK(has(before,"GO salary: $0"));CHECK(has(before,"GO landing bonuses: $0"));
+    controller.skip_delay();
+    const auto after=retro::current_statistics(controller.game(),a,controller.pending_go_credit());
+    CHECK(has(after,"Cash: $1900"));CHECK(has(after,"Net worth: $1900"));
+    CHECK(has(after,"GO salary: $200"));CHECK(has(after,"GO landing bonuses: $200"));
+}
+TEST_CASE("Configuration writes are atomic and locks cannot be acquired twice","[persistence]") {
+    HistoryDir dir;
+    const auto file=dir.path/"test.cfg";
+    {
+        const retro::ConfigLock lock(file);
+        retro::write_config(file,[](std::ostream& out){out<<"original";});
+        CHECK_THROWS_AS(retro::ConfigLock(file),std::runtime_error);
+        CHECK_THROWS_AS(retro::write_config(file,[](std::ostream& out){out<<"partial";throw std::runtime_error("test");}),std::runtime_error);
+        std::ifstream in(file);std::string value;in>>value;CHECK(value=="original");
+    }
+    {
+        const retro::ConfigLock lock(file);
+        retro::write_config(file,[](std::ostream& out){out<<"updated";});
+    }
+    std::ifstream in(file);std::string value;in>>value;CHECK(value=="updated");
 }

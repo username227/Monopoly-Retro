@@ -437,3 +437,17 @@ TEST_CASE("Authorized initial overrides preserve bank totals, order and save sta
     CHECK(signed_luck(g.player(a).advanced)==-45);
     CHECK(g.player(b).advanced.never_sell);
 }
+
+TEST_CASE("Optional diagnostic capture is bounded without losing any audit records","[advanced][save]") {
+    auto g=start(enabled());
+    g.advanced_set_diagnostic_log(true);
+    for(std::size_t i=0;i<diagnostic_capture_limit+10;++i)
+        g.advanced_set_cash(a,(i%2==0)?100:101);
+    REQUIRE(g.diagnostic_events().size()==diagnostic_capture_limit);
+    CHECK(g.diagnostic_events().back().message==diagnostic_limit_notice);
+    CHECK(g.audit_history().size()==diagnostic_capture_limit+11);
+    const auto bytes=serialize_game(g);
+    const auto restored=deserialize_game(bytes);
+    CHECK(serialize_game(restored)==bytes);
+    CHECK(restored.audit_history()==g.audit_history());
+}

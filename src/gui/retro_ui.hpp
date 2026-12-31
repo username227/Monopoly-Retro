@@ -76,7 +76,7 @@ public:
     bool numeric(std::string_view id,SDL_FRect rect,int& value,int minimum,int maximum,int step=1);
     void progress(SDL_FRect rect,float fraction);
     void scroll_panel(std::string_view id,SDL_FRect rect,const std::vector<std::string>& lines,
-                      std::size_t& offset);
+                      std::size_t& offset,bool centered=false);
     [[nodiscard]] std::string_view help() const { return help_; }
     [[nodiscard]] bool consumed() const { return consumed_; }
     [[nodiscard]] bool editing() const { return !edit_id_.empty() && focus_==edit_id_; }

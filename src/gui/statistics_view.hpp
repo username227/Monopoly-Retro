@@ -30,14 +30,20 @@ inline void append_activity(std::vector<std::string>& lines,const property_game:
     for(std::size_t i=0;i<a.dice_totals.size();++i)
         if(i<11||a.dice_totals[i]) add(std::to_string(i+2),a.dice_totals[i]);
 }
-inline std::vector<std::string> current_statistics(const property_game::GameState& game,property_game::PlayerId id) {
+inline std::vector<std::string> current_statistics(const property_game::GameState& game,property_game::PlayerId id,
+                                                   std::optional<property_game::app::GoCredit> pending={}) {
     using namespace property_game;
     const auto& player=game.player(id);
-    const auto& f=game.player_statistics(id);
+    auto f=game.player_statistics(id);
+    const auto deferred=pending&&pending->player==id?pending->amount:0;
+    if(pending&&pending->player==id) {
+        f.salary_received-=pending->salary;
+        f.go_bonus_received-=pending->bonus;
+    }
     const auto& currency=game.board().currency();
-    std::vector<std::string> lines{player.setup.name+(player.active?"":" (bankrupt/out)"),"Cash: "+money_label(currency,player.cash)};
+    std::vector<std::string> lines{player.setup.name+(player.active?"":" (bankrupt/out)"),"Cash: "+money_label(currency,player.cash-deferred)};
     const auto net=app::visible_net_worth(game,id);
-    lines.push_back(net?"Net worth: "+money_label(currency,*net):"Net worth: unavailable");
+    lines.push_back(net?"Net worth: "+money_label(currency,*net-deferred):"Net worth: unavailable");
     std::uint64_t deeds=0,houses=0,hotels=0,mortgages=0;
     for(const auto& space:game.board().spaces()) if(space.deed) {
         const auto& property=game.property(space.id);

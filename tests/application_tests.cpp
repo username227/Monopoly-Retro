@@ -1032,6 +1032,7 @@ TEST_CASE("GO credit waits for card acknowledgement and arrival", "[app][pacing]
     app.update(0);
     const auto event=app.take_event();REQUIRE(event);
     REQUIRE(go_credit(*event));CHECK(go_credit(*event)->amount==400);
+    CHECK(go_credit(*event)->salary==200);CHECK(go_credit(*event)->bonus==200);
     REQUIRE(app.pending_go_credit());
     app.update(10000);CHECK(app.pending_go_credit().has_value());
     REQUIRE(app.advance());

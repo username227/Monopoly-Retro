@@ -200,6 +200,30 @@ void fit_text(Ui& ui,SDL_FRect r,std::string_view value,SDL_Color color,bool cen
         return;
     }
 }
+bool fit_card_text(Ui& ui,SDL_FRect r,std::string_view value,SDL_Color color) {
+    r=inset(r,9);
+    std::size_t longest=0,word=0;
+    for(const char ch:value) {
+        if(ch==' ') {longest=std::max(longest,word);word=0;}else ++word;
+    }
+    longest=std::max(longest,word);
+    // Use generous line spacing; short cards can be over twice the default size.
+    for(const float scale:{2.5F,2.25F,2.0F,1.75F,1.5F,1.25F,1.0F}) {
+        const float glyph=8*scale,line_height=glyph+4;
+        const auto cols=static_cast<std::size_t>(std::max(1.0F,std::floor(r.w/glyph)));
+        if(cols<longest) continue;
+        const auto lines=wrap_words(value,cols);
+        const float height=static_cast<float>(lines.size())*line_height-4;
+        if(height>r.h) continue;
+        float y=r.y+(r.h-height)/2;
+        for(const auto& line:lines) {
+            const float x=r.x+(r.w-static_cast<float>(line.size())*glyph)/2;
+            ui.text_scaled(x,y,line,color,scale);y+=line_height;
+        }
+        return true;
+    }
+    return false;
+}
 SDL_Color player_color(std::size_t seat) {return palette[seat%palette.size()];}
 SDL_Color player_color(std::size_t seat,const Appearance& appearance) {return player_color(appearance.colors[seat%6U]);}
 SDL_Color group_color(GroupId group) {

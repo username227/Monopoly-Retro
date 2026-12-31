@@ -1,4 +1,5 @@
 #include "preferences.hpp"
+#include "atomic_config.hpp"
 #include <algorithm>
 #include <charconv>
 #include <fstream>
@@ -99,8 +100,9 @@ Settings load_settings(const std::filesystem::path& path) {
 }
 bool save_settings(const std::filesystem::path& path,const Settings& s) {
     if(path.empty()) return false;
-    auto temporary=path;temporary+=".tmp";
-    std::ofstream output(temporary,std::ios::trunc);
+    try {
+        const ConfigLock lock(path);
+        write_config(path,[&](std::ostream& output) {
     output<<"width="<<s.width<<"\nheight="<<s.height<<"\nx="<<s.x<<"\ny="<<s.y
         <<"\npositioned="<<s.positioned<<"\nfullscreen="<<s.fullscreen<<"\nmaximized="<<s.maximized<<"\nscale="<<s.scale
         <<"\nautosave="<<s.autosave<<"\npinned_menu="<<s.pinned_menu<<"\nspeed="<<static_cast<int>(s.gameplay.speed)
@@ -110,10 +112,8 @@ bool save_settings(const std::filesystem::path& path,const Settings& s) {
         <<"\nsound_mask="<<s.gameplay.sound_mask<<'\n';
     for(std::size_t i=0;i<s.shortcuts.size();++i)
         output<<"shortcut."<<i<<'='<<s.shortcuts[i].key<<','<<s.shortcuts[i].modifiers<<'\n';
-    output.close();
-    if(!output) return false;
-    std::error_code ec;std::filesystem::rename(temporary,path,ec);
-    if(ec) {std::filesystem::remove(temporary,ec);return false;}
-    return true;
+        });
+        return true;
+    } catch(const std::exception&) {return false;}
 }
 } // namespace retro

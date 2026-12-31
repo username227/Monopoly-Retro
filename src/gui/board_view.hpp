@@ -12,6 +12,8 @@ struct BoardLayout {
 BoardLayout board_layout(Canvas canvas);
 std::vector<std::string> wrap_words(std::string_view text,std::size_t columns);
 void fit_text(Ui& ui,SDL_FRect rect,std::string_view value,SDL_Color color=ink,bool centered=false);
+// Returns false if a long custom card needs the normal scrollable fallback.
+bool fit_card_text(Ui& ui,SDL_FRect rect,std::string_view value,SDL_Color color);
 struct Appearance {
     std::array<std::size_t,6> colors{0,1,2,3,4,5},shapes{0,1,2,3,4,5};
 };

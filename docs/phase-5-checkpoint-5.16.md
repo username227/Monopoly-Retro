@@ -59,3 +59,11 @@ attempt; responses and counteroffers in an existing negotiation remain legal.
 A new turn resets the limit. Native save format 18 persists the initiators;
 older saves retain the most recent plausible attempt from their existing
 trade-window history, which cannot reconstruct every earlier attempt.
+
+### Pre-beta reliability and card typography
+- Numeric overflow now pauses gameplay, explains the error and permits recovery saves rather than exiting the GUI. The existing checked monetary arithmetic and transactional engine state are preserved.
+- Optional diagnostic capture is bounded to 4,096 records (including an explicit truncation notice) and 1,024 bytes per message; existing oversized diagnostic streams are normalized on load. Audit records remain independent and unchanged. Export cursors remain stable; diagnostics do not grow indefinitely.
+- History publication retries after a transient failure, with a five-second backoff and explicit retry when the history browser is opened. Competitive elapsed time is captured only once.
+- Current statistics defer animated GO salary and landing bonuses, including cash and displayed net worth, until the same arrival frame used by the main board.
+- Preferences and lineups use exclusive same-volume staging and atomic replacement. Profile read-modify-write operations also use OS-held locks, preventing simultaneous instances from allocating duplicate IDs or losing independent changes. A conflicting operation reports failure instead of corrupting the file.
+- Chance and Community Chest retain their colors, imagery and Space acknowledgment. Text is centered on both axes with size chosen to fit; exceptionally long custom text retains centered scrollable wrapping.

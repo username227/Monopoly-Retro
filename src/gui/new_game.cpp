@@ -1,4 +1,5 @@
 #include "new_game.hpp"
+#include "atomic_config.hpp"
 #include <algorithm>
 #include <charconv>
 #include <fstream>
@@ -267,12 +268,10 @@ Lineup load_lineup(const std::filesystem::path& file) {
 }
 void save_lineup(const Lineup& lineup,const std::filesystem::path& file) {
     validate_lineup(lineup);
-    auto temp=file;temp+=".tmp";
-    {std::ofstream out(temp,std::ios::trunc);out<<"lineup-2 "<<lineup.board<<' '<<lineup.count<<'\n';
+    const ConfigLock lock(file);
+    write_config(file,[&](std::ostream& out) {out<<"lineup-2 "<<lineup.board<<' '<<lineup.count<<'\n';
     for(const auto& s:lineup.seats) out<<std::quoted(s.name)<<' '<<s.control<<' '<<s.personality<<' '<<s.difficulty<<' '<<s.color<<' '<<s.shape<<' '<<s.profile_id<<' '<<s.automatic_name<<'\n';
-    out.close();if(!out) throw std::runtime_error("Could not save lineup");}
-    std::error_code ec;std::filesystem::rename(temp,file,ec);
-    if(ec) {std::filesystem::remove(temp);throw std::runtime_error("Could not replace lineup: "+ec.message());}
+    });
 }
 
 namespace {
@@ -307,35 +306,36 @@ ProfileRegistry read_registry(const std::filesystem::path& file) {
 void write_registry(const ProfileRegistry& registry,const std::filesystem::path& file) {
     validate_profiles(registry.entries);
     if(!file.parent_path().empty()) std::filesystem::create_directories(file.parent_path());
-    auto temp=file;temp+=".tmp";
-    {std::ofstream out(temp,std::ios::trunc);out<<"profiles-2 "<<registry.highest<<'\n';
+    write_config(file,[&](std::ostream& out) {out<<"profiles-2 "<<registry.highest<<'\n';
     for(const auto& p:registry.entries) out<<p.id<<' '<<std::quoted(p.name)<<' '<<p.color<<' '<<p.shape<<'\n';
-    out.close();if(!out) throw std::runtime_error("Could not save profiles");}
-    std::error_code ec;std::filesystem::rename(temp,file,ec);
-    if(ec) {std::filesystem::remove(temp);throw std::runtime_error("Could not replace profiles: "+ec.message());}
+    });
 }
 }
 std::vector<HumanProfile> load_profiles(const std::filesystem::path& file) {
     return read_registry(file).entries;
 }
 void save_profiles(const std::vector<HumanProfile>& profiles,const std::filesystem::path& file) {
+    const ConfigLock lock(file);
     auto registry=read_registry(file);registry.entries=profiles;
     for(const auto& p:profiles) registry.highest=std::max(registry.highest,p.id);
     write_registry(registry,file);
 }
 HumanProfile create_profile(const std::filesystem::path& file,HumanProfile profile) {
+    const ConfigLock lock(file);
     auto registry=read_registry(file);
     if(registry.highest==std::numeric_limits<std::uint64_t>::max()) throw std::overflow_error("Profile IDs exhausted");
     profile.id=++registry.highest;
     registry.entries.push_back(profile);write_registry(registry,file);return profile;
 }
 void update_profile(const std::filesystem::path& file,const HumanProfile& profile) {
+    const ConfigLock lock(file);
     auto registry=read_registry(file);
     const auto it=std::find_if(registry.entries.begin(),registry.entries.end(),[&](const auto& p){return p.id==profile.id;});
     if(it==registry.entries.end()) throw std::runtime_error("Profile no longer exists");
     *it=profile;write_registry(registry,file);
 }
 void delete_profile(const std::filesystem::path& file,std::uint64_t id) {
+    const ConfigLock lock(file);
     auto registry=read_registry(file);
     if(std::erase_if(registry.entries,[&](const auto& p){return p.id==id;})!=1)
         throw std::runtime_error("Profile no longer exists");

@@ -65,7 +65,7 @@ struct TravelPath {
     std::size_t steps{};
     bool jailed{};
 };
-struct GoCredit { PlayerId player{}; Money amount{}; };
+struct GoCredit { PlayerId player{}; Money amount{},salary{},bonus{}; };
 struct RentPayment { PlayerId payer{}, recipient{}; Money amount{}; };
 
 struct Event {
@@ -146,6 +146,8 @@ public:
     [[nodiscard]] bool waiting_for_end_ack() const noexcept { return end_ack_.has_value(); }
     [[nodiscard]] std::optional<PlayerId> end_ack_actor() const noexcept { return end_ack_; }
     void request_pause(bool value);
+    // Emergency host pause after a rejected arithmetic operation.
+    void pause_after_error() noexcept;
     [[nodiscard]] bool paused() const noexcept { return paused_; }
     [[nodiscard]] bool pause_pending() const noexcept { return pause_requested_&&!paused_; }
     void request_transaction(TransactionKind kind);

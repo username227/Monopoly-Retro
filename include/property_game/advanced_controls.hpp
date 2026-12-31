@@ -59,6 +59,10 @@ struct StalemateCounters {
     bool second_due{}; // evaluate after first decision at shared boundary
 };
 
+inline constexpr std::size_t diagnostic_capture_limit=4096;
+inline constexpr std::size_t diagnostic_message_limit=1024;
+inline constexpr char diagnostic_limit_notice[]="Diagnostic capture limit reached; further events are not retained.";
+
 struct DiagnosticEvent {
     std::uint64_t completed_moves{};
     std::string message;

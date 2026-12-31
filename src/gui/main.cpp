@@ -133,7 +133,9 @@ struct Shell {
     std::uint64_t session_elapsed{},last_auto_move{},last_auto_time{};
     bool auto_final_written{};
     std::optional<std::uint64_t> competitive_elapsed;
-    bool history_attempted{};
+    bool history_recorded{},history_time_captured{},recovery_mode{};
+    std::uint64_t history_retry_at{};
+    std::string history_error;
     HistoryListing history;
     std::size_t stats_player{},stats_offset{},history_category{},history_board{},history_selected{},history_offset{},history_detail_offset{},victory_offset{};
     std::string history_status;
@@ -245,7 +247,7 @@ struct Shell {
         else {open_menu.reset();menu_key=false;ui.reset_focus();}
     }
     void clear_presentation(std::string label) {
-        competitive_elapsed.reset();history_attempted=false;victory_offset=0;
+        competitive_elapsed.reset();history_recorded=false;history_time_captured=false;history_retry_at=0;history_error.clear();recovery_mode=false;victory_offset=0;
         victory_acknowledged=false;message=std::move(label);dice.reset();dice_roller.reset();card_view.reset();rent_evasion_result.reset();card_offset=0;bill.reset();go_bill.reset();pending_jail_sound.reset();pending_go.reset();selected_space.reset();portfolio_player.reset();
         pending_substitution.reset();pending_rule_editor=pending_advanced_editor=false;rule_preview.reset();game_log={message};detail_offset=log_offset=portfolio_offset=0;log_follow=true;
         selection=action_offset=0;actions.clear();card_text.clear();shown_trade.reset();explained_trade.reset();trade_explanation.clear();bid_context.reset();bid_minimum.reset();bid_space.reset();bid_text.clear();finance_message.clear();bankruptcy_confirmation.reset();close();
@@ -257,6 +259,15 @@ struct Shell {
     void cancel_setup() {
         if(!setup.cancel_page(ui)) {close();if(!started) {if(has_saves()) show(Modal::startup);else running=false;}}
     }
+    void recover_overflow(const std::overflow_error& error) {
+        controller.pause_after_error();
+        recovery_mode=true;dirty=true;actions.clear();pending_file.reset();
+        pending_jail_sound.reset();pending_go.reset();go_bill.reset();bill.reset();
+        notice=std::string("Numeric limit reached: ")+error.what()+
+            ". Gameplay paused. Save the game, load another game, or resume after correcting the situation.";
+        add_log(notice);
+        show(Modal::notice);
+    }
     bool submit_kind(D kind) {
         const auto it=std::find_if(actions.begin(),actions.end(),[&](const auto& a){return a.kind==kind;});
         const auto context=decision_context(controller.game());
@@ -267,6 +278,10 @@ struct Shell {
         actions.clear();return true;
     }
     void dispatch(bool safe) {
+        try {dispatch_impl(safe);}
+        catch(const std::overflow_error& error) {recover_overflow(error);}
+    }
+    void dispatch_impl(bool safe) {
         if(safe) {if(controller.advance()) {actions.clear();dirty=true;}return;}
         if(actions.empty()) return;
         const auto context=decision_context(controller.game());
@@ -406,7 +421,10 @@ struct Shell {
         }
         effects.configure(controller.effective_preferences());
     }
-    void toggle_pause() {controller.request_pause(!controller.paused()&&!controller.pause_pending());}
+    void toggle_pause() {
+        if(recovery_mode) {recovery_mode=false;controller.request_pause(false);return;}
+        controller.request_pause(!controller.paused()&&!controller.pause_pending());
+    }
     void command(Command c) {
         switch(c) {
         case Command::advance: if(modal==Modal::none&&!open_menu) dispatch(true);break;
@@ -474,7 +492,7 @@ struct Shell {
         const auto phase=controller.game().phase();
         return phase==TurnPhase::awaiting_debt||phase==TurnPhase::awaiting_jail_fine;
     }
-    bool finance_screen() const {return auction_screen()||debt_screen();}
+    bool finance_screen() const {return !recovery_mode&&(auction_screen()||debt_screen());}
     std::optional<Money> minimum_auction_bid() const {
         const auto& game=controller.game();
         return game.auction()?game.minimum_bid():game.minimum_building_bid();
@@ -521,15 +539,24 @@ struct Shell {
     bool keyboard(const SDL_KeyboardEvent& e) {
         // Repeated editing keys must reach the field; other controls retain single-press activation.
         if(e.repeat) return e.key==SDLK_ESCAPE || !ui.editing() || capture;
+        if(recovery_mode) {
+            for(const auto c:{Command::new_game,Command::load,Command::save,Command::save_as,Command::quick_save,Command::quick_load})
+                if(retro::chord(e)==settings.shortcuts[static_cast<std::size_t>(c)]) {command(c);return true;}
+            if(e.key==SDLK_ESCAPE) {command(Command::cancel);return true;}
+            if(modal!=Modal::none) return false;
+            // Ordinary gameplay is frozen; only a deliberate resume re-enables it.
+            if(retro::chord(e)==settings.shortcuts[static_cast<std::size_t>(Command::pause)]) {toggle_pause();return true;}
+            if(e.key==SDLK_SPACE) return true;
+        }
         if(!capture&&retro::chord(e)==settings.shortcuts[static_cast<std::size_t>(Command::fast_mode)]) {
             toggle_fast_mode();return true;
         }
-        if(!capture&&(rent_evasion_result||controller.game().pending_rent_decision()||controller.game().pending_rent_challenge()||
+        if(!recovery_mode&&!capture&&(rent_evasion_result||controller.game().pending_rent_decision()||controller.game().pending_rent_challenge()||
             controller.waiting_for_card_ack()||modal==Modal::trade_response||modal==Modal::victory)) {
             for(const auto c:{Command::new_game,Command::load,Command::save,Command::save_as,Command::quick_save,Command::quick_load})
                 if(retro::chord(e)==settings.shortcuts[static_cast<std::size_t>(c)]) {command(c);return true;}
         }
-        if(rent_evasion_result) {
+        if(!recovery_mode&&rent_evasion_result) {
             if(e.key==SDLK_SPACE||e.key==SDLK_RETURN||
                retro::chord(e)==settings.shortcuts[static_cast<std::size_t>(Command::advance)]) {
                 rent_evasion_result.reset();ui.reset_focus();
@@ -538,7 +565,7 @@ struct Shell {
             else if(e.key==SDLK_TAB) return false;
             return true;
         }
-        if(controller.game().pending_rent_decision()) {
+        if(!recovery_mode&&controller.game().pending_rent_decision()) {
             if(e.key==SDLK_SPACE) (void)submit_kind(D::resolve_owned);
             else if(e.key==SDLK_C) (void)submit_kind(D::attempt_rent_cheat);
             else if(e.key==SDLK_F11) set_fullscreen();
@@ -547,11 +574,11 @@ struct Shell {
             else if(e.key==SDLK_TAB||e.key==SDLK_RETURN) return false; // keyboard focus in decision dialog
             return true;
         }
-        if(e.key==SDLK_SPACE&&controller.game().pending_rent_challenge()) {
+        if(!recovery_mode&&e.key==SDLK_SPACE&&controller.game().pending_rent_challenge()) {
             (void)controller.advance();
             return true;
         }
-        if(controller.waiting_for_card_ack()) {
+        if(!recovery_mode&&controller.waiting_for_card_ack()) {
             if(e.key==SDLK_SPACE||retro::chord(e)==settings.shortcuts[static_cast<std::size_t>(Command::advance)]) {
                 if(controller.acknowledge_card()) card_view.reset();
             } else if(e.key==SDLK_F11) set_fullscreen();
@@ -675,6 +702,11 @@ struct Shell {
         } catch(const std::exception& e) {add_log(std::string("Substitution not applied: ")+e.what());}
     }
     void tick(std::uint64_t elapsed) {
+        if(recovery_mode) return;
+        try {tick_impl(elapsed);}
+        catch(const std::overflow_error& error) {recover_overflow(error);}
+    }
+    void tick_impl(std::uint64_t elapsed) {
         if(started&&controller.game().phase()!=TurnPhase::finished&&!controller.paused()&&
            ((modal==Modal::none&&!open_menu)||controller.game().pending_rent_decision()||controller.game().pending_rent_challenge()))
             session_elapsed+=std::min(elapsed,std::numeric_limits<std::uint64_t>::max()-session_elapsed);
@@ -969,6 +1001,7 @@ struct Shell {
         if(game.phase()==TurnPhase::awaiting_debt && game.pending_debt())
             current="Amount due: "+game.board().currency()+std::to_string(game.pending_debt()->amount);
         if(controller.pause_pending()) current="Pause pending - waiting for current action to complete.";
+        if(recovery_mode) current="Numeric limit - paused";
         if(pending_file) current="File operation queued";
         const float action_y=y+die+48;
         retro::fit_text(ui,{x,y+die+30,width,16},current,colors.ink);
@@ -1462,23 +1495,31 @@ struct Shell {
         } catch(const std::exception& e) {add_log(e.what());}
     }
     void capture_history(bool restored=false) {
-        if(!started||history_attempted||!controller.game().competitive_result()) return;
-        history_attempted=true;
+        if(!started||history_recorded||!controller.game().competitive_result()) return;
+        if(!restored&&SDL_GetTicks()<history_retry_at) return;
         const auto& game=controller.game();
         const auto& result=*game.competitive_result();
-        if(!competitive_elapsed&&(!restored||(result.exact&&result.completed_moves==game.completed_moves())))
-            competitive_elapsed=session_elapsed;
+        if(!history_time_captured) {
+            history_time_captured=true;
+            if(!competitive_elapsed&&(!restored||(result.exact&&result.completed_moves==game.completed_moves())))
+                competitive_elapsed=session_elapsed;
+        }
         if(save_root.empty()) return;
         try {
             auto snapshot=session_snapshot();
             snapshot.presentation.end_ack.reset(); // not needed in a read-only result archive
             (void)record_history(save_root.parent_path()/"history",snapshot);
+            history_recorded=true;history_error.clear();
         } catch(const std::exception& e) {
-            add_log(std::string("History could not be recorded: ")+e.what());
+            history_retry_at=SDL_GetTicks()+5000;
+            if(history_error!=e.what()) {
+                history_error=e.what();
+                add_log(std::string("History could not be recorded; will retry: ")+e.what());
+            }
         }
     }
     void open_history(Modal page) {
-        capture_history();
+        history_retry_at=0;capture_history();
         history={};history_status.clear();
         history_category=0;history_board=controller.game().board().profile_id()=="uk-classic"?1U:0U;
         history_selected=history_offset=history_detail_offset=0;
@@ -1499,7 +1540,7 @@ struct Shell {
             std::vector<std::string> names;
             for(const auto& seat:game.players()) names.push_back(seat.setup.name+(seat.active?"":" (out)"));
             if(ui.dropdown("statistics-player",{x,y,w,25},names,stats_player)) stats_offset=0;
-            auto lines=retro::current_statistics(game,game.players().at(stats_player).id);
+            auto lines=retro::current_statistics(game,game.players().at(stats_player).id,controller.pending_go_credit());
             lines.insert(lines.begin(),"Total game moves: "+std::to_string(game.completed_moves())+
                 " / Elapsed: "+retro::elapsed_label(session_elapsed));
             ui.scroll_panel("statistics-detail",{x,y+32,w,footer-y-38},retro::wrap_lines(lines,w),stats_offset);
@@ -1702,7 +1743,7 @@ struct Shell {
         try {return !retro::list_saves(save_root).empty();}catch(const std::exception&) {return false;}
     }
     bool safe_file_boundary() const {
-        return !started||(!rent_evasion_result&&controller.persistence_ready());
+        return !started||recovery_mode||(!rent_evasion_result&&controller.persistence_ready());
     }
     SavedSession session_snapshot() const {
         SessionPresentation p;
@@ -2362,7 +2403,13 @@ struct Shell {
             ui.text(x,y,"MONOPOLY - independent C++ game");
             ui.text(x,y+24,"SDL3 retro interface toolkit");
             ui.text(x,y+48,"Phase 5 - graphical integration.");
-        } else ui.text(x,y,notice,retro::ink,63);
+        } else {
+            const SDL_FRect body{r.x+14,r.y+32,r.w-28,r.h-100};
+            ui.scroll_panel("notice-text",body,retro::wrap_lines({notice},body.w),help_offset);
+            if(recovery_mode&&ui.button("recovery-save",{x,r.y+r.h-43,130,30},"Save As")) {
+                request_file(FileAction::save_as);return;
+            }
+        }
         if(ui.button("close-dialog",{r.x+r.w-120,r.y+r.h-43,100,30},"Close")) {if(!started) return_from_files();else close();}
         controller.set_preferences(settings.gameplay);
         effects.configure(controller.effective_preferences());
@@ -2379,7 +2426,11 @@ struct Shell {
         ui.fill(card.art,ui.colors().surface);
         const SDL_FRect picture{card.art.x+7,card.art.y+7,card.art.w-14,card.art.h-14};
         retro::draw_board_art(ui,picture,card_view->deck==DeckKind::chance?retro::BoardArt::chance:retro::BoardArt::chest);
-        ui.scroll_panel("drawn-card",card.body,retro::wrap_lines({card_view->text},card.body.w),card_offset);
+        auto display=card_view->text;
+        for(auto& ch:display) if(ch=='\n'||ch=='\r'||ch=='\t') ch=' ';
+        ui.fill(card.body,ui.colors().control);ui.outline(card.body);
+        if(!retro::fit_card_text(ui,card.body,display,ui.colors().ink))
+            ui.scroll_panel("drawn-card",card.body,retro::wrap_lines({display},card.body.w),card_offset,true);
         if(ui.button("acknowledge-card",card.acknowledge,"Continue (Space)")) {
             if(controller.acknowledge_card()) card_view.reset();
         }
@@ -2431,7 +2482,7 @@ struct Shell {
     }
     void draw(const SDL_Event* event=nullptr,bool present=true) {
         ui.begin(event);ui.clear();
-        ui.interactive(!rent_evasion_result && !controller.game().pending_rent_decision() && !controller.waiting_for_card_ack() && modal==Modal::none && !open_menu && !finance_screen() && !(event && event->type==SDL_EVENT_MOUSE_BUTTON_DOWN && event->button.y<30));
+        ui.interactive((recovery_mode||(!rent_evasion_result && !controller.game().pending_rent_decision() && !controller.waiting_for_card_ack())) && modal==Modal::none && !open_menu && !finance_screen() && !(event && event->type==SDL_EVENT_MOUSE_BUTTON_DOWN && event->button.y<30));
         if(modal==Modal::new_game) {
             const bool uk=setup.draft().lineup.board==1;
             if(!setup_preview||(setup_preview->board().profile_id()=="uk-classic")!=uk)
@@ -2439,11 +2490,11 @@ struct Shell {
                     std::vector<PlayerSetup>{{"Preview 1",ControllerKind::human,{}},{"Preview 2",ControllerKind::human,{}}},42);
             (void)retro::draw_board(ui,retro::board_layout(canvas),*setup_preview,std::nullopt);
         } else draw_main();
-        if(rent_evasion_result) {
+        if(!recovery_mode&&rent_evasion_result) {
             ui.interactive(true);draw_rent_evasion_result();
-        } else if(controller.game().pending_rent_decision()) {
+        } else if(!recovery_mode&&controller.game().pending_rent_decision()) {
             ui.interactive(true);draw_rent_decision();
-        } else if(controller.waiting_for_card_ack()) {
+        } else if(!recovery_mode&&controller.waiting_for_card_ack()) {
             ui.interactive(true);draw_card_acknowledgment();
         } else {
             ui.interactive(modal==Modal::none);draw_menu();
@@ -3492,6 +3543,51 @@ void victory_smoke(Shell& shell) {
     check(shell.controller.game().phase()==TurnPhase::finished&&shell.modal==Modal::none,"End Game did not finish solo play");
     shell.restart();
 }
+void reliability_smoke(Shell& shell) {
+    const auto a=static_cast<PlayerId>(1),b=static_cast<PlayerId>(2);
+    const auto original_root=shell.save_root;
+    const auto original_auto=shell.settings.autosave;
+    const auto dir=std::filesystem::temp_directory_path()/("monopoly-reliability-"+std::to_string(new_game_seed()));
+    check(std::filesystem::create_directory(dir),"Reliability temp directory");
+    struct Cleanup {std::filesystem::path path;~Cleanup(){std::error_code ec;std::filesystem::remove_all(path,ec);}} cleanup{dir};
+    shell.save_root=dir/"saves";shell.settings.autosave=false;
+    SetupRules rules;rules.advanced_controls_enabled=true;
+    GameState game(make_us_board(),rules,{{"A",ControllerKind::human,{}},{"B",ControllerKind::human,{}}},42);
+    game.roll_for_order(a,DiceRoll{5,6});game.roll_for_order(b,DiceRoll{1,2});
+    game.advanced_relocate(a,game.board().at_position(39).id);
+    game.advanced_set_cash(a,std::numeric_limits<Money>::max());
+    game.advanced_set_next_throw(a,DiceRoll{1,2});
+    shell.controller.replace_game(game);shell.clear_presentation("Overflow recovery test");shell.started=true;
+    shell.tick(0);
+    const auto before=serialize_game(shell.controller.game());
+    shell.dispatch(true);
+    check(shell.recovery_mode&&shell.controller.paused()&&shell.modal==Modal::notice,"Overflow did not enter recovery");
+    shell.tick(10000);shell.fast_batch();shell.draw();
+    check(serialize_game(shell.controller.game())==before,"Overflow mutated game");
+    shell.write_current(shell.save_root/"recovery.ptgs");
+    check(serialize_game(load_session(shell.save_root/"recovery.ptgs").game)==before,"Recovery save not restorable");
+
+    // A temporarily obstructed history directory must not permanently lose a result.
+    GameState ended(make_us_board(),{},{{"A",ControllerKind::human,{}},{"B",ControllerKind::human,{}}},43);
+    ended.roll_for_order(a,DiceRoll{5,6});ended.roll_for_order(b,DiceRoll{1,2});ended.resign(a,true);
+    shell.controller.replace_game(ended);shell.clear_presentation("History retry test");
+    {std::ofstream blocker(dir/"history");blocker<<"blocked";}
+    shell.capture_history();
+    check(!shell.history_recorded&&!shell.history_error.empty(),"History failure incorrectly marked complete");
+    std::filesystem::remove(dir/"history");shell.history_retry_at=0;shell.capture_history();
+    check(shell.history_recorded&&std::filesystem::exists(history_path(dir/"history",ended.initial_seed())),"History retry did not publish");
+
+    // Short/long card typography is exercised at all supported logical sizes;
+    // pathological custom text uses the scrollable fallback rather than clipping.
+    for(const auto dimensions:{retro::Canvas{640,480},retro::Canvas{800,600},retro::Canvas{1066,600}}) {
+        const auto card=retro::card_layout(retro::board_layout(dimensions).interior);
+        shell.ui.begin(nullptr);
+        check(retro::fit_card_text(shell.ui,card.body,"Collect $50",retro::ink),"Short card did not fit");
+        check(!retro::fit_card_text(shell.ui,card.body,std::string(1024,'X'),retro::ink),"Long card did not fall back");
+        shell.ui.end();
+    }
+    shell.save_root=original_root;shell.settings.autosave=original_auto;shell.restart();
+}
 void statistics_smoke(Shell& shell) {
     shell.restart();
     shell.menu_action(4,0);shell.draw();
@@ -4022,6 +4118,7 @@ int run(bool smoke) {
         financial_listing_smoke(shell);
         save_management_smoke(shell);
         statistics_smoke(shell);
+        reliability_smoke(shell);
         std::cout<<"SDL3 foundation smoke OK\n";return 0;
     }
     auto last=SDL_GetTicks();
@@ -4043,6 +4140,7 @@ int run(bool smoke) {
                 shell.resize_if_needed();
                 continue;
             }
+            try {
             if(event.type==SDL_EVENT_KEY_DOWN && shell.keyboard(event.key)) continue;
             if(event.type==SDL_EVENT_MOUSE_MOTION||event.type==SDL_EVENT_MOUSE_BUTTON_DOWN||event.type==SDL_EVENT_MOUSE_BUTTON_UP||
                 event.type==SDL_EVENT_MOUSE_WHEEL) {
@@ -4059,6 +4157,7 @@ int run(bool smoke) {
             const int old_scale=shell.settings.scale;
             shell.draw(&event,false);
             if(old_scale!=shell.settings.scale) shell.resize();
+            } catch(const std::overflow_error& error) {shell.recover_overflow(error);}
         }
         if(shell.running) {
             shell.fast_batch();
