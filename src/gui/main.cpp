@@ -176,6 +176,10 @@ struct Shell {
     std::size_t rule_category{},rule_selection{},rule_offset{},rule_review_offset{};
     std::string rule_value,rule_status;
     std::vector<std::string> game_log{"New demo game"};
+    // The engine commits a move before animation. Keep its presentation
+    // separate until the displayed token (and dice, if animated) has arrived.
+    struct ArrivalLog {std::vector<std::string> lines;std::optional<SpaceId> destination;};
+    std::optional<ArrivalLog> arrival_log;
     std::size_t detail_offset{},log_offset{},portfolio_offset{};
     bool log_follow{true};
     std::size_t selection{}, action_offset{}, help_offset{}, shortcut_index{}, shortcut_offset{};
@@ -249,7 +253,7 @@ struct Shell {
     void clear_presentation(std::string label) {
         competitive_elapsed.reset();history_recorded=false;history_time_captured=false;history_retry_at=0;history_error.clear();recovery_mode=false;victory_offset=0;
         victory_acknowledged=false;message=std::move(label);dice.reset();dice_roller.reset();card_view.reset();rent_evasion_result.reset();card_offset=0;bill.reset();go_bill.reset();pending_jail_sound.reset();pending_go.reset();selected_space.reset();portfolio_player.reset();
-        pending_substitution.reset();pending_rule_editor=pending_advanced_editor=false;rule_preview.reset();game_log={message};detail_offset=log_offset=portfolio_offset=0;log_follow=true;
+        pending_substitution.reset();pending_rule_editor=pending_advanced_editor=false;rule_preview.reset();arrival_log.reset();game_log={message};detail_offset=log_offset=portfolio_offset=0;log_follow=true;
         selection=action_offset=0;actions.clear();card_text.clear();shown_trade.reset();explained_trade.reset();trade_explanation.clear();bid_context.reset();bid_minimum.reset();bid_space.reset();bid_text.clear();finance_message.clear();bankruptcy_confirmation.reset();close();
     }
     void restart() {
@@ -265,6 +269,7 @@ struct Shell {
         pending_jail_sound.reset();pending_go.reset();go_bill.reset();bill.reset();
         notice=std::string("Numeric limit reached: ")+error.what()+
             ". Gameplay paused. Save the game, load another game, or resume after correcting the situation.";
+        flush_arrival_log();
         add_log(notice);
         show(Modal::notice);
     }
@@ -689,6 +694,12 @@ struct Shell {
         if(game_log.size()>=limit) {game_log.erase(game_log.begin());if(log_offset>0) --log_offset;}
         game_log.push_back(std::move(line));
     }
+    void flush_arrival_log() {
+        if(!arrival_log) return;
+        if(arrival_log->destination) {selected_space=arrival_log->destination;detail_offset=0;}
+        for(auto& line:arrival_log->lines) add_log(std::move(line));
+        arrival_log.reset();
+    }
     void apply_pending_substitution() {
         if(!pending_substitution||!controller.ready()||controller.waiting_for_end_ack()||
             controller.open_transaction()||controller.transaction_request()||
@@ -765,11 +776,22 @@ struct Shell {
         };
         const bool go_impact=credit_go_if_due();
         const bool jail_impact=play_jail_if_due();
+        if(!moving&&!controller.animated_dice()) flush_arrival_log();
         if(previous_token && (!moving || previous_token->location!=moving->location) &&
            !jail_impact && !go_impact && !previous_token->jail_landing) play(retro::Cue::step);
         while(const auto event=controller.take_event()) {
             // A subsequent decision means the preceding travel has finished.
             (void)credit_go_if_due(true);
+            flush_arrival_log();
+            // Cards are revealed when their overlay opens; a subsequent
+            // card-directed journey must not delay the card's own text.
+            const bool defer=!event->card&&(event->path||event->movement||event->dice)&&
+                (controller.displayed_token()||controller.animated_dice());
+            if(defer) arrival_log.emplace();
+            const auto event_log=[&](std::string line) {
+                if(defer) arrival_log->lines.push_back(std::move(line));
+                else add_log(std::move(line));
+            };
             dirty=true;
             if(event->dice) play(retro::Cue::dice);
             const auto go=go_credit(*event);
@@ -840,7 +862,8 @@ struct Shell {
                 }
             }
             if(event->movement) {
-                selected_space=event->movement->position;detail_offset=0;
+                if(defer) arrival_log->destination=event->movement->position;
+                else {selected_space=event->movement->position;detail_offset=0;}
                 entry+=" -> "+controller.game().board().by_id(event->movement->position).name;
             }
             if(event->trade_reason&&event->actor) {
@@ -867,7 +890,7 @@ struct Shell {
                     const auto old=std::find_if(event->before.properties.begin(),event->before.properties.end(),
                         [&](const auto& p){return p.space==property.space;});
                     if(old!=event->before.properties.end()&&!old->mortgaged)
-                        add_log(controller.game().player(*event->actor).setup.name+": Mortgage "+
+                        event_log(controller.game().player(*event->actor).setup.name+": Mortgage "+
                             controller.game().board().by_id(property.space).name);
                 }
             }
@@ -880,29 +903,30 @@ struct Shell {
                     entry+=" - "+amount;
                 else {
                     const auto name=tax.obligation.cause==PaymentCause::income_tax?"Income tax: ":"Luxury tax: ";
-                    add_log(controller.game().player(tax.obligation.payer).setup.name+": "+name+amount);
+                    event_log(controller.game().player(tax.obligation.payer).setup.name+": "+name+amount);
                 }
             }
-            add_log(std::move(entry));
+            if(!defer&&event->movement&&!event->card) (void)credit_go_if_due();
+            event_log(std::move(entry));
             for(const auto& after:event->after.players) {
                 const auto before=std::find_if(event->before.players.begin(),event->before.players.end(),
                     [&](const auto& p){return p.id==after.id;});
                 const auto cash=after.cash-(go&&go->player==after.id?go->amount:0);
                 if(before!=event->before.players.end() && before->cash!=cash)
-                    add_log(after.name+" cash: "+controller.game().board().currency()+std::to_string(cash));
-                if(before!=event->before.players.end()&&before->active&&!after.active) add_log(after.name+" eliminated");
+                    event_log(after.name+" cash: "+controller.game().board().currency()+std::to_string(cash));
+                if(before!=event->before.players.end()&&before->active&&!after.active) event_log(after.name+" eliminated");
             }
             (void)credit_go_if_due();
             if(event->action==D::bankruptcy&&controller.game().last_bankruptcy()) {
                 const auto& result=*controller.game().last_bankruptcy();
                 const auto& currency=controller.game().board().currency();
-                add_log("Bankruptcy: "+currency+std::to_string(result.cash_to_creditor)+" paid; "+currency+std::to_string(result.written_off)+" unpaid");
+                event_log("Bankruptcy: "+currency+std::to_string(result.cash_to_creditor)+" paid; "+currency+std::to_string(result.written_off)+" unpaid");
             }
             if(event->action==D::bankruptcy||event->action==D::auction_minimum_bid||event->action==D::auction_pass) {
                 for(const auto& property:event->after.properties) {
                     const auto old=std::find_if(event->before.properties.begin(),event->before.properties.end(),[&](const auto& p){return p.space==property.space;});
                     if(old!=event->before.properties.end()&&old->owner!=property.owner)
-                        add_log(controller.game().board().by_id(property.space).name+" -> "+(property.owner?controller.game().player(*property.owner).setup.name:"Bank"));
+                        event_log(controller.game().board().by_id(property.space).name+" -> "+(property.owner?controller.game().player(*property.owner).setup.name:"Bank"));
                 }
             }
             selection=action_offset=0;
@@ -3004,6 +3028,9 @@ void movement_smoke(Shell& shell) {
     shell.tick(0);shell.dispatch(true);shell.tick(0);
     check(shell.controller.displayed_token()&&shell.controller.displayed_token()->location==game.board().at_position(37).id,"Movement start");
     check(shell.pending_go&&shell.controller.pending_go_credit()&&shell.pending_go->credit.amount==200&&!shell.go_bill,"GO payment waits for token");
+    const std::string landing="Alice: Roll dice (3 + 4) -> "+game.board().at_position(4).name;
+    const auto landed=[&] {return std::count(shell.game_log.begin(),shell.game_log.end(),landing);};
+    check(landed()==0&&shell.arrival_log.has_value(),"Destination logged before token moved");
     shell.draw();
     shell.tick(199);
     check(shell.controller.displayed_token()&&shell.controller.displayed_token()->location==game.board().at_position(37).id,"Movement dwell");
@@ -3017,6 +3044,7 @@ void movement_smoke(Shell& shell) {
     check(shell.controller.displayed_token()&&shell.controller.displayed_token()->location==game.board().at_position(0).id&&
         !shell.pending_go&&!shell.controller.pending_go_credit(),"GO payment at crossing");
     check(std::count(shell.game_log.begin(),shell.game_log.end(),"Alice: GO +$200")==1,"GO log missing or duplicated");
+    check(landed()==0,"Destination logged while crossing GO");
     check(shell.go_bill&&shell.go_bill->credit.player==a&&shell.go_bill->credit.amount==200&&shell.go_bill->elapsed==0,
         "GO bill did not appear at arrival");
     shell.tick(600);shell.draw();
@@ -3024,6 +3052,7 @@ void movement_smoke(Shell& shell) {
     check(shell.controller.displayed_token()&&shell.controller.displayed_token()->location==game.board().at_position(3).id,"Movement crosses GO");
     shell.tick(200);shell.draw();
     check(!shell.controller.displayed_token()&&shell.controller.game().player(a).location==game.board().at_position(4).id,"Movement destination");
+    check(landed()==1&&!shell.arrival_log,"Arrival log missing or duplicated");
     check(std::count(shell.game_log.begin(),shell.game_log.end(),"Alice: GO +$200")==1,"GO payment repeated");
     check(shell.go_bill&&shell.go_bill->elapsed==800,"GO bill vanished while token was moving");
     check(serialize_game(shell.controller.game())==before,"Presentation altered engine state");
@@ -3033,6 +3062,14 @@ void movement_smoke(Shell& shell) {
     shell.tick(0);shell.dispatch(true);shell.tick(0);
     check(!shell.go_bill&&!shell.pending_go&&std::count(shell.game_log.begin(),shell.game_log.end(),"Alice: GO +$200")==1,
         "Fast Mode must credit GO instantly without a bill animation");
+    check(landed()==1&&!shell.arrival_log,"Fast Mode did not publish arrival immediately");
+    shell.toggle_fast_mode();
+    shell.restart();shell.controller.replace_game(game);
+    shell.controller.set_preferences({Speed::normal,true,false,0,true});
+    shell.tick(0);shell.dispatch(true);shell.tick(0);
+    check(landed()==0&&shell.controller.animated_dice(),"Destination revealed during dice roll");
+    shell.toggle_fast_mode();shell.tick(0);
+    check(landed()==1&&!shell.arrival_log,"Skipping movement lost or duplicated destination log");
     shell.toggle_fast_mode();
     shell.restart();
 }
@@ -3451,20 +3488,34 @@ void jail_tax_shortcut_smoke(Shell& shell) {
 void card_log_smoke(Shell& shell) {
     const auto a=static_cast<PlayerId>(1),b=static_cast<PlayerId>(2);
     for(bool ai:{false,true}) for(auto kind:{DeckKind::chance,DeckKind::community_chest}) {
-        SetupRules rules;
+        SetupRules rules;rules.advanced_controls_enabled=true;
         rules.chance_deck={CardEdition::custom,ShuffleMode::cycle,{{1,"Test Chance award",CardAction::collect_bank,50,0,{}}}};
         rules.community_chest_deck={CardEdition::custom,ShuffleMode::cycle,{{1,"Test Chest award",CardAction::collect_bank,100,0,{}}}};
         GameState game(make_us_board(),rules,{{"Drawer",ai?ControllerKind::predefined_ai:ControllerKind::human,
             ai?std::optional<std::string>{"normal"}:std::nullopt},{"Peer",ControllerKind::human,{}}},42);
         game.enable_transaction_windows();game.roll_for_order(a,DiceRoll{5,6});game.roll_for_order(b,DiceRoll{1,2});
-        (void)game.roll_movement(a,kind==DeckKind::chance?DiceRoll{3,4}:DiceRoll{1,1});
+        const auto roll=kind==DeckKind::chance?DiceRoll{3,4}:DiceRoll{1,1};
+        const auto position=kind==DeckKind::chance?7U:2U;
+        game.advanced_set_next_throw(a,roll);
         shell.controller.replace_game(std::move(game));shell.clear_presentation("Card log test");
-        shell.controller.set_preferences({Speed::very_fast,false,false});
-        shell.tick(0);shell.draw();
+        shell.controller.set_preferences({Speed::normal,true,false,0,false});
+        shell.tick(0);
+        if(!ai) {shell.dispatch(true);shell.tick(0);}
         const std::string expected=kind==DeckKind::chance?"Chance: Test Chance award":"Community Chest: Test Chest award";
-        check(shell.card_text==expected,"Actual card description missing from turn presentation");
         const auto count=[&] {return std::count_if(shell.game_log.begin(),shell.game_log.end(),
             [&](const auto& line){return line.find("Drawer: Draw card - "+expected)!=std::string::npos;});};
+        const std::string landing="Drawer: Roll dice ("+std::to_string(roll.first)+" + "+std::to_string(roll.second)+") -> "+
+            shell.controller.game().board().at_position(position).name;
+        const auto landed=[&] {return std::count(shell.game_log.begin(),shell.game_log.end(),landing);};
+        check(shell.controller.displayed_token()&&landed()==0&&count()==0&&!shell.card_view,"Card landing revealed during roll");
+        const auto duration=position*movement_step_ms(Speed::normal);
+        shell.tick(duration-1);
+        check(landed()==0&&count()==0&&!shell.card_view,"Card destination or text revealed before landing");
+        shell.tick(1);
+        check(landed()==1,"Card landing missing from log at arrival");
+        if(!shell.card_view) {check(count()==0,"Card text revealed before opening");shell.tick(300);}
+        shell.draw();
+        check(shell.card_text==expected,"Actual card description missing from turn presentation");
         check(count()==1,"Actual card description missing from game log");
         check(shell.controller.waiting_for_card_ack()&&shell.card_view.has_value(),"Missing card overlay");
         shell.draw(nullptr,false);
