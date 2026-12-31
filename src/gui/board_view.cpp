@@ -389,6 +389,7 @@ std::optional<SpaceId> draw_board(Ui& ui,const BoardLayout& layout,const GameSta
             fit_text(ui,jail.jail_label,"Jail",focus_color,true);
             fit_text(ui,jail.visiting_label,"Just Visiting",grey,true);
             draw_board_art(ui,jail.art,BoardArt::jail);
+            draw_board_art(ui,jail.visiting_art,BoardArt::visiting);
             tokens(ui,jail.jailed_tokens,game,space.id,true,moving,appearance);
             tokens(ui,jail.visiting_tokens,game,space.id,false,moving,appearance);
         } else if(corner) {

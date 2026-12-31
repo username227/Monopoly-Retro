@@ -2762,9 +2762,10 @@ void board_smoke(Shell& shell) {
         check(inside(split.jailed,jail)&&inside(split.visiting,jail)&&split.jailed.x+split.jailed.w<split.visiting.x,
             "Jail vertical divider outside corner");
         check(inside(split.jail_label,split.jailed)&&inside(split.art,split.jailed)&&inside(split.jailed_tokens,split.jailed)&&
-            inside(split.visiting_label,split.visiting)&&inside(split.visiting_tokens,split.visiting)&&
+            inside(split.visiting_label,split.visiting)&&inside(split.visiting_art,split.visiting)&&inside(split.visiting_tokens,split.visiting)&&
             split.jail_label.y+split.jail_label.h<=split.art.y&&split.art.y+split.art.h<=split.jailed_tokens.y&&
-            split.visiting_label.y+split.visiting_label.h<=split.visiting_tokens.y,"Jail label, art and token areas overlap");
+            split.visiting_label.y+split.visiting_label.h<=split.visiting_art.y&&
+            split.visiting_art.y+split.visiting_art.h<=split.visiting_tokens.y,"Jail label, art and token areas overlap");
         check(inside(card.dialog,layout.interior)&&inside(card.header,card.dialog)&&inside(card.player,card.dialog)&&
             inside(card.art,card.dialog)&&inside(card.body,card.dialog)&&inside(card.acknowledge,card.dialog)&&
             card.art.x+card.art.w<card.body.x&&card.body.y+card.body.h<card.acknowledge.y&&card.body.w>=160,

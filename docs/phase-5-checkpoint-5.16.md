@@ -45,3 +45,7 @@ the minimum window size to retain the existing price and token regions and
 at least 12 logical units for the name. The common-size railroad and utility
 illustrations therefore grow together rather than shrinking the side icons to
 the earlier horizontal size. Buildings use the same expanded band regions.
+
+Just Visiting has its own original two-seated-visitors illustration, mirroring
+the cell-door art and reserving an independent upright token region below it.
+The geometry checks cover both illustrations and all six token slots.

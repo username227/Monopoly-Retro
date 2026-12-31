@@ -32,6 +32,23 @@ void draw_board_art(Ui& ui,SDL_FRect area,BoardArt art) {
         }
         rect(2,7,7,1,green_light);break;
     case BoardArt::jail: jail_door();break;
+    case BoardArt::visiting:
+        // Two seated visitors on a shared bench; use contrasting clothing,
+        // warm faces and a shaded wooden seat for a readable silhouette.
+        rect(1,8,14,4,outline);rect(2,9,12,2,gold_dark);
+        rect(2,9,12,1,gold_light);rect(2,11,2,3,shadow);rect(12,11,2,3,shadow);
+        for(int i=0;i<2;++i) {
+            const float a=3.0F+6.0F*static_cast<float>(i);
+            const auto coat=i==0?blue:green;
+            const auto light=i==0?blue_light:green_light;
+            rect(a,1,4,5,outline);rect(a+1,2,2,3,gold_light);
+            rect(a+1,2,2,1,gold_dark);
+            rect(a-1,6,6,5,outline);rect(a,6,4,4,coat);
+            rect(a,6,4,1,light);rect(a,10,4,2,shadow);
+            rect(a,12,1,2,metal);rect(a+3,12,1,2,metal);
+            rect(a,14,2,1,outline);rect(a+3,14,2,1,outline);
+        }
+        break;
     case BoardArt::go_to_jail:
         jail_door();rect(1,8,8,5,outline);rect(1,9,7,3,red);
         rect(7,7,2,7,red_light);rect(9,8,2,5,red);rect(11,9,1,3,red);break;
@@ -137,8 +154,9 @@ JailLayout jail_layout(SDL_FRect r) {
         {jail.x+2,jail.y+1,jail.w-4,label_h},
         {visiting.x+2,visiting.y+1,visiting.w-4,label_h},
         {jail.x+2,jail.y+label_h+1,jail.w-4,art_h},
+        {visiting.x+2,visiting.y+label_h+1,visiting.w-4,art_h},
         {jail.x+2,jail.y+label_h+art_h+2,jail.w-4,jail.h-label_h-art_h-4},
-        {visiting.x+2,visiting.y+label_h+2,visiting.w-4,visiting.h-label_h-4}};
+        {visiting.x+2,visiting.y+label_h+art_h+2,visiting.w-4,visiting.h-label_h-art_h-4}};
 }
 CardLayout card_layout(SDL_FRect area) {
     const float w=std::min(460.0F,area.w-16),h=std::min(235.0F,area.h-16);
