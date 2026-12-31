@@ -7,7 +7,7 @@ pkgrel=1
 pkgdesc='Native Monopoly-style game with SDL3 graphical application'
 arch=('x86_64')
 url='https://github.com/username227/Monopoly-Retro'
-depends=('glibc' 'gcc-libs' 'sdl3')
+depends=('glibc' 'libgcc' 'libstdc++' 'sdl3')
 makedepends=('git' 'cmake' 'ninja' 'catch2')
 conflicts=('property-trading-git')
 source=("Monopoly-Retro::git+https://github.com/username227/Monopoly-Retro.git#branch=${_branch}")

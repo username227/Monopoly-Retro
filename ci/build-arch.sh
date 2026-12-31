@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-pacman -Syu --needed --noconfirm cmake ninja git catch2 sdl3
+pacman -Syu --needed --noconfirm cmake ninja git catch2 sdl3 libgcc libstdc++
 useradd -m builder
 mkdir -p /home/builder/package
 cp arch-input/* /home/builder/package/
