@@ -201,14 +201,19 @@ void fit_text(Ui& ui,SDL_FRect r,std::string_view value,SDL_Color color,bool cen
     }
 }
 bool fit_card_text(Ui& ui,SDL_FRect r,std::string_view value,SDL_Color color) {
+    // Keep a comfortable text block rather than filling the entire card.
     r=inset(r,9);
+    const auto margin_x=r.w*0.08F,margin_y=r.h*0.12F;
+    r={r.x+margin_x,r.y+margin_y,r.w-2*margin_x,r.h-2*margin_y};
     std::size_t longest=0,word=0;
     for(const char ch:value) {
         if(ch==' ') {longest=std::max(longest,word);word=0;}else ++word;
     }
     longest=std::max(longest,word);
-    // Use generous line spacing; short cards can be over twice the default size.
+    // Short messages retain emphasis; dense cards use calmer typography.
+    const float maximum=value.size()>100U?1.5F:value.size()>65U?1.75F:value.size()>40U?2.0F:2.5F;
     for(const float scale:{2.5F,2.25F,2.0F,1.75F,1.5F,1.25F,1.0F}) {
+        if(scale>maximum) continue;
         const float glyph=8*scale,line_height=glyph+4;
         const auto cols=static_cast<std::size_t>(std::max(1.0F,std::floor(r.w/glyph)));
         if(cols<longest) continue;
