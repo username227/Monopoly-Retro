@@ -581,6 +581,7 @@ struct Shell {
         if(!rent_evasion_result&&((modal==Modal::none && !open_menu)||controller.game().pending_rent_challenge()||
            controller.game().pending_rent_decision())) {
             const bool result_pending=controller.game().competitive_result().has_value()&&!victory_acknowledged;
+            if(result_pending&&!controller.open_transaction()) controller.close_transaction();
             if(modal==Modal::none&&!open_menu&&!result_pending) apply_pending_substitution();
             controller.update(elapsed,pending_substitution.has_value()||result_pending);
             if(controller.open_transaction()) open_transaction_dialog();
@@ -1279,6 +1280,7 @@ struct Shell {
         } catch(const std::exception& e) {add_log(e.what());}
     }
     void draw_victory() {
+        ui.set_palette(retro::PaletteMode::light_center);
         const auto& game=controller.game();
         if(!game.competitive_result()) {close();return;}
         const auto& result=*game.competitive_result();

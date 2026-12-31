@@ -312,3 +312,28 @@ TEST_CASE("Solo elimination cannot erase the original competitive winner","[vict
     CHECK(g.competitive_result()->seats[1].active);
     (void)copy(g);
 }
+
+TEST_CASE("Solo play retains the normal property economy and exceeds ten thousand moves","[victory][solo]") {
+    SetupRules r; r.free_parking_fixed_reward=5000;
+    auto g=fresh(r,false);order(g);g.resign(a,true);g.continue_solo();
+    g.roll_movement(b,DiceRoll{1,2});g.purchase_landing(b,g.preview_purchase(b));
+    g.mortgage(b,at(3));g.redeem(b,at(3));
+    g.roll_movement(b,DiceRoll{18,20});g.purchase_landing(b,g.preview_purchase(b));
+    g.build(b,at(3),g.preview_build(b,at(3)));
+    g.sell(b,at(3),g.preview_sell(b,at(3)));
+    CHECK(g.property(at(1)).owner==b);
+    CHECK(g.property(at(3)).owner==b);
+    g.roll_movement(b,DiceRoll{9,10});g.resolve_no_action_landing(b);
+    const auto cash=g.player(b).cash;
+    for(unsigned i=0;i<5001;++i) {
+        park(g,b); // parking to GO
+        park(g,b); // GO to parking
+    }
+    CHECK(g.completed_moves()>10000U);
+    CHECK(g.player(b).cash>=cash+25005000);
+    CHECK(g.current_player()==b);
+    CHECK(g.solo_playing());
+    CHECK(g.competitive_result()->seats[1].cash==1500);
+    CHECK(g.competitive_result()->completed_moves==0U);
+    (void)copy(g);
+}
