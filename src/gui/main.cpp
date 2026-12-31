@@ -7,6 +7,8 @@
 #include "board_view.hpp"
 #include "new_game.hpp"
 #include "sound.hpp"
+#include "save_browser.hpp"
+#include <limits>
 #include "property_game/save_game.hpp"
 
 #include <algorithm>
@@ -85,16 +87,17 @@ using retro::Ui;
 struct MenuItem { std::string_view label; std::string_view later; std::optional<Command> command{}; };
 struct Menu { std::string_view label; std::vector<MenuItem> items; };
 const std::array<Menu,7> menus{{
-    {"Game",{{"New Game",{},Command::new_game},{"Continue",{}},{"Load","5.13",Command::load},
-        {"Save","5.13",Command::save},{"Save As","5.13",Command::save_as},{"Quit",{}},{"End solo play",{}}}},
+    {"Game",{{"New Game",{},Command::new_game},{"Continue",{}},{"Load",{},Command::load},
+        {"Save",{},Command::save},{"Save As",{},Command::save_as},{"Quit",{}},{"End solo play",{}},{"Quick Save",{},Command::quick_save},{"Quick Load",{},Command::quick_load}}},
     {"Rules",{{"Current rules",{}},{"New Game rules",{}},{"Presets",{}},{"Advanced Game Controls","5.4"},{"Edit current rules",{}}}},
     {"Players",{{"Profiles",{}},{"Portfolios",{}},{"AI configuration","5.4"},{"Controller substitution",{}}}},
     {"Property",{{"Construction",{}},{"Mortgages",{}},{"Trading",{}},{"Property information",{}}}},
     {"Statistics",{{"Current game","5.14"},{"Historical statistics","5.14"},{"Game history","5.14"}}},
-    {"Options",{{"Display",{}},{"Sound",{}},{"Animations",{}},{"Pacing",{}},{"Shortcuts",{}},{"Fast Mode",{},Command::fast_mode}}},
+    {"Options",{{"Display",{}},{"Sound",{}},{"Animations",{}},{"Pacing",{}},{"Shortcuts",{}},{"Fast Mode",{},Command::fast_mode},{"Autosave",{}}}},
     {"Help",{{"Rules","5.4"},{"Controls",{},Command::help},{"Cheating mechanics","5.10"},{"About",{}}}}
 }};
-enum class Modal { none,display,sound,animation,pacing,shortcuts,help,about,notice,portfolio,new_game,current_rules,edit_rules,transaction,trade_response,profiles,substitution,victory };
+enum class Modal { startup,save_browser,save_confirm,unsaved,none,display,sound,animation,pacing,shortcuts,help,about,notice,portfolio,new_game,current_rules,edit_rules,transaction,trade_response,profiles,substitution,victory };
+enum class FileAction { new_game,quit,load,quick_load,continue_game,save,save_as,quick_save };
 // Trade windows occupy only the white board interior, including at the
 // minimum logical canvas. Keep the editing and reviewing controls aligned.
 struct TradeLayout {
@@ -115,6 +118,17 @@ struct Shell {
     Controller controller;
     retro::NewGameScreen setup;
     retro::Appearance appearance;
+    std::filesystem::path save_root,current_save;
+    std::vector<retro::SaveEntry> save_entries;
+    std::vector<std::string> save_details;
+    std::size_t save_selection{},save_offset{},save_detail_offset{};
+    std::string save_name,save_status;
+    bool saving{},delete_confirmation{},confirm_from_browser{},dirty{true},auto_due{},auto_failed{};
+    std::filesystem::path confirmed_path;
+    std::optional<FileAction> pending_file,after_save;
+    std::uint64_t session_elapsed{},last_auto_move{},last_auto_time{};
+    bool auto_final_written{};
+
     std::optional<GameState> setup_preview;
     bool started{true};
     retro::Canvas canvas{800,600};
@@ -173,7 +187,7 @@ struct Shell {
     bool victory_acknowledged{};
     std::vector<DecisionAction> actions;
     Shell(SDL_Window* w,SDL_Renderer* r,Settings s,std::filesystem::path directory={}):
-        window(w),renderer(r),ui(r),settings(std::move(s)),controller(demo_game(),settings.gameplay,TurnFlow::interactive),setup(std::move(directory)) {}
+        window(w),renderer(r),ui(r),settings(std::move(s)),controller(demo_game(),settings.gameplay,TurnFlow::interactive),setup(directory),save_root(directory.empty()?std::filesystem::path{}:directory/"saves") {}
     void resize() {
         int w{},h{};require(SDL_GetRenderOutputSize(renderer,&w,&h));
         if(w<=0 || h<=0) return;
@@ -220,11 +234,11 @@ struct Shell {
         selection=action_offset=0;actions.clear();card_text.clear();shown_trade.reset();explained_trade.reset();trade_explanation.clear();bid_context.reset();bid_minimum.reset();bid_space.reset();bid_text.clear();finance_message.clear();bankruptcy_confirmation.reset();close();
     }
     void restart() {
-        controller.replace_game(demo_game());appearance={};started=true;clear_presentation("New demo game");
+        controller.replace_game(demo_game());appearance={};started=true;clear_presentation("New demo game");reset_save_tracking();
     }
     void open_setup() {setup.open();setup_preview.reset();show(Modal::new_game);}
     void cancel_setup() {
-        if(!setup.cancel_page(ui)) {close();if(!started) running=false;}
+        if(!setup.cancel_page(ui)) {close();if(!started) {if(has_saves()) show(Modal::startup);else running=false;}}
     }
     bool submit_kind(D kind) {
         const auto it=std::find_if(actions.begin(),actions.end(),[&](const auto& a){return a.kind==kind;});
@@ -236,7 +250,7 @@ struct Shell {
         actions.clear();return true;
     }
     void dispatch(bool safe) {
-        if(safe) {if(controller.advance()) actions.clear();return;}
+        if(safe) {if(controller.advance()) {actions.clear();dirty=true;}return;}
         if(actions.empty()) return;
         const auto context=decision_context(controller.game());
         if(context&&controller.submit(*context,actions[std::min(selection,actions.size()-1)])) actions.clear();
@@ -363,17 +377,20 @@ struct Shell {
     void command(Command c) {
         switch(c) {
         case Command::advance: if(modal==Modal::none&&!open_menu) dispatch(true);break;
-        case Command::cancel: if(modal==Modal::victory) {if(victory_acknowledged) close();}else if(modal==Modal::edit_rules&&rule_preview) {rule_preview.reset();ui.reset_focus();}else if(modal==Modal::new_game) cancel_setup();else if(modal==Modal::profiles) {if(!setup.cancel_page(ui)) close();}else if(modal==Modal::trade_response&&counter_draft) show_trade_response();else close();break;
+        case Command::cancel: if(modal==Modal::startup) running=false;else if(modal==Modal::save_confirm) cancel_file_confirmation();else if(modal==Modal::save_browser||modal==Modal::unsaved||(modal==Modal::notice&&!started)) cancel_file_dialog();else if(modal==Modal::victory) {if(victory_acknowledged) close();}else if(modal==Modal::edit_rules&&rule_preview) {rule_preview.reset();ui.reset_focus();}else if(modal==Modal::new_game) cancel_setup();else if(modal==Modal::profiles) {if(!setup.cancel_page(ui)) close();}else if(modal==Modal::trade_response&&counter_draft) show_trade_response();else close();break;
         case Command::menu:
             if(modal==Modal::none) {menu_key=!menu_key;open_menu=menu_key?std::optional<std::size_t>{0}:std::nullopt;menu_row=0;ui.reset_focus();if(open_menu) ui.set_focus("menu-item0");}
             break;
-        case Command::new_game: open_setup();break;
+        case Command::new_game: request_file(FileAction::new_game);break;
         case Command::fullscreen: set_fullscreen();break;
         case Command::help: show(Modal::help);break;
         case Command::pause: toggle_pause();break;
         case Command::fast_mode: toggle_fast_mode();break;
-        case Command::load:case Command::save:case Command::save_as:case Command::quick_save:case Command::quick_load:
-            notice="Save management will be available in checkpoint 5.13.";show(Modal::notice);break;
+        case Command::load:request_file(FileAction::load);break;
+        case Command::save:request_file(FileAction::save);break;
+        case Command::save_as:request_file(FileAction::save_as);break;
+        case Command::quick_save:request_file(FileAction::quick_save);break;
+        case Command::quick_load:request_file(FileAction::quick_load);break;
         case Command::count: break;
         }
     }
@@ -382,11 +399,12 @@ struct Shell {
         close();
         if(!item.later.empty()) {notice=std::string(item.label)+" is planned for checkpoint "+std::string(item.later)+".";show(Modal::notice);}
         else if(item.command) command(*item.command);
-        else if(menu==0 && row==5) running=false;
+        else if(menu==0 && row==5) request_file(FileAction::quit);
+        else if(menu==0 && row==1) {if(!started) request_file(FileAction::continue_game);}
         else if(menu==0 && row==6) {if(controller.game().solo_playing()&&controller.ready()&&controller.game().can_continue_solo()) show(Modal::victory);else {notice="End solo play at the next pre-roll boundary.";show(Modal::notice);}}
         else if(menu==1&&row==0) show(Modal::current_rules);
         else if(menu==1&&row==4) request_rule_editor();
-        else if(menu==1&&(row==1||row==2)) open_setup();
+        else if(menu==1&&(row==1||row==2)) request_file(FileAction::new_game);
         else if(menu==2 && row==0) {
             setup.open_profiles();
             show(Modal::profiles);
@@ -397,6 +415,7 @@ struct Shell {
             portfolio_offset=0;show(Modal::portfolio);
         } else if(menu==3 && row<3) transaction_request(static_cast<TransactionKind>(row));
         else if(menu==3 && row==3) ui.set_focus("deed-info");
+        else if(menu==5&&row==6) toggle_autosave();
         else if(menu==5) {
             constexpr std::array options{Modal::display,Modal::sound,Modal::animation,Modal::pacing,Modal::shortcuts};
             show(options[row]);
@@ -460,6 +479,11 @@ struct Shell {
         if(!capture&&retro::chord(e)==settings.shortcuts[static_cast<std::size_t>(Command::fast_mode)]) {
             toggle_fast_mode();return true;
         }
+        if(!capture&&(rent_evasion_result||controller.game().pending_rent_decision()||controller.game().pending_rent_challenge()||
+            controller.waiting_for_card_ack()||modal==Modal::trade_response||modal==Modal::victory)) {
+            for(const auto c:{Command::new_game,Command::load,Command::save,Command::save_as,Command::quick_save,Command::quick_load})
+                if(retro::chord(e)==settings.shortcuts[static_cast<std::size_t>(c)]) {command(c);return true;}
+        }
         if(rent_evasion_result) {
             if(e.key==SDLK_SPACE||e.key==SDLK_RETURN||
                retro::chord(e)==settings.shortcuts[static_cast<std::size_t>(Command::advance)]) {
@@ -508,7 +532,8 @@ struct Shell {
         // when there is no cancellable menu, dialog or pending interaction.
         if(matches(Command::cancel)||(e.key==SDLK_ESCAPE&&fullscreen_active())) {
             if(ui.dismiss_dropdown()) return true;
-            if(bankruptcy_confirmation) answer_bankruptcy(false);
+            if(pending_file&&modal==Modal::none) {pending_file.reset();add_log("Queued file operation cancelled.");}
+            else if(bankruptcy_confirmation) answer_bankruptcy(false);
             else if(modal==Modal::none&&controller.transaction_request()) controller.close_transaction();
             else if(modal!=Modal::none||open_menu||menu_key) command(Command::cancel);
             else if(e.key==SDLK_ESCAPE&&fullscreen_active()) set_fullscreen(false);
@@ -584,13 +609,20 @@ struct Shell {
             controller.game().phase()!=TurnPhase::awaiting_roll) return;
         const auto request=*pending_substitution;pending_substitution.reset();
         try {
-            controller.substitute_controller(request.id,request.kind,request.difficulty);
+            controller.substitute_controller(request.id,request.kind,request.difficulty);dirty=true;
             add_log(controller.game().player(request.id).setup.name+
                 (request.kind==ControllerKind::human?": now human-controlled":": now AI-controlled"));
             actions.clear();selection=action_offset=0;ui.reset_focus();
         } catch(const std::exception& e) {add_log(std::string("Substitution not applied: ")+e.what());}
     }
     void tick(std::uint64_t elapsed) {
+        if(started&&controller.game().phase()!=TurnPhase::finished&&!controller.paused()&&
+           ((modal==Modal::none&&!open_menu)||controller.game().pending_rent_decision()||controller.game().pending_rent_challenge()))
+            session_elapsed+=std::min(elapsed,std::numeric_limits<std::uint64_t>::max()-session_elapsed);
+        if(pending_file&&modal==Modal::none&&!open_menu&&safe_file_boundary()) {
+            const auto request=*pending_file;pending_file.reset();begin_file(request);
+        }
+        if(!running) return;
         const bool had_actions=!actions.empty();
         const auto previous_token=controller.displayed_token();
         if(bill) {
@@ -602,7 +634,9 @@ struct Shell {
             const bool result_pending=controller.game().competitive_result().has_value()&&!victory_acknowledged;
             if(result_pending&&!controller.open_transaction()) controller.close_transaction();
             if(modal==Modal::none&&!open_menu&&!result_pending) apply_pending_substitution();
-            controller.update(elapsed,pending_substitution.has_value()||pending_rule_editor||result_pending);
+            const auto time_before=controller.game().timer().elapsed_ms;
+            controller.update(elapsed,pending_substitution.has_value()||pending_rule_editor||pending_file.has_value()||result_pending);
+            if(controller.game().timer().elapsed_ms!=time_before) dirty=true;
             if(controller.open_transaction()) open_transaction_dialog();
         }
         const auto moving=controller.displayed_token();
@@ -624,6 +658,7 @@ struct Shell {
         if(previous_token && (!moving || previous_token->location!=moving->location) &&
            !jail_impact && !previous_token->jail_landing) play(retro::Cue::step);
         while(const auto event=controller.take_event()) {
+            dirty=true;
             if(event->dice) play(retro::Cue::dice);
             if(event->path && event->path->kind==TravelKind::forward) {
                 const auto& board=controller.game().board();
@@ -755,6 +790,11 @@ struct Shell {
             }
             selection=action_offset=0;
         }
+        if(pending_file&&modal==Modal::none&&!open_menu&&safe_file_boundary()) {
+            const auto request=*pending_file;pending_file.reset();begin_file(request);
+        }
+        if(!running) return;
+        maybe_autosave();
         const auto& game=controller.game();
         if(!victory_acknowledged&&game.competitive_result()&&controller.ready()&&!controller.waiting_for_end_ack()&&
            !controller.open_transaction()&&!controller.transaction_request()&&modal==Modal::none&&!open_menu&&!rent_evasion_result&&
@@ -837,6 +877,7 @@ struct Shell {
         if(game.phase()==TurnPhase::awaiting_debt && game.pending_debt())
             current="Amount due: "+game.board().currency()+std::to_string(game.pending_debt()->amount);
         if(controller.pause_pending()) current="Pause pending - waiting for current action to complete.";
+        if(pending_file) current="File operation queued";
         const float action_y=y+die+48;
         retro::fit_text(ui,{x,y+die+30,width,16},current,colors.ink);
         std::vector<std::string> labels;
@@ -982,6 +1023,7 @@ struct Shell {
             label+=item.label;
             if(m==1&&row==4&&pending_rule_editor) label="Cancel queued rule editing";
             if(item.command==Command::fast_mode) label+=controller.fast_mode()?" [ON]":" [OFF]";
+            if(m==5&&row==6) label+=settings.autosave?" [ON]":" [OFF]";
             if(!item.later.empty()) label+=" ["+std::string(item.later)+"]";
             if(ui.button("menu-item"+std::to_string(row),{left+2,32+static_cast<float>(row)*27,width-4,26},
                 label,!(m==0&&row==6)|| (controller.game().solo_playing()&&controller.ready()&&controller.game().can_continue_solo()),item.later.empty()?"":"Available in a later checkpoint")) {menu_action(m,row);break;}
@@ -1319,7 +1361,7 @@ struct Shell {
         try {
             if(keep_playing) controller.continue_solo();
             else if(controller.game().solo_playing()) controller.end_solo();
-            victory_acknowledged=true;close();
+            victory_acknowledged=true;dirty=true;auto_due=true;close();
             add_log(keep_playing?"Solo play: competitive result preserved":"Game ended");
         } catch(const std::exception& e) {add_log(e.what());}
     }
@@ -1418,7 +1460,7 @@ struct Shell {
     void confirm_live_rules() {
         if(!rule_preview) return;
         try {
-            controller.apply_rule_changes(rule_draft,*rule_preview);
+            controller.apply_rule_changes(rule_draft,*rule_preview);dirty=true;
             for(const auto& change:rule_preview->changes) {
                 const auto& fields=retro::rule_fields();
                 const auto it=std::find_if(fields.begin(),fields.end(),[&](const auto& f){return f.id==change.id;});
@@ -1486,8 +1528,248 @@ struct Shell {
         }
         ui.set_palette(retro::PaletteMode::dark);
     }
+    void reset_save_tracking() {
+        current_save.clear();pending_file.reset();after_save.reset();dirty=true;
+        auto_due=auto_failed=auto_final_written=false;last_auto_move=controller.game().completed_moves();
+        session_elapsed=last_auto_time=0;
+    }
+    bool has_saves() const {
+        try {return !retro::list_saves(save_root).empty();}catch(const std::exception&) {return false;}
+    }
+    bool safe_file_boundary() const {
+        return !started||(!rent_evasion_result&&controller.persistence_ready());
+    }
+    SavedSession session_snapshot() const {
+        SessionPresentation p;
+        for(std::size_t i=0;i<p.colors.size();++i) {
+            p.colors[i]=static_cast<std::uint8_t>(appearance.colors[i]);
+            p.shapes[i]=static_cast<std::uint8_t>(appearance.shapes[i]);
+        }
+        p.elapsed_ms=session_elapsed;p.victory_acknowledged=victory_acknowledged;
+        p.end_ack=controller.end_ack_actor();
+        return {controller.game(),p};
+    }
+    void write_current(const std::filesystem::path& path) {
+        if(save_root.empty()) throw SaveError("Save directory unavailable");
+        if(!started||!safe_file_boundary()) throw SaveError("Wait for the current action to finish");
+        std::filesystem::create_directories(path.parent_path());
+        save_session(session_snapshot(),path);
+    }
+    void toggle_autosave() {
+        settings.autosave=!settings.autosave;auto_failed=false;
+        if(!settings.autosave) auto_due=false;
+        else if(started) auto_due=true;
+        add_log(settings.autosave?"Autosave enabled":"Autosave disabled");
+    }
+    void maybe_autosave() {
+        if(!started||!settings.autosave||save_root.empty()||auto_failed) return;
+        const auto& game=controller.game();
+        if((game.phase()==TurnPhase::awaiting_roll||game.phase()==TurnPhase::between_turns||
+            game.phase()==TurnPhase::finished)&&game.consecutive_doubles()==0&&
+            game.completed_moves()>last_auto_move) auto_due=true;
+        if(game.phase()==TurnPhase::finished&&!auto_final_written) auto_due=true;
+        if(!auto_due||!safe_file_boundary()) return;
+        const auto now=SDL_GetTicks();
+        // Fast batches can complete many turns in a single frame. Keep the
+        // latest settled snapshot and coalesce writes to preserve throughput.
+        if(controller.fast_mode()&&now-last_auto_time<1000U) return;
+        try {
+            write_current(save_root/"autosave.ptgs");
+            last_auto_move=game.completed_moves();last_auto_time=now;auto_due=false;
+            auto_final_written=game.phase()==TurnPhase::finished;
+        } catch(const std::exception& e) {
+            auto_failed=true;add_log(std::string("Autosave failed: ")+e.what());
+        }
+    }
+    void load_path(const std::filesystem::path& path) {
+        try {
+            auto saved=load_session(path); // validate completely before replacing
+            const auto p=saved.presentation;
+            controller.restore_game(std::move(saved.game),p.end_ack);
+            started=true;clear_presentation("Loaded game");reset_save_tracking();
+            for(std::size_t i=0;i<p.colors.size();++i) {
+                appearance.colors[i]=p.colors[i];appearance.shapes[i]=p.shapes[i];
+            }
+            session_elapsed=p.elapsed_ms;victory_acknowledged=p.victory_acknowledged;
+            dirty=false;auto_final_written=controller.game().phase()==TurnPhase::finished;
+            if(path.parent_path()==save_root/"manual") current_save=path;
+            if(controller.game().pending_landing()) dice=controller.game().pending_landing()->dice;
+        } catch(const std::exception& e) {
+            if(modal==Modal::save_browser) save_status=e.what();
+            else {notice=std::string("Cannot load game: ")+e.what();show(Modal::notice);}
+        }
+    }
+    void refresh_save_details() {
+        save_details.clear();save_detail_offset=0;
+        if(save_selection>=save_entries.size()) return;
+        const auto& entry=save_entries[save_selection];
+        save_details.push_back(retro::save_date(entry.modified));
+        try {
+            const auto saved=load_session(entry.path);
+            const auto& game=saved.game;
+            save_details.push_back("Board: "+game.board().profile_id());
+            save_details.push_back("Elapsed: "+retro::elapsed_label(saved.presentation.elapsed_ms));
+            save_details.push_back("Moves: "+std::to_string(game.completed_moves()));
+            save_details.push_back(game.solo_playing()?"Solo play":game.phase()==TurnPhase::finished?"Game finished":
+                game.current_player()?"Turn: "+game.player(*game.current_player()).setup.name:"Rolling for order");
+            for(const auto& player:game.players()) save_details.push_back(player.setup.name+(player.active?"":" (out)"));
+        } catch(const std::exception& e) {save_details.push_back(std::string("Unreadable: ")+e.what());}
+    }
+    void open_save_browser(bool for_save) {
+        saving=for_save;save_status.clear();save_name.clear();save_selection=save_offset=0;
+        save_entries.clear();save_details.clear();
+        try {
+            save_entries=retro::list_saves(save_root);
+            if(for_save) std::erase_if(save_entries,[](const auto& entry){return entry.kind!=retro::SaveKind::manual;});
+            if(for_save&&!current_save.empty()) save_name=retro::save_display_name(current_save);
+            refresh_save_details();
+        } catch(const std::exception& e) {save_status=e.what();}
+        show(Modal::save_browser);
+    }
+    void return_from_files() {
+        shown_trade.reset();
+        if(started) close();
+        else if(has_saves()) show(Modal::startup);
+        else open_setup();
+    }
+    void cancel_file_dialog() {after_save.reset();pending_file.reset();return_from_files();}
+    void cancel_file_confirmation() {
+        if(confirm_from_browser) show(Modal::save_browser);
+        else cancel_file_dialog();
+    }
+    void perform_destructive(FileAction action) {
+        if(action==FileAction::quit) {running=false;return;}
+        if(action==FileAction::new_game) {open_setup();return;}
+        if(action==FileAction::load) {open_save_browser(false);return;}
+        try {
+            if(action==FileAction::quick_load) {
+                load_path(save_root/"quick.ptgs");return;
+            }
+            const auto entries=retro::list_saves(save_root);
+            if(entries.empty()) throw SaveError("No saved games");
+            load_path(entries.front().path);
+        } catch(const std::exception& e) {notice=e.what();show(Modal::notice);}
+    }
+    void complete_save(const std::filesystem::path& path) {
+        try {
+            write_current(path);
+            if(path.parent_path()==save_root/"manual") current_save=path;
+            dirty=false;add_log("Game saved: "+(path==save_root/"quick.ptgs"?std::string("Quick Save"):retro::save_display_name(path)));
+            const auto next=after_save;after_save.reset();return_from_files();
+            if(next) perform_destructive(*next);
+        } catch(const std::exception& e) {
+            save_status=e.what();
+            if(modal==Modal::save_confirm&&confirm_from_browser) show(Modal::save_browser);
+            else if(modal!=Modal::save_browser) {after_save.reset();shown_trade.reset();notice=save_status;show(Modal::notice);}
+        }
+    }
+    void choose_save_path(const std::filesystem::path& path,bool from_browser) {
+        try {
+            if(std::filesystem::exists(path)) {
+                confirmed_path=path;delete_confirmation=false;confirm_from_browser=from_browser;
+                show(Modal::save_confirm);
+            } else complete_save(path);
+        } catch(const std::exception& e) {save_status=e.what();if(!from_browser) {after_save.reset();notice=save_status;show(Modal::notice);}}
+    }
+    void begin_save(FileAction action) {
+        if(!started||save_root.empty()) {after_save.reset();notice="No active game or save directory";show(Modal::notice);return;}
+        if(action==FileAction::quick_save) {choose_save_path(save_root/"quick.ptgs",false);return;}
+        if(action==FileAction::save&&!current_save.empty()) {choose_save_path(current_save,false);return;}
+        open_save_browser(true);
+    }
+    void begin_file(FileAction action) {
+        pending_file.reset();
+        if(action==FileAction::save||action==FileAction::save_as||action==FileAction::quick_save) {
+            begin_save(action);return;
+        }
+        if(started&&dirty) {after_save=action;show(Modal::unsaved);return;}
+        perform_destructive(action);
+    }
+    void request_file(FileAction action) {
+        if(modal==Modal::unsaved||modal==Modal::save_confirm) return;
+        if(modal==Modal::transaction) close();
+        if(!safe_file_boundary()) {
+            pending_file=action;add_log("File operation queued until the current action is settled.");
+            if(modal!=Modal::none) {shown_trade.reset();close();}
+            return;
+        }
+        begin_file(action);
+    }
+    void confirm_file_operation() {
+        if(!delete_confirmation) {complete_save(confirmed_path);return;}
+        try {
+            if(!std::filesystem::remove(confirmed_path)) throw SaveError("Save no longer exists");
+            if(current_save==confirmed_path) {current_save.clear();dirty=true;}
+            open_save_browser(saving);save_status="Save deleted.";
+        } catch(const std::exception& e) {show(Modal::save_browser);save_status=e.what();}
+    }
+    void draw_files() {
+        const auto area=retro::board_layout(canvas).interior;
+        const SDL_FRect r{area.x+6,area.y+6,area.w-12,area.h-12};
+        const float x=r.x+10,w=r.w-20,y=r.y+32,footer=r.y+r.h-32,half=(w-6)/2;
+        ui.set_palette(retro::PaletteMode::light_center);
+        if(modal==Modal::startup) {
+            ui.dialog(r,"Monopoly");
+            const float bw=std::min(w,300.0F),bx=x+(w-bw)/2;
+            if(ui.button("startup-continue",{bx,y+8,bw,28},"Continue latest game",has_saves())) request_file(FileAction::continue_game);
+            if(ui.button("startup-new",{bx,y+44,bw,28},"New Game")) request_file(FileAction::new_game);
+            if(ui.button("startup-load",{bx,y+80,bw,28},"Load Game")) request_file(FileAction::load);
+            if(ui.button("startup-quit",{bx,y+116,bw,28},"Quit")) request_file(FileAction::quit);
+        } else if(modal==Modal::unsaved) {
+            ui.dialog(r,"Unsaved game");
+            retro::fit_text(ui,{x,y,w,50},"Save your current game before leaving it?",ui.colors().ink);
+            const float third=(w-12)/3;
+            if(ui.button("unsaved-save",{x,footer,third,24},"Save")) begin_save(FileAction::save);
+            if(ui.button("unsaved-discard",{x+third+6,footer,third,24},"Discard")) {
+                const auto next=after_save;after_save.reset();if(next) perform_destructive(*next);
+            }
+            if(ui.button("unsaved-cancel",{x+2*(third+6),footer,third,24},"Cancel")) cancel_file_dialog();
+        } else if(modal==Modal::save_confirm) {
+            ui.dialog(r,delete_confirmation?"Delete saved game":"Overwrite saved game");
+            const auto name=confirmed_path==save_root/"quick.ptgs"?std::string("Quick Save"):
+                confirmed_path==save_root/"autosave.ptgs"?std::string("Autosave"):retro::save_display_name(confirmed_path);
+            retro::fit_text(ui,{x,y,w,48},(delete_confirmation?"Permanently delete ":"Replace existing save ")+name+"?",ui.colors().ink);
+            if(ui.button("file-confirm-no",{x,footer,half,24},"Cancel")) cancel_file_confirmation();
+            if(ui.button("file-confirm-yes",{x+half+6,footer,half,24},delete_confirmation?"Delete":"Overwrite")) confirm_file_operation();
+        } else {
+            ui.dialog(r,saving?"Save game as":"Load saved game");
+            const float panel_bottom=footer-(saving?61.0F:27.0F);
+            std::vector<std::string> names;
+            for(const auto& entry:save_entries) names.push_back(entry.name+(entry.kind==retro::SaveKind::automatic?" [Auto]":entry.kind==retro::SaveKind::quick?" [Quick]":""));
+            bool activate=false;
+            if(ui.list("saved-games",{x,y,half,panel_bottom-y},names,save_selection,save_offset,&activate)) {
+                if(saving&&save_selection<save_entries.size()) save_name=save_entries[save_selection].name;
+                refresh_save_details();
+            }
+            ui.scroll_panel("save-details",{x+half+6,y,half,panel_bottom-y},retro::wrap_lines(save_details,half),save_detail_offset);
+            if(saving) {
+                if(activate&&save_selection<save_entries.size()) save_name=save_entries[save_selection].name;
+                (void)ui.entry("save-name",{x,panel_bottom+6,w,24},save_name,48);
+            }
+            retro::fit_text(ui,{x,footer-21,w,18},save_status.empty()?(saving?"Enter a name for this game.":"Choose a saved game."):save_status,ui.colors().ink);
+            const float third=(w-12)/3;
+            if(ui.button("saved-cancel",{x,footer,third,24},"Cancel")) cancel_file_dialog();
+            if(ui.button("saved-delete",{x+third+6,footer,third,24},"Delete",!save_entries.empty())) {
+                confirmed_path=save_entries.at(save_selection).path;delete_confirmation=true;confirm_from_browser=true;
+                show(Modal::save_confirm);
+            }
+            if(ui.button("saved-primary",{x+2*(third+6),footer,third,24},saving?"Save":"Load",saving||!save_entries.empty())||activate) {
+                if(saving) {
+                    try {
+                        auto path=retro::named_save_path(save_root,save_name);
+                        if(save_selection<save_entries.size()&&save_entries[save_selection].name==save_name)
+                            path=save_entries[save_selection].path;
+                        choose_save_path(path,true);
+                    } catch(const std::exception& e) {save_status=e.what();}
+                } else if(save_selection<save_entries.size()) load_path(save_entries[save_selection].path);
+            }
+        }
+        ui.set_palette(retro::PaletteMode::dark);
+    }
+
     void draw_modal() {
         if(modal==Modal::none) return;
+        if(modal==Modal::startup||modal==Modal::save_browser||modal==Modal::save_confirm||modal==Modal::unsaved) {draw_files();return;}
         if(modal==Modal::victory) {draw_victory();return;}
         if(modal==Modal::edit_rules) {draw_rule_editor();return;}
         if(modal==Modal::new_game) {
@@ -1495,7 +1777,7 @@ struct Shell {
             if(result==retro::NewGameScreen::Result::cancel) cancel_setup();
             else if(result==retro::NewGameScreen::Result::start) {
                 auto game=setup.create_game();appearance=setup.draft().appearance();
-                controller.replace_game(std::move(game));started=true;clear_presentation("New game");
+                controller.replace_game(std::move(game));started=true;clear_presentation("New game");reset_save_tracking();
                 try {setup.remember();}catch(const std::exception& e){notice=std::string("Game started; lineup not saved: ")+e.what();show(Modal::notice);}
             }
             return;
@@ -1520,7 +1802,7 @@ struct Shell {
         case Modal::display:title="Display";break;case Modal::sound:title="Sound";break;
         case Modal::animation:title="Animations";break;case Modal::pacing:title="Gameplay pacing";break;
         case Modal::shortcuts:title="Keyboard shortcuts";break;case Modal::help:title="Controls";break;
-        case Modal::about:title="About";break;case Modal::notice:title="Not available yet";break;
+        case Modal::about:title="About";break;case Modal::notice:title="Notice";break;
         case Modal::portfolio:title="Player portfolio";break;
         case Modal::current_rules:title="Current game rules";break;
         case Modal::edit_rules:return;
@@ -1530,7 +1812,7 @@ struct Shell {
         case Modal::trade_response:return;
         case Modal::victory:return;
         case Modal::new_game:return;
-        case Modal::none:return;
+        case Modal::startup:case Modal::save_browser:case Modal::save_confirm:case Modal::unsaved:case Modal::none:return;
         }
         ui.dialog(r,title);
         if(modal==Modal::substitution) {
@@ -1701,7 +1983,7 @@ struct Shell {
             ui.text(x,y+24,"SDL3 retro interface toolkit");
             ui.text(x,y+48,"Checkpoint 5.10 - rent evasion and detection.");
         } else ui.text(x,y,notice,retro::ink,63);
-        if(ui.button("close-dialog",{r.x+r.w-120,r.y+r.h-43,100,30},"Close")) close();
+        if(ui.button("close-dialog",{r.x+r.w-120,r.y+r.h-43,100,30},"Close")) {if(!started) return_from_files();else close();}
         controller.set_preferences(settings.gameplay);
         effects.configure(controller.effective_preferences());
     }
@@ -1927,7 +2209,7 @@ void toolkit_smoke(Shell& shell) {
         large.width>=640&&large.height>=480,"Responsive logical geometry failed");
 
     Settings saved;saved.x=140;saved.y=80;saved.positioned=true;saved.width=1440;saved.height=900;
-    saved.fullscreen=true;saved.pinned_menu=true;saved.scale=115;
+    saved.fullscreen=true;saved.pinned_menu=true;saved.scale=115;saved.autosave=false;
     saved.gameplay.speed=Speed::slow;saved.gameplay.sound=false;saved.gameplay.animations=false;saved.gameplay.auction_delay_ms=0;saved.gameplay.dice_animation=false;saved.gameplay.financial_animation=false;saved.gameplay.ai_delay_ms=1250;saved.gameplay.volume=40;saved.gameplay.sound_mask=7;
     check(!saved.bind(Command::help,saved.shortcuts[static_cast<std::size_t>(Command::save)]),"Duplicate shortcut accepted");
     check(saved.bind(Command::help,{SDLK_F2,0}),"Valid shortcut rejected");
@@ -1938,7 +2220,7 @@ void toolkit_smoke(Shell& shell) {
     check(retro::save_settings(file,saved),"Settings save failed");
     const auto restored=retro::load_settings(file);
     check(restored.x==140&&restored.y==80&&restored.positioned&&restored.width==1440&&restored.height==900&&
-        restored.fullscreen&&restored.pinned_menu&&restored.scale==115&&restored.shortcuts==saved.shortcuts&&
+        restored.fullscreen&&restored.pinned_menu&&!restored.autosave&&restored.scale==115&&restored.shortcuts==saved.shortcuts&&
         restored.gameplay.speed==Speed::slow&&!restored.gameplay.sound&&!restored.gameplay.animations&&restored.gameplay.auction_delay_ms==0&&!restored.gameplay.dice_animation&&!restored.gameplay.financial_animation&&restored.gameplay.ai_delay_ms==1250&&restored.gameplay.volume==40&&restored.gameplay.sound_mask==7,"Settings roundtrip failed");
     saved.scale=95;check(retro::save_settings(file,saved),"Settings replacement failed");
     check(retro::load_settings(file).scale==95,"Settings replacement not persisted");
@@ -2775,6 +3057,69 @@ void live_rules_smoke(Shell& shell) {
     check(serialize_game(shell.controller.game())==held,"Game progressed while rule editor was open");
     shell.close();shell.controller.set_fast_mode(false);shell.restart();
 }
+void save_management_smoke(Shell& shell) {
+    const auto root=std::filesystem::temp_directory_path()/("monopoly-save-"+std::to_string(SDL_GetPerformanceCounter()));
+    check(std::filesystem::create_directory(root),"Cannot create saves test directory");
+    struct Cleanup {std::filesystem::path path;~Cleanup(){std::error_code ec;std::filesystem::remove_all(path,ec);}} cleanup{root};
+    const auto original_root=shell.save_root;const auto original_auto=shell.settings.autosave;
+    shell.save_root=root;shell.settings.autosave=true;
+    shell.restart();shell.appearance.colors={2,1,0,3,4,5};
+    shell.appearance.shapes={1,0,2,3,4,5};shell.session_elapsed=123456;
+    const auto bytes=serialize_game(shell.controller.game());
+    shell.command(Command::save_as);
+    check(shell.modal==Modal::save_browser&&shell.saving,"Save As did not open browser");
+    shell.save_name="Test / game";shell.draw();
+    const auto path=retro::named_save_path(root,shell.save_name);
+    const auto area=retro::board_layout(shell.canvas).interior;
+    SDL_Event click{};click.type=SDL_EVENT_MOUSE_BUTTON_DOWN;click.button.button=SDL_BUTTON_LEFT;
+    click.button.x=area.x+area.w-28;click.button.y=area.y+area.h-24;
+    shell.draw(&click);
+    check(shell.modal==Modal::none&&std::filesystem::exists(path)&&!shell.dirty,"Named save not written");
+    const auto saved=load_session(path);
+    check(serialize_game(saved.game)==bytes&&saved.presentation.elapsed_ms==123456&&
+        saved.presentation.colors[0]==2&&saved.presentation.shapes[0]==1,"Save lost game or presentation state");
+    shell.command(Command::save);
+    check(shell.modal==Modal::save_confirm,"Overwrite not confirmed");
+    shell.command(Command::cancel);check(shell.modal==Modal::none,"Overwrite cancel did not return");
+    shell.command(Command::quick_save);
+    check(std::filesystem::exists(root/"quick.ptgs"),"Quick save missing");
+    shell.command(Command::quick_save);check(shell.modal==Modal::save_confirm,"Quick overwrite unconfirmed");
+    shell.confirm_file_operation();
+    shell.dirty=true;shell.command(Command::new_game);
+    check(shell.modal==Modal::unsaved,"New game did not prompt to save");
+    shell.command(Command::cancel);
+    check(shell.modal==Modal::none&&shell.dirty&&serialize_game(shell.controller.game())==bytes,"Cancel lost live game");
+    shell.command(Command::quick_load);
+    check(shell.modal==Modal::unsaved,"Quick Load did not guard unsaved game");
+    shell.after_save.reset();shell.cancel_file_dialog();
+    shell.dirty=false;shell.command(Command::quick_load);
+    check(shell.modal==Modal::none&&serialize_game(shell.controller.game())==bytes&&!shell.dirty,
+        "Quick Load changed engine state");
+    // A failed load never replaces the authoritative live state.
+    const auto corrupt=retro::named_save_path(root,"Broken");
+    {std::ofstream file(corrupt,std::ios::binary);file<<"broken";}
+    shell.open_save_browser(false);shell.load_path(corrupt);
+    check(shell.modal==Modal::save_browser&&!shell.save_status.empty()&&serialize_game(shell.controller.game())==bytes,
+        "Corrupt save changed live game");
+    shell.confirmed_path=corrupt;shell.delete_confirmation=true;shell.confirm_from_browser=true;
+    shell.show(Modal::save_confirm);shell.command(Command::cancel);
+    check(std::filesystem::exists(corrupt),"Cancelled deletion removed file");
+    shell.show(Modal::save_confirm);shell.confirm_file_operation();
+    check(!std::filesystem::exists(corrupt),"Confirmed deletion failed");
+    shell.close();
+    GameState game(make_us_board(),{},{{"A",ControllerKind::human,{}},{"B",ControllerKind::human,{}}},42);
+    const auto a=static_cast<PlayerId>(1),b=static_cast<PlayerId>(2);
+    game.roll_for_order(a,DiceRoll{5,6});game.roll_for_order(b,DiceRoll{1,2});
+    game.roll_movement(a,DiceRoll{1,2});game.purchase_landing(a,game.preview_purchase(a));
+    shell.controller.replace_game(std::move(game));shell.clear_presentation("Autosave test");shell.reset_save_tracking();
+    shell.last_auto_move=0;shell.maybe_autosave();
+    check(std::filesystem::exists(root/"autosave.ptgs"),"Completed turn not autosaved");
+    check(serialize_game(load_session(path).game)==bytes,"Autosave overwrote manual save");
+    shell.started=false;shell.dirty=false;shell.show(Modal::startup);shell.draw();
+    shell.request_file(FileAction::continue_game);
+    check(shell.started&&shell.modal==Modal::none,"Startup Continue did not load");
+    shell.save_root=original_root;shell.settings.autosave=original_auto;shell.restart();
+}
 void setup_smoke(Shell& shell) {
     // Every stable engine rule ID is represented by the setup editor.
     for(const auto& descriptor:rule_catalog()) check(std::any_of(retro::rule_fields().begin(),retro::rule_fields().end(),
@@ -3044,7 +3389,7 @@ int run(bool smoke) {
     require(renderer!=nullptr);
     if(!smoke) (void)SDL_SetRenderVSync(renderer.get(),1);
     Shell shell(window.get(),renderer.get(),settings,path.empty()?std::filesystem::path{}:path.parent_path());
-    shell.resize();if(!smoke) {shell.started=false;shell.open_setup();}shell.tick(0);shell.draw();
+    shell.resize();if(!smoke) {shell.started=false;shell.dirty=false;if(shell.has_saves()) shell.show(Modal::startup);else shell.open_setup();}shell.tick(0);shell.draw();
     if(smoke) {
         if(shell.actions.empty() || !shell.controller.submit(*decision_context(shell.controller.game()),shell.actions.front()))
             throw std::runtime_error("Smoke test could not dispatch first roll");
@@ -3071,6 +3416,7 @@ int run(bool smoke) {
         victory_smoke(shell);
         fast_mode_smoke(shell);
         live_rules_smoke(shell);
+        save_management_smoke(shell);
         std::cout<<"SDL3 foundation smoke OK\n";return 0;
     }
     auto last=SDL_GetTicks();
@@ -3079,7 +3425,7 @@ int run(bool smoke) {
         shell.tick(now-last);last=now;
         SDL_Event event;
         while(SDL_PollEvent(&event)) {
-            if(event.type==SDL_EVENT_QUIT) {shell.running=false;break;}
+            if(event.type==SDL_EVENT_QUIT) {shell.request_file(FileAction::quit);if(!shell.running) break;continue;}
             if(event.type==SDL_EVENT_WINDOW_ENTER_FULLSCREEN) shell.settings.fullscreen=true;
             if(event.type==SDL_EVENT_WINDOW_LEAVE_FULLSCREEN) shell.settings.fullscreen=false;
             if(event.type==SDL_EVENT_WINDOW_MOVED||event.type==SDL_EVENT_WINDOW_RESIZED) shell.window_state();

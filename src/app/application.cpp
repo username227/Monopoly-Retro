@@ -138,6 +138,30 @@ void Controller::replace_game(GameState game) {
     end_ack_.reset();close_transaction();paused_=pause_requested_=false;
     skip_delay();
 }
+bool Controller::persistence_ready() const {
+    if(!ready()||transaction_open_||transaction_request_||
+       game_.pending_rent_decision()||game_.pending_rent_challenge()) return false;
+    const auto phase=game_.phase();
+    if(phase==P::awaiting_roll||phase==P::awaiting_start_order||phase==P::finished||
+       phase==P::awaiting_turn_end||phase==P::between_turns) return true;
+    const auto context=decision_context(game_);
+    if(!context||game_.player(context->actor).setup.controller!=ControllerKind::human) return false;
+    // All automatic landings (including concealed rent evasion) are deferred.
+    if(phase==P::awaiting_landing) {
+        const auto actions=decision_actions(game_);
+        return std::any_of(actions.begin(),actions.end(),[](const auto& a){
+            return a.kind==D::purchase||a.kind==D::decline_purchase||
+                a.kind==D::tax_flat||a.kind==D::tax_percentage;
+        });
+    }
+    return true;
+}
+void Controller::restore_game(GameState game,std::optional<PlayerId> end_ack) {
+    if(end_ack&&(game.phase()!=P::awaiting_roll||game.current_player()==end_ack||
+       game.player(*end_ack).setup.controller!=ControllerKind::human))
+        throw std::logic_error("Invalid saved turn acknowledgement");
+    replace_game(std::move(game));end_ack_=end_ack;
+}
 void Controller::skip_delay() noexcept {
     delay_ms_=0;
     dice_remaining_ms_=0;

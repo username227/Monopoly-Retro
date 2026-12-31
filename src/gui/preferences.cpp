@@ -71,6 +71,7 @@ Settings load_settings(const std::filesystem::path& path) {
         else if(name=="positioned") out.positioned=n==1;
         else if(name=="fullscreen") out.fullscreen=n==1;
         else if(name=="pinned_menu") out.pinned_menu=n==1;
+        else if(name=="autosave") out.autosave=n==1;
         else if(name=="scale") out.scale=std::clamp(n,75,125);
         else if(name=="speed" && n>=0 && n<=4) out.gameplay.speed=static_cast<property_game::app::Speed>(n);
         else if(name=="animations") out.gameplay.animations=n==1;
@@ -96,7 +97,7 @@ bool save_settings(const std::filesystem::path& path,const Settings& s) {
     std::ofstream output(temporary,std::ios::trunc);
     output<<"width="<<s.width<<"\nheight="<<s.height<<"\nx="<<s.x<<"\ny="<<s.y
         <<"\npositioned="<<s.positioned<<"\nfullscreen="<<s.fullscreen<<"\nscale="<<s.scale
-        <<"\npinned_menu="<<s.pinned_menu<<"\nspeed="<<static_cast<int>(s.gameplay.speed)
+        <<"\nautosave="<<s.autosave<<"\npinned_menu="<<s.pinned_menu<<"\nspeed="<<static_cast<int>(s.gameplay.speed)
         <<"\nanimations="<<s.gameplay.animations<<"\nsound="<<s.gameplay.sound<<"\nauction_delay_ms="<<s.gameplay.auction_delay_ms
         <<"\ndice_animation="<<s.gameplay.dice_animation<<"\nfinancial_animation="<<s.gameplay.financial_animation
         <<"\nai_delay_ms="<<s.gameplay.ai_delay_ms<<"\nvolume="<<s.gameplay.volume

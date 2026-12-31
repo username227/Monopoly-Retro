@@ -749,6 +749,7 @@ TEST_CASE("Interactive human rent decision begins on arrival and expires without
     CHECK(app.human_actions().size()==2);
     app.update(4999);
     REQUIRE(app.game().pending_rent_decision());
+    CHECK_FALSE(app.persistence_ready());
     CHECK(app.game().pending_rent_decision()->elapsed_ms==4999);
     const auto amount=app.game().pending_rent_decision()->obligation.amount;
     app.request_pause(true);CHECK(app.pause_pending());CHECK_FALSE(app.paused());
@@ -946,4 +947,27 @@ TEST_CASE("A confirmed parking reward edit after victory keeps the competitive s
     solo.roll_movement(a,DiceRoll{4,4});
     solo.resolve_no_action_landing(a);
     CHECK(solo.player(a).cash==cash+5000);
+}
+
+TEST_CASE("Persistence gates animation and preserves explicit human end-turn acknowledgment","[app][session]") {
+    auto g=setup();start(g);
+    Controller app(std::move(g),{},TurnFlow::interactive);
+    app.set_fast_mode(true);
+    REQUIRE(app.persistence_ready());
+    REQUIRE(app.submit(*decision_context(app.game()),{DecisionKind::roll_movement}));
+    CHECK_FALSE(app.persistence_ready()); // even instant animations have undrained events
+    REQUIRE(app.take_event());
+    auto plain=setup();start(plain);
+    // A native pre-roll boundary belonging to B can still await A's UI acknowledgement.
+    plain.roll_movement(a,DiceRoll{1,2});plain.purchase_landing(a,plain.preview_purchase(a));
+    if(plain.phase()==TurnPhase::awaiting_turn_end) plain.continue_turn(a);
+    if(plain.phase()==TurnPhase::between_turns) plain.continue_turn(b);
+    REQUIRE(plain.current_player()==b);
+    app.restore_game(plain,a);
+    CHECK(app.persistence_ready());
+    CHECK(app.end_ack_actor()==a);
+    const auto bytes=serialize_game(app.game());
+    REQUIRE(app.advance());
+    CHECK_FALSE(app.waiting_for_end_ack());
+    CHECK(serialize_game(app.game())==bytes);
 }

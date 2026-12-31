@@ -102,6 +102,8 @@ public:
     [[nodiscard]] bool fast_mode() const noexcept { return fast_mode_; }
     [[nodiscard]] Preferences effective_preferences() const noexcept;
     void replace_game(GameState game);
+    [[nodiscard]] bool persistence_ready() const;
+    void restore_game(GameState game,std::optional<PlayerId> end_ack);
     void substitute_controller(PlayerId id,ControllerKind kind,AiDifficulty difficulty);
     [[nodiscard]] bool can_edit_rules() const noexcept;
     [[nodiscard]] RuleChangePreview preview_rule_changes(const SetupRules& desired) const;

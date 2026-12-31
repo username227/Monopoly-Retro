@@ -612,6 +612,8 @@ Older supported saves must remain loadable. New save fields must receive appropr
 
 Saving and restoring must not duplicate financial transactions, replenish cheating attempts or repeat completed competitive results.
 
+Checkpoint 5.13 adds named manual saves, separate single Quick Save and rotating latest Autosave files, a startup Continue option, and contextual Save/Discard/Cancel before replacing or exiting an unsaved game. Manual overwrites (including Quick Save) and deletion require explicit confirmation. The browser lists newest saves first, with player names, board, timestamp, elapsed time and current turn. Failed loads never replace the active game. The existing version-16 engine payload remains unchanged; a checksummed version-1 graphical session envelope additionally preserves seat colors/shapes, active elapsed time, pending human end-turn acknowledgment and victory acknowledgment. Older native engine saves load with default presentation. Transient animations, unconfirmed transaction drafts, game-log display history and interface preferences are not serialized. Timed rent decisions and unresolved automatic actions defer file operations without exposing hidden information. Autosave is enabled by default, separately configurable in Options, and occurs at settled player-turn boundaries; Fast Mode coalesces disk writes to at most once per second. Historical result deduplication remains 5.14.
+
 ## **5.14 — Current and historical statistics**
 
 ### **Current game statistics**

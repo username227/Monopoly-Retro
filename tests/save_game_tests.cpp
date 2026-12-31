@@ -1,4 +1,5 @@
 #include "property_game/save_game.hpp"
+#include "property_game/session_save.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 #include <algorithm>
@@ -604,4 +605,46 @@ TEST_CASE("Version 15 unfinished saves migrate without manufacturing a competiti
     const auto g=deserialize_game(bytes);
     CHECK_FALSE(g.competitive_result());
     CHECK(g.phase()==TurnPhase::awaiting_roll);
+}
+
+TEST_CASE("GUI session saves preserve native engine bytes and independent presentation","[save][session]") {
+    TempDirectory dir;
+    auto g=started();
+    g.roll_movement(a,DiceRoll{1,2}); // pending purchase
+    SessionPresentation p;
+    std::swap(p.colors[0],p.colors[1]);std::swap(p.shapes[0],p.shapes[2]);
+    p.elapsed_ms=987654;
+    const auto path=dir.path/"session.ptgs";
+    save_session({g,p},path);
+    auto restored=load_session(path);
+    CHECK(restored.presentation==p);
+    same(g,restored.game);
+    same(g,load_game(path)); // engine callers also understand the envelope
+    g.purchase_landing(a,g.preview_purchase(a));
+    restored.game.purchase_landing(a,restored.game.preview_purchase(a));
+    same(g,restored.game);
+    save_game(g,dir.path/"legacy.ptgs");
+    const auto legacy=load_session(dir.path/"legacy.ptgs");
+    same(g,legacy.game);
+    CHECK(legacy.presentation==SessionPresentation{});
+    auto invalid=p;invalid.colors[0]=invalid.colors[1];
+    CHECK_THROWS_AS(save_session({g,invalid},path),SaveError);
+    CHECK(load_session(path).presentation==p);
+    std::ofstream corrupt(path,std::ios::binary|std::ios::trunc);corrupt<<"broken";corrupt.close();
+    CHECK_THROWS_AS(load_session(path),SaveError);
+}
+
+TEST_CASE("Solo session persists the acknowledged competitive result and large balances","[save][session]") {
+    TempDirectory dir;
+    SetupRules r;r.continue_with_sole_survivor=true;r.free_parking_fixed_reward=5000;
+    auto g=started(r);
+    g.resign(a,true);
+    REQUIRE(g.solo_playing());
+    SessionPresentation p;p.victory_acknowledged=true;p.elapsed_ms=123456;
+    save_session({g,p},dir.path/"solo.ptgs");
+    const auto restored=load_session(dir.path/"solo.ptgs");
+    same(g,restored.game);
+    CHECK(restored.presentation==p);
+    CHECK(restored.game.solo_playing());
+    CHECK(restored.game.competitive_result()->outcome.winner==b);
 }

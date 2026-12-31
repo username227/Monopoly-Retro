@@ -1,4 +1,5 @@
 #include "save_codec.hpp"
+#include "property_game/session_save.hpp"
 #include "property_game/rule_configuration.hpp"
 
 #include <algorithm>
@@ -488,7 +489,70 @@ void save_game(const GameState& game, const std::filesystem::path& file) {
     write_payload(serialize_game(game),file,".ptgs-tmp-");
 }
 GameState load_game(const std::filesystem::path& file) {
-    return deserialize_game(read_payload(file));
+    return load_session(file).game;
+}
+
+namespace {
+constexpr std::array<std::uint8_t,8> session_magic{{'P','T','G','U','I','S','V',0}};
+void validate_presentation(const SavedSession& session) {
+    const auto& p=session.presentation;
+    for(const auto& values:{p.colors,p.shapes}) {
+        auto sorted=values;
+        std::sort(sorted.begin(),sorted.end());
+        if(sorted!=std::array<std::uint8_t,6>{0,1,2,3,4,5}) invalid("Invalid saved seat appearance");
+    }
+    if(p.victory_acknowledged&&!session.game.competitive_result()) invalid("Invalid victory acknowledgement");
+    if(p.end_ack) {
+        const auto seat=std::find_if(session.game.players().begin(),session.game.players().end(),[&](const auto& player){return player.id==*p.end_ack;});
+        if(session.game.phase()!=TurnPhase::awaiting_roll||
+           session.game.current_player()==p.end_ack||seat==session.game.players().end()||
+           seat->setup.controller!=ControllerKind::human)
+            invalid("Invalid turn acknowledgement");
+    }
+}
+}
+void save_session(const SavedSession& session,const std::filesystem::path& file) {
+    validate_presentation(session);
+    auto engine=serialize_game(session.game);
+    SaveBytes body;
+    const auto& p=session.presentation;
+    body.insert(body.end(),p.colors.begin(),p.colors.end());
+    body.insert(body.end(),p.shapes.begin(),p.shapes.end());
+    header_number(body,p.elapsed_ms);
+    body.push_back(static_cast<std::uint8_t>(p.victory_acknowledged));
+    body.push_back(p.end_ack?static_cast<std::uint8_t>(*p.end_ack):0U);
+    body.insert(body.end(),engine.begin(),engine.end());
+    SaveBytes bytes(session_magic.begin(),session_magic.end());
+    header_number(bytes,1);header_number(bytes,static_cast<std::uint64_t>(body.size()));
+    header_number(bytes,checksum(body));bytes.insert(bytes.end(),body.begin(),body.end());
+    if(bytes.size()>maximum_save_bytes) invalid("Session save exceeds file size limit");
+    write_payload(bytes,file,".ptgui-tmp-");
+}
+SavedSession load_session(const std::filesystem::path& file) {
+    const auto bytes=read_payload(file);
+    if(bytes.size()<header_size||!std::equal(session_magic.begin(),session_magic.end(),bytes.begin())) {
+        auto game=deserialize_game(bytes);
+        SessionPresentation p;
+        p.elapsed_ms=game.timer().elapsed_ms;
+        // Native solo saves already chose continuation.
+        p.victory_acknowledged=game.solo_playing();
+        return {std::move(game),p};
+    }
+    const auto body=std::span<const std::uint8_t>(bytes).subspan(header_size);
+    constexpr std::size_t presentation_size=22;
+    if(header_number(bytes,8)!=1||header_number(bytes,16)!=body.size()||
+       header_number(bytes,24)!=checksum(body)||body.size()<presentation_size+header_size)
+        invalid("Invalid or unsupported graphical session save");
+    SessionPresentation p;
+    std::copy_n(body.begin(),6,p.colors.begin());
+    std::copy_n(body.begin()+6,6,p.shapes.begin());
+    p.elapsed_ms=header_number(body,12);
+    if(body[20]>1U||body[21]>6U) invalid("Invalid session acknowledgement");
+    p.victory_acknowledged=body[20]!=0;
+    if(body[21]) p.end_ack=static_cast<PlayerId>(body[21]);
+    SavedSession session{deserialize_game(body.subspan(presentation_size)),p};
+    validate_presentation(session);
+    return session;
 }
 
 SaveBytes serialize_rule_configuration(const RuleConfiguration& configuration) {
