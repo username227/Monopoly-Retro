@@ -2,6 +2,7 @@
 #include "property_game/save_game.hpp"
 #include "property_game/rule_configuration.hpp"
 #include <catch2/catch_test_macros.hpp>
+#include <chrono>
 
 using namespace property_game;
 using namespace property_game::app;
@@ -785,4 +786,108 @@ TEST_CASE("Unchallenged AI rent evasion times out without payment or bill","[app
     const auto event=app.take_event();REQUIRE(event);CHECK_FALSE(event->rent_payment);
     app.update(0);CHECK(app.paused());
     CHECK(app.game().last_debt_settlement()->paid==0);
+}
+
+TEST_CASE("Fast Mode leaves saved pacing intact and releases only AI card acknowledgment","[app][fast]") {
+    SetupRules rules;rules.chance_deck={CardEdition::custom,ShuffleMode::cycle,
+        {{1,"Test award",CardAction::collect_bank,100,0,{}}}};
+    auto g=setup(true,rules);start(g);
+    g.roll_movement(a,DiceRoll{1,2});g.purchase_landing(a,g.preview_purchase(a));end_window(g);
+    g.roll_movement(b,DiceRoll{3,4});
+    Preferences prefs{Speed::very_slow,true,true,5000,true,true,5000};
+    Controller app(g,prefs,TurnFlow::interactive);
+    app.update(0);REQUIRE(app.take_event());REQUIRE(app.waiting_for_card_ack());
+    app.set_fast_mode(true);
+    CHECK_FALSE(app.waiting_for_card_ack());CHECK(app.ready());
+    const auto effective=app.effective_preferences();
+    CHECK_FALSE(effective.animations);CHECK_FALSE(effective.sound);
+    CHECK_FALSE(effective.dice_animation);CHECK_FALSE(effective.financial_animation);
+    CHECK(effective.ai_delay_ms==0);CHECK(effective.auction_delay_ms==0);
+    app.set_fast_mode(false);
+    CHECK(app.effective_preferences().speed==prefs.speed);
+    CHECK(app.effective_preferences().sound);CHECK(app.effective_preferences().dice_animation);
+    CHECK(app.effective_preferences().ai_delay_ms==5000);
+
+    auto human=setup(false,rules);start(human);human.roll_movement(a,DiceRoll{3,4});
+    app.replace_game(human);app.set_fast_mode(true);
+    app.update(0);REQUIRE(app.take_event());CHECK(app.waiting_for_card_ack());
+    const auto state=serialize_game(app.game());
+    app.update(100000);CHECK(serialize_game(app.game())==state);
+    REQUIRE(app.acknowledge_card());
+    // A genuine purchase choice remains explicit.
+    auto purchase=setup();start(purchase);purchase.roll_movement(a,DiceRoll{1,2});
+    app.replace_game(purchase);
+    app.update(100000);
+    CHECK(serialize_game(app.game())==serialize_game(purchase));
+    CHECK_FALSE(app.human_actions().empty());
+}
+
+TEST_CASE("Fast Mode executes AI trades and auctions but leaves human responders in control","[app][fast]") {
+    auto ai_game=setup(true);start(ai_game);
+    ai_game.substitute_controller(a,ControllerKind::random_ai,AiDifficulty::normal);
+    ai_game.roll_movement(a,DiceRoll{1,2});ai_game.purchase_landing(a,ai_game.preview_purchase(a));end_window(ai_game);
+    ai_game.roll_movement(b,DiceRoll{1,2});(void)ai_game.resolve_owned_landing(b);end_window(ai_game);
+    const TradeTerms terms{a,b,{0,{ai_game.board().at_position(3).id},{}},{60,{},{}},{}};
+    ai_game.propose_trade(terms,ai_game.preview_trade(terms));
+    Controller app(ai_game,{Speed::very_slow,true,true,5000,true,true,5000},TurnFlow::interactive);
+    app.set_fast_mode(true);app.update(0);
+    const auto reply=app.take_event();REQUIRE(reply);
+    CHECK(reply->actor==b);CHECK(app.ready());
+    // Identical pending trade, but a human recipient must not be answered automatically.
+    auto mixed=setup(false);start(mixed);
+    mixed.roll_movement(a,DiceRoll{1,2});mixed.purchase_landing(a,mixed.preview_purchase(a));end_window(mixed);
+    mixed.roll_movement(b,DiceRoll{1,2});(void)mixed.resolve_owned_landing(b);end_window(mixed);
+    mixed.propose_trade(terms,mixed.preview_trade(terms));
+    app.replace_game(mixed);app.update(100000);
+    CHECK(serialize_game(app.game())==serialize_game(mixed));
+    CHECK_FALSE(app.human_actions().empty());
+
+    auto auction=setup(true);start(auction);
+    auction.substitute_controller(a,ControllerKind::random_ai,AiDifficulty::normal);
+    auction.roll_movement(a,DiceRoll{1,2});auction.decline_landing(a);
+    REQUIRE(auction.auction());
+    app.replace_game(auction);
+    for(unsigned i=0;i<200&&app.game().auction();++i) {
+        app.update(0);REQUIRE(app.take_event());CHECK(app.ready());
+    }
+    CHECK_FALSE(app.game().auction());
+}
+
+TEST_CASE("Fast Mode preserves real human rent detection time","[app][fast]") {
+    auto app=interactive(cheat_fixture(true));app.set_fast_mode(true);app.update(0);drain(app);
+    REQUIRE(app.game().pending_rent_challenge());
+    for(unsigned i=0;i<100;++i) app.update(0);
+    REQUIRE(app.game().pending_rent_challenge());
+    app.update(9999);REQUIRE(app.game().pending_rent_challenge());
+    app.update(1);CHECK_FALSE(app.game().pending_rent_challenge());
+}
+
+TEST_CASE("Continuous AI play has no artificial delays and preserves seeded decisions","[app][fast][throughput]") {
+    SetupRules rules;rules.starting_cash=20000;rules.continue_with_sole_survivor=true;
+    rules.free_parking_fixed_reward=5000;
+    GameState game(make_us_board(),rules,{{"AI A",ControllerKind::predefined_ai,"normal"},
+        {"AI B",ControllerKind::predefined_ai,"normal"}},42);
+    game.enable_transaction_windows();
+    auto reference=game;
+    Controller app(game,{Speed::very_slow,true,true,5000,true,true,5000},TurnFlow::interactive);
+    app.set_fast_mode(true);
+    for(unsigned i=0;i<60;++i) {
+        REQUIRE(step_ai(reference));
+        app.update(0);REQUIRE(app.take_event());CHECK(app.ready());
+        CHECK(serialize_game(app.game())==serialize_game(reference));
+    }
+    // Solo throughput isolates presentation pacing from expensive multi-party
+    // trade search and keeps the performance check portable to Debug runners.
+    auto solo=setup(true,rules);start(solo);solo.resign(a,true);
+    REQUIRE(solo.solo_playing());app.replace_game(std::move(solo));
+    const auto started_at=std::chrono::steady_clock::now();
+    const auto target=app.game().completed_moves()+300;
+    for(unsigned i=0;i<30000&&app.game().completed_moves()<target;++i) {
+        app.update(0);REQUIRE(app.take_event());CHECK(app.ready());
+    }
+    CHECK(app.game().completed_moves()>=target);
+    CHECK(std::chrono::steady_clock::now()-started_at<std::chrono::seconds(60));
+    app.request_pause(true);
+    const auto paused=serialize_game(app.game());app.update(0);
+    CHECK(serialize_game(app.game())==paused);
 }

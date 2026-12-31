@@ -9,7 +9,7 @@ namespace {
 constexpr unsigned ctrl=1,shift=2,alt=4,gui=8;
 constexpr std::array<std::string_view,command_count> names{
     "Advance gameplay","Cancel / close","Reveal menu","New game","Load game","Save game",
-    "Save As","Quick Save","Quick Load","Fullscreen","Help","Pause / resume"};
+    "Save As","Quick Save","Quick Load","Fullscreen","Help","Pause / resume","Fast Mode"};
 template<class T> bool parse(std::string_view s,T& v) {
     const auto result=std::from_chars(s.data(),s.data()+s.size(),v);
     return result.ec==std::errc{} && result.ptr==s.data()+s.size();
@@ -17,7 +17,7 @@ template<class T> bool parse(std::string_view s,T& v) {
 }
 std::array<Chord,command_count> default_shortcuts() {
     return {{{SDLK_SPACE,0},{SDLK_ESCAPE,0},{SDLK_LALT,0},{SDLK_N,ctrl},{SDLK_O,ctrl},
-        {SDLK_S,ctrl},{SDLK_S,ctrl|shift},{SDLK_F5,0},{SDLK_F9,0},{SDLK_F11,0},{SDLK_F1,0},{SDLK_PAUSE,0}}};
+        {SDLK_S,ctrl},{SDLK_S,ctrl|shift},{SDLK_F5,0},{SDLK_F9,0},{SDLK_F11,0},{SDLK_F1,0},{SDLK_PAUSE,0},{SDLK_F8,0}}};
 }
 std::string_view command_name(Command command) {return names.at(static_cast<std::size_t>(command));}
 Chord chord(const SDL_KeyboardEvent& e) {

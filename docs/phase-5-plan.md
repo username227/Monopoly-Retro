@@ -336,6 +336,8 @@ Movement speed, dice animation, auction pacing and general AI pacing are indepen
 
 Headless simulation remains completely free of graphical delays.
 
+A separate Fast Mode (Options menu, Gameplay Pacing dialog, rebindable F8) temporarily bypasses presentation delays, animations and sound; AI card acknowledgments, trades and auctions proceed autonomously. Human choices, card acknowledgments and rent-detection windows remain unchanged. Bounded per-frame AI batches yield to the SDL event loop for responsive pause and cancellation. Normal pacing preferences are stored separately and restored when Fast Mode is disabled; Fast Mode itself starts off on launch. A victory still requires an explicit choice to continue solo or end the game. Expanded dropdowns are rendered on top of other controls with reserved popup input.
+
 ### **Sound effects**
 
 Use original retro electronic effects inspired by PC speaker and early Sound Blaster audio.

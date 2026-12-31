@@ -7,7 +7,7 @@
 #include <string_view>
 
 namespace retro {
-enum class Command : std::size_t { advance,cancel,menu,new_game,load,save,save_as,quick_save,quick_load,fullscreen,help,pause,count };
+enum class Command : std::size_t { advance,cancel,menu,new_game,load,save,save_as,quick_save,quick_load,fullscreen,help,pause,fast_mode,count };
 inline constexpr auto command_count=static_cast<std::size_t>(Command::count);
 struct Chord {
     SDL_Keycode key{};

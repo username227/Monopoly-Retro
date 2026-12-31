@@ -1,6 +1,7 @@
 #pragma once
 #include <SDL3/SDL.h>
 #include <cstddef>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -35,6 +36,7 @@ public:
     void begin(const SDL_Event* event = nullptr);
     void end();
     void reset_focus();
+    bool dismiss_dropdown();
     void set_focus(std::string_view id) { focus_=id; }
     void interactive(bool value) { interactive_=value; }
     void clear();
@@ -85,6 +87,14 @@ private:
     std::string edit_id_, edit_snapshot_;
     std::size_t caret_{}, anchor_{}, scroll_{};
     bool dragging_{}, edit_seen_{};
+    struct Popup {
+        SDL_FRect rect{},anchor{};
+        PaletteMode palette{};
+        std::vector<std::string> items;
+        std::size_t selected{};
+    };
+    std::optional<Popup> popup_;
+    bool popup_seen_{},popup_pointer_{};
     std::vector<std::string> previous_, current_;
 };
 } // namespace retro

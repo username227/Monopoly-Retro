@@ -98,6 +98,9 @@ public:
     [[nodiscard]] const GameState& game() const noexcept { return game_; }
     [[nodiscard]] const Preferences& preferences() const noexcept { return preferences_; }
     void set_preferences(Preferences preferences) noexcept;
+    void set_fast_mode(bool enabled) noexcept;
+    [[nodiscard]] bool fast_mode() const noexcept { return fast_mode_; }
+    [[nodiscard]] Preferences effective_preferences() const noexcept;
     void replace_game(GameState game);
     void substitute_controller(PlayerId id,ControllerKind kind,AiDifficulty difficulty);
     void continue_solo();
@@ -146,7 +149,7 @@ private:
     GameState game_;
     Preferences preferences_;
     TurnFlow flow_;
-    bool paused_{},pause_requested_{},card_ack_{};
+    bool paused_{},pause_requested_{},card_ack_{},card_ack_ai_{},fast_mode_{};
     std::optional<std::uint64_t> last_settlement_id_;
     std::uint64_t dice_remaining_ms_{};
     static constexpr std::uint64_t dice_duration_ms=650;

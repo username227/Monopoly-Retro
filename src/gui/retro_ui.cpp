@@ -24,14 +24,41 @@ void Ui::advance_focus(bool backwards) {
 void Ui::begin(const SDL_Event* e) {
     palette_mode_=PaletteMode::dark;
     event_=e; consumed_=false; interactive_=true; current_.clear(); help_.clear(); edit_seen_=false;
-    if(e && e->type==SDL_EVENT_WINDOW_FOCUS_LOST) dragging_=false;
+    popup_seen_=popup_pointer_=false;
+    if(e && e->type==SDL_EVENT_WINDOW_FOCUS_LOST) {dragging_=false;dismiss_dropdown();}
     if(e && e->type==SDL_EVENT_MOUSE_MOTION) {mouse_x_=e->motion.x;mouse_y_=e->motion.y;}
     if(e && e->type==SDL_EVENT_MOUSE_BUTTON_DOWN) {mouse_x_=e->button.x;mouse_y_=e->button.y;}
+    if(e&&popup_) {
+        if(e->type==SDL_EVENT_MOUSE_BUTTON_DOWN||e->type==SDL_EVENT_MOUSE_BUTTON_UP||e->type==SDL_EVENT_MOUSE_WHEEL) {
+            const bool button=e->type!=SDL_EVENT_MOUSE_WHEEL;
+            const float px=button?e->button.x:mouse_x_,py=button?e->button.y:mouse_y_;
+            if(contains(popup_->rect,px,py)) popup_pointer_=consumed_=true;
+            else if(e->type==SDL_EVENT_MOUSE_BUTTON_DOWN&&!contains(popup_->anchor,px,py)) dismiss_dropdown();
+        }
+        if(e->type==SDL_EVENT_KEY_DOWN&&!e->key.repeat&&e->key.key==SDLK_ESCAPE) {
+            dismiss_dropdown();consumed_=true;
+        }
+    }
     if(e && e->type==SDL_EVENT_KEY_DOWN && !e->key.repeat && e->key.key==SDLK_TAB) {
+        dismiss_dropdown();
         advance_focus((e->key.mod&SDL_KMOD_SHIFT)!=0);consumed_=true;
     }
 }
 void Ui::end() {
+    // Paint the expanded control after every ordinary control regardless of
+    // its declaration order. Its pointer events were reserved at begin().
+    if(popup_&&popup_seen_&&!dropdown_.empty()) {
+        const auto palette=palette_mode_;
+        palette_mode_=popup_->palette;
+        const auto r=popup_->rect;
+        fill(r,colors().control);outline(r,colors().accent);
+        for(std::size_t i=0;i<popup_->items.size();++i) {
+            const SDL_FRect row{r.x+1,r.y+1+static_cast<float>(i)*22,r.w-2,22};
+            if(i==popup_->selected) fill(row,colors().border);
+            text(row.x+6,row.y+7,popup_->items[i],i==popup_->selected?colors().selected_ink:colors().ink,static_cast<int>((row.w-12)/8));
+        }
+        palette_mode_=palette;
+    } else dismiss_dropdown();
     if(std::find(current_.begin(),current_.end(),focus_)==current_.end())
         focus_=current_.empty()?"":current_.front();
     previous_=current_;
@@ -43,7 +70,11 @@ void Ui::end() {
     if(focus_!=numeric_id_) {numeric_id_.clear();numeric_buffer_.clear();}
 }
 void Ui::clear_edit() {edit_id_.clear();edit_snapshot_.clear();caret_=anchor_=scroll_=0;dragging_=false;}
-void Ui::reset_focus() {clear_edit();focus_.clear();previous_.clear();dropdown_.clear();numeric_id_.clear();numeric_buffer_.clear();}
+bool Ui::dismiss_dropdown() {
+    const bool was_open=!dropdown_.empty();
+    dropdown_.clear();popup_.reset();return was_open;
+}
+void Ui::reset_focus() {clear_edit();focus_.clear();previous_.clear();dismiss_dropdown();numeric_id_.clear();numeric_buffer_.clear();}
 void Ui::clear() {require(SDL_SetRenderDrawColor(renderer_,0,0,0,255));require(SDL_RenderClear(renderer_));}
 void Ui::fill(SDL_FRect r,SDL_Color c) {
     require(SDL_SetRenderDrawColor(renderer_,c.r,c.g,c.b,c.a));require(SDL_RenderFillRect(renderer_,&r));
@@ -163,14 +194,18 @@ bool Ui::dropdown(std::string_view id,SDL_FRect r,const std::vector<std::string>
     text(r.x+r.w-26,r.y+(r.h-8)/2,"v",colors().accent);
     if(dropdown_==id && focused(id)) {
         const SDL_FRect popup{r.x,r.y+r.h,r.w,static_cast<float>(items.size())*22+2};
-        fill(popup,colors().control);outline(popup,colors().accent);
-        for(std::size_t i=0;i<items.size();++i) {
-            const SDL_FRect row{popup.x+1,popup.y+1+static_cast<float>(i)*22,popup.w-2,22};
-            if(click(row)) {selected=i;dropdown_.clear();}
-            if(i==selected) fill(row,colors().border);
-            text(row.x+6,row.y+7,items[i],i==selected?colors().selected_ink:colors().ink,static_cast<int>((row.w-12)/8));
+        // A click inside a previously expanded popup is reserved before
+        // any widget is evaluated, including widgets earlier in the frame.
+        if(popup_pointer_&&event_->type==SDL_EVENT_MOUSE_BUTTON_DOWN&&event_->button.button==SDL_BUTTON_LEFT) {
+            for(std::size_t i=0;i<items.size();++i) {
+                const SDL_FRect row{popup.x+1,popup.y+1+static_cast<float>(i)*22,popup.w-2,22};
+                if(contains(row,event_->button.x,event_->button.y)) {selected=i;dismiss_dropdown();break;}
+            }
         }
-    } else if(dropdown_==id) dropdown_.clear();
+        if(dropdown_==id) {
+            popup_=Popup{popup,r,palette_mode_,items,selected};popup_seen_=true;
+        }
+    } else if(dropdown_==id) dismiss_dropdown();
     return old!=selected;
 }
 bool Ui::edit(std::string_view id,SDL_FRect r,std::string& value,std::size_t maximum,bool pressed,bool digits_only) {

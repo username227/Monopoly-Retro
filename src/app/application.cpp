@@ -133,7 +133,7 @@ Controller::Controller(GameState game, Preferences preferences, TurnFlow flow)
 void Controller::replace_game(GameState game) {
     game_ = std::move(game);
     events_.clear();
-    card_ack_=false;last_settlement_id_.reset();
+    card_ack_=card_ack_ai_=false;last_settlement_id_.reset();
     if(game_.last_debt_settlement()) last_settlement_id_=game_.last_debt_settlement()->obligation.id;
     end_ack_.reset();close_transaction();paused_=pause_requested_=false;
     skip_delay();
@@ -142,6 +142,22 @@ void Controller::skip_delay() noexcept {
     delay_ms_=0;
     dice_remaining_ms_=0;
     travel_.reset();
+}
+Preferences Controller::effective_preferences() const noexcept {
+    auto effective=preferences_;
+    if(fast_mode_) {
+        effective.speed=Speed::very_fast;
+        effective.animations=effective.sound=effective.dice_animation=effective.financial_animation=false;
+        effective.auction_delay_ms=effective.ai_delay_ms=0;
+    }
+    return effective;
+}
+void Controller::set_fast_mode(bool enabled) noexcept {
+    fast_mode_=enabled;
+    if(enabled) {
+        skip_delay();
+        if(card_ack_ai_) card_ack_=false;
+    }
 }
 void Controller::set_preferences(Preferences preferences) noexcept {
     preferences_=preferences;
@@ -175,7 +191,7 @@ void Controller::end_solo() {
 bool Controller::ready() const noexcept { return !card_ack_ && events_.empty() && delay_ms_ == 0; }
 bool Controller::acknowledge_card() noexcept {
     if(!card_ack_ || !events_.empty()) return false;
-    card_ack_=false;return true;
+    card_ack_=card_ack_ai_=false;return true;
 }
 std::optional<DiceRoll> Controller::animated_dice() const noexcept {
     if(!dice_remaining_ms_) return std::nullopt;
@@ -287,20 +303,22 @@ void Controller::record(const Snapshot& before, std::optional<PlayerId> actor,
     }
     events_.push_back({actor,action,details.dice,details.movement,before,snapshot(game_),
         card,details.trade_reason,bid_amount,path,payment,tax_payment});
-    card_ack_=flow_==TurnFlow::interactive&&card&&card->card;
-    delay_ms_=delay_for(preferences_,auction);
+    card_ack_ai_=card&&card->card&&actor&&game_.player(*actor).setup.controller!=ControllerKind::human;
+    card_ack_=flow_==TurnFlow::interactive&&card&&card->card&&!(fast_mode_&&card_ack_ai_);
+    const auto effective=effective_preferences();
+    delay_ms_=delay_for(effective,auction);
     if(flow_==TurnFlow::interactive&&!auction&&actor) {
         // Routine payments are immediate; AI deliberation has its own delay.
         const bool routine=action==D::resolve_owned||action==D::attempt_rent_cheat||action==D::resolve_tax||action==D::tax_flat||
             action==D::tax_percentage||action==D::debt_pay||action==D::continue_turn;
         if(routine) delay_ms_=0;
-        else if(game_.player(*actor).setup.controller!=ControllerKind::human) delay_ms_=preferences_.ai_delay_ms;
-        else delay_ms_=preferences_.animations&&preferences_.speed!=Speed::very_fast?300:0;
+        else if(game_.player(*actor).setup.controller!=ControllerKind::human) delay_ms_=effective.ai_delay_ms;
+        else delay_ms_=effective.animations&&effective.speed!=Speed::very_fast?300:0;
     }
-    dice_remaining_ms_=details.dice&&preferences_.dice_animation?dice_duration_ms:0;
+    dice_remaining_ms_=details.dice&&effective.dice_animation?dice_duration_ms:0;
     delay_ms_+=dice_remaining_ms_;
     travel_.reset();
-    const auto step=preferences_.animations?movement_step_ms(preferences_.speed):0;
+    const auto step=effective.animations?movement_step_ms(effective.speed):0;
     if(!auction&&step&&path) {
         const auto old=std::find_if(before.players.begin(),before.players.end(),[&](const auto& p){return p.id==path->player;});
         if(old!=before.players.end()) {

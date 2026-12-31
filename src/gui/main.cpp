@@ -91,7 +91,7 @@ const std::array<Menu,7> menus{{
     {"Players",{{"Profiles",{}},{"Portfolios",{}},{"AI configuration","5.4"},{"Controller substitution",{}}}},
     {"Property",{{"Construction",{}},{"Mortgages",{}},{"Trading",{}},{"Property information",{}}}},
     {"Statistics",{{"Current game","5.14"},{"Historical statistics","5.14"},{"Game history","5.14"}}},
-    {"Options",{{"Display",{}},{"Sound",{}},{"Animations",{}},{"Pacing",{}},{"Shortcuts",{}}}},
+    {"Options",{{"Display",{}},{"Sound",{}},{"Animations",{}},{"Pacing",{}},{"Shortcuts",{}},{"Fast Mode",{},Command::fast_mode}}},
     {"Help",{{"Rules","5.4"},{"Controls",{},Command::help},{"Cheating mechanics","5.10"},{"About",{}}}}
 }};
 enum class Modal { none,display,sound,animation,pacing,shortcuts,help,about,notice,portfolio,new_game,current_rules,transaction,trade_response,profiles,substitution,victory };
@@ -346,6 +346,14 @@ struct Shell {
             open_transaction_dialog();
         }
     }
+    void toggle_fast_mode() {
+        controller.set_fast_mode(!controller.fast_mode());
+        if(controller.fast_mode()) {
+            bill.reset();pending_jail_sound.reset();
+            if(!controller.waiting_for_card_ack()) card_view.reset();
+        }
+        effects.configure(controller.effective_preferences());
+    }
     void toggle_pause() {controller.request_pause(!controller.paused()&&!controller.pause_pending());}
     void command(Command c) {
         switch(c) {
@@ -358,6 +366,7 @@ struct Shell {
         case Command::fullscreen: set_fullscreen();break;
         case Command::help: show(Modal::help);break;
         case Command::pause: toggle_pause();break;
+        case Command::fast_mode: toggle_fast_mode();break;
         case Command::load:case Command::save:case Command::save_as:case Command::quick_save:case Command::quick_load:
             notice="Save management will be available in checkpoint 5.13.";show(Modal::notice);break;
         case Command::count: break;
@@ -442,6 +451,9 @@ struct Shell {
     bool keyboard(const SDL_KeyboardEvent& e) {
         // Repeated editing keys must reach the field; other controls retain single-press activation.
         if(e.repeat) return e.key==SDLK_ESCAPE || !ui.editing() || capture;
+        if(!capture&&retro::chord(e)==settings.shortcuts[static_cast<std::size_t>(Command::fast_mode)]) {
+            toggle_fast_mode();return true;
+        }
         if(rent_evasion_result) {
             if(e.key==SDLK_SPACE||e.key==SDLK_RETURN||
                retro::chord(e)==settings.shortcuts[static_cast<std::size_t>(Command::advance)]) {
@@ -489,6 +501,7 @@ struct Shell {
         // Cancel the innermost active UI first. Escape only leaves fullscreen
         // when there is no cancellable menu, dialog or pending interaction.
         if(matches(Command::cancel)||(e.key==SDLK_ESCAPE&&fullscreen_active())) {
+            if(ui.dismiss_dropdown()) return true;
             if(bankruptcy_confirmation) answer_bankruptcy(false);
             else if(modal==Modal::none&&controller.transaction_request()) controller.close_transaction();
             else if(modal!=Modal::none||open_menu||menu_key) command(Command::cancel);
@@ -576,7 +589,7 @@ struct Shell {
         const auto previous_token=controller.displayed_token();
         if(bill) {
             bill->elapsed+=std::min<std::uint64_t>(elapsed,700-bill->elapsed);
-            if(bill->elapsed==700||!controller.preferences().financial_animation) bill.reset();
+            if(bill->elapsed==700||!controller.effective_preferences().financial_animation) bill.reset();
         }
         if(!rent_evasion_result&&((modal==Modal::none && !open_menu)||controller.game().pending_rent_challenge()||
            controller.game().pending_rent_decision())) {
@@ -587,7 +600,7 @@ struct Shell {
             if(controller.open_transaction()) open_transaction_dialog();
         }
         const auto moving=controller.displayed_token();
-        const auto play=[&](retro::Cue cue,bool victory=false){effects.play(cue,controller.preferences(),victory);};
+        const auto play=[&](retro::Cue cue,bool victory=false){effects.play(cue,controller.effective_preferences(),victory);};
         // Wait for the actual Go to Jail landing frame, not the movement
         // event (which arrives as soon as the authoritative roll is resolved).
         // Instant/skipped travel and direct jail cards have no such frame.
@@ -614,7 +627,7 @@ struct Shell {
                 pending_jail_sound=event->path->player;
                 (void)play_jail_if_due();
             }
-            if(event->rent_payment&&controller.preferences().financial_animation) bill=Bill{*event->rent_payment,0};
+            if(event->rent_payment&&controller.effective_preferences().financial_animation) bill=Bill{*event->rent_payment,0};
             if(event->action==D::purchase) play(retro::Cue::purchase);
             if(event->action==D::build||event->action==D::funded_build||event->action==D::debt_sell) play(retro::Cue::build);
             if(event->action==D::auction_minimum_bid||event->action==D::building_minimum_bid) play(retro::Cue::bid);
@@ -755,6 +768,21 @@ struct Shell {
         if(!had_actions&&!actions.empty()&&modal==Modal::none&&!open_menu)
             ui.set_focus(binary_choice()?"decision-no":actions.size()==1?"confirm":"actions");
     }
+    // Bound the work per frame; process display events and real-time clocks
+    // only once per frame, while preserving every individual engine action.
+    void fast_batch() {
+        if(!controller.fast_mode()) return;
+        const auto deadline=SDL_GetTicks()+8;
+        for(unsigned i=0;i<32&&SDL_GetTicks()<deadline;++i) {
+            if(modal!=Modal::none||open_menu||rent_evasion_result||controller.paused()||
+               controller.pause_pending()||controller.waiting_for_card_ack()||controller.waiting_for_end_ack()||
+               controller.open_transaction()||controller.game().pending_rent_challenge()||
+               controller.game().pending_rent_decision()) break;
+            const auto context=decision_context(controller.game());
+            if(!context||controller.game().player(context->actor).setup.controller==ControllerKind::human) break;
+            tick(0);
+        }
+    }
     [[nodiscard]] std::optional<SDL_Color> dice_edge() const {
         const auto& game=controller.game();
         std::optional<PlayerId> actor;
@@ -777,6 +805,7 @@ struct Shell {
         const auto r=layout.center;
         const float x=r.x+4,y=r.y+4,width=r.w-8;
         ui.outline(r);ui.text(x,y,game.solo_playing()?"SOLO PLAY":"TURN",colors.accent);
+        if(controller.fast_mode()) retro::fit_text(ui,{x+76,y,width-76,10},"FAST",colors.accent,true);
         const float die=std::min({54.0F,width*0.39F,r.h*0.15F});
         const float gap=8;
         const float dice_left=x+(width-2*die-gap)/2;
@@ -884,7 +913,7 @@ struct Shell {
         if(const auto player=retro::draw_players(ui,layout.players,game,appearance)) {
             portfolio_player=player;portfolio_offset=0;show(Modal::portfolio);
         }
-        if(bill&&controller.preferences().financial_animation) {
+        if(bill&&controller.effective_preferences().financial_animation) {
             const auto& players=game.players();
             const auto position=[&](PlayerId id) {
                 const auto it=std::find_if(players.begin(),players.end(),[&](const auto& p){return p.id==id;});
@@ -938,6 +967,7 @@ struct Shell {
             const auto& item=items[row];
             std::string label=ui.has_focus("menu-item"+std::to_string(row))?"> ":"  ";
             label+=item.label;
+            if(item.command==Command::fast_mode) label+=controller.fast_mode()?" [ON]":" [OFF]";
             if(!item.later.empty()) label+=" ["+std::string(item.later)+"]";
             if(ui.button("menu-item"+std::to_string(row),{left+2,32+static_cast<float>(row)*27,width-4,26},
                 label,!(m==0&&row==6)|| (controller.game().solo_playing()&&controller.ready()&&controller.game().can_continue_solo()),item.later.empty()?"":"Available in a later checkpoint")) {menu_action(m,row);break;}
@@ -1485,12 +1515,11 @@ struct Shell {
                 if(ui.checkbox("sound-category-"+std::to_string(i),{x+col*254,y+66+row*31,248,27},retro::cue_names[i],enabled))
                     settings.gameplay.sound_mask=enabled?settings.gameplay.sound_mask|mask:settings.gameplay.sound_mask&~mask;
             }
-            effects.configure(settings.gameplay);
         } else if(modal==Modal::animation) {
             (void)ui.checkbox("animations",{x,y,480,24},"Animate token movement",settings.gameplay.animations);
             (void)ui.checkbox("dice-animation",{x,y+40,480,24},"Animate dice roll",settings.gameplay.dice_animation);
             (void)ui.checkbox("financial-animation",{x,y+80,480,24},"Animate rent payments",settings.gameplay.financial_animation);
-            ui.text(x,y+124,"Card reading always requires acknowledgment.",retro::muted);
+            ui.text(x,y+124,"Human card reading requires acknowledgment.",retro::muted);
         } else if(modal==Modal::pacing) {
             const std::vector<std::string> speeds{"Very fast","Fast","Normal","Slow","Very slow"};
             auto speed=static_cast<std::size_t>(settings.gameplay.speed);
@@ -1502,7 +1531,9 @@ struct Shell {
             ui.text(x,y+140,"AI decision delay (ms; 0 = instant)");
             int ai_delay=static_cast<int>(settings.gameplay.ai_delay_ms);
             if(ui.numeric("ai-delay",{x,y+162,248,30},ai_delay,0,5000,250)) settings.gameplay.ai_delay_ms=static_cast<unsigned>(ai_delay);
-            ui.text(x,y+207,"These settings do not change game rules.",retro::muted);
+            bool fast=controller.fast_mode();
+            if(ui.checkbox("fast-mode",{x,y+204,490,24},"Fast Mode (continuous AI play)",fast)) toggle_fast_mode();
+            ui.text(x,y+236,"Temporarily overrides animations, sound and delays.",retro::muted);
         } else if(modal==Modal::shortcuts) {
             std::vector<std::string> rows;
             for(std::size_t i=0;i<retro::command_count;++i)
@@ -1527,6 +1558,7 @@ struct Shell {
         } else ui.text(x,y,notice,retro::ink,63);
         if(ui.button("close-dialog",{r.x+r.w-120,r.y+r.h-43,100,30},"Close")) close();
         controller.set_preferences(settings.gameplay);
+        effects.configure(controller.effective_preferences());
     }
     void draw_card_acknowledgment() {
         if(!controller.waiting_for_card_ack()||!card_view) return;
@@ -1709,6 +1741,27 @@ void toolkit_smoke(Shell& shell) {
     click.button.y=68;
     frame(&click,[&] {check(ui.dropdown("test-dropdown",{10,10,140,28},choices,selected),"Dropdown mouse selection");});
     check(selected==1,"Incorrect dropdown selection");
+    // Controls both before and after the dropdown must not intercept its
+    // expanded rows, and later drawing must not overpaint the popup.
+    const auto overlapped=[&] {
+        check(!ui.button("under-before",{10,38,140,66},"Under before"),"Earlier control intercepted dropdown");
+        (void)ui.dropdown("test-dropdown",{10,10,140,28},choices,selected);
+        check(!ui.button("under-after",{10,38,140,66},"Under after"),"Later control intercepted dropdown");
+        ui.fill({10,38,140,66},{255,0,255,255});
+    };
+    click.button.y=20;frame(&click,overlapped);
+    {
+        std::unique_ptr<SDL_Surface,decltype(&SDL_DestroySurface)> surface(
+            SDL_RenderReadPixels(shell.renderer,nullptr),SDL_DestroySurface);
+        require(surface!=nullptr);
+        Uint8 red{},green{},blue{},alpha{};
+        const int px=static_cast<int>(120.0F*static_cast<float>(surface->w)/static_cast<float>(shell.canvas.width));
+        const int py=static_cast<int>(45.0F*static_cast<float>(surface->h)/static_cast<float>(shell.canvas.height));
+        require(SDL_ReadSurfacePixel(surface.get(),px,py,&red,&green,&blue,&alpha));
+        check(red==retro::panel.r&&green==retro::panel.g&&blue==retro::panel.b,"Dropdown popup was overpainted");
+    }
+    click.button.y=45;frame(&click,overlapped);
+    check(selected==0,"Overlapping dropdown row was not selected");
     std::size_t offset=0;
     key.key.key=SDLK_TAB;
     frame(nullptr,[&] {(void)ui.button("one",{10,10,140,28},"One");(void)ui.button("two",{10,42,140,28},"Two");});
@@ -2477,6 +2530,27 @@ void card_log_smoke(Shell& shell) {
     shell.restart();
 }
 
+void fast_mode_smoke(Shell& shell) {
+    shell.close();
+    SetupRules rules;rules.starting_cash=20000;
+    GameState game(make_us_board(),rules,{{"AI 1",ControllerKind::predefined_ai,"normal"},
+        {"AI 2",ControllerKind::predefined_ai,"normal"}},123);
+    shell.controller.replace_game(std::move(game));shell.clear_presentation("Fast Mode test");
+    const auto original=shell.controller.preferences();
+    shell.command(Command::fast_mode);
+    check(shell.controller.fast_mode(),"Fast Mode toggle failed");
+    for(unsigned i=0;i<200&&shell.controller.game().completed_moves()<10;++i) shell.fast_batch();
+    check(shell.controller.game().completed_moves()>=10,"Fast Mode stalled on AI play");
+    shell.command(Command::pause);
+    const auto moves=shell.controller.game().completed_moves();
+    shell.fast_batch();
+    check(shell.controller.game().completed_moves()==moves,"Fast Mode ignored pause request");
+    shell.command(Command::pause);
+    shell.command(Command::fast_mode);
+    check(!shell.controller.fast_mode()&&shell.controller.preferences().sound==original.sound&&
+        shell.controller.preferences().ai_delay_ms==original.ai_delay_ms,"Fast Mode lost previous preferences");
+    shell.restart();
+}
 void victory_smoke(Shell& shell) {
     const auto fixture=[] {
         GameState g(make_us_board(),{},{{"Loser",ControllerKind::human,{}},{"Winner",ControllerKind::human,{}}},42);
@@ -2794,6 +2868,7 @@ int run(bool smoke) {
         card_log_smoke(shell);
         setup_smoke(shell);
         victory_smoke(shell);
+        fast_mode_smoke(shell);
         std::cout<<"SDL3 foundation smoke OK\n";return 0;
     }
     auto last=SDL_GetTicks();
@@ -2832,6 +2907,7 @@ int run(bool smoke) {
             if(old_scale!=shell.settings.scale) shell.resize();
         }
         if(shell.running) {
+            shell.fast_batch();
             shell.resize_if_needed();
             shell.draw();
         }
