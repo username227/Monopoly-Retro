@@ -217,6 +217,30 @@ void Controller::apply_rule_changes(const SetupRules& desired,const RuleChangePr
     game_.apply_rule_changes(desired,confirmed);
     if(game_.phase()==P::finished) paused_=pause_requested_=false;
 }
+void Controller::apply_advanced(const AdvancedEdit& edit) {
+    if(!can_edit_rules()) throw std::logic_error("Wait for a safe pre-roll boundary");
+    if(!game_.advanced_controls_enabled()) throw std::logic_error("Advanced Game Controls were not authorized at setup");
+    switch(edit.action) {
+    case AdvancedAction::cash: game_.advanced_set_cash(edit.player,edit.cash);break;
+    case AdvancedAction::relocate: game_.advanced_relocate(edit.player,edit.space);break;
+    case AdvancedAction::next_throw: game_.advanced_set_next_throw(edit.player,edit.roll);break;
+    case AdvancedAction::luck: game_.advanced_set_luck(edit.player,edit.luck);break;
+    case AdvancedAction::difficulty: game_.advanced_set_ai_difficulty(edit.player,edit.difficulty);break;
+    case AdvancedAction::controller: game_.advanced_set_controller(edit.player,edit.controller,edit.personality);break;
+    case AdvancedAction::settings: game_.advanced_set_player_settings(edit.player,edit.settings);break;
+    case AdvancedAction::eliminate: game_.advanced_eliminate(edit.player,edit.confirmed);break;
+    case AdvancedAction::first_stalemate: game_.advanced_request_first_stalemate();break;
+    }
+    // Do not leave a completed game blocked behind a host pause.
+    if(game_.phase()==P::finished) paused_=pause_requested_=false;
+}
+void Controller::resign(PlayerId player,bool confirmed) {
+    if(!can_edit_rules() || game_.current_player()!=player ||
+        game_.player(player).setup.controller!=ControllerKind::human)
+        throw std::logic_error("Only the current human player can resign before rolling");
+    game_.resign(player,confirmed);
+    if(game_.phase()==P::finished) paused_=pause_requested_=false;
+}
 void Controller::continue_solo() {
     if(!ready()||end_ack_||transaction_open_||transaction_request_) throw std::logic_error("Wait for the current action to finish");
     game_.continue_solo();paused_=pause_requested_=false;

@@ -89,15 +89,15 @@ struct MenuItem { std::string_view label; std::string_view later; std::optional<
 struct Menu { std::string_view label; std::vector<MenuItem> items; };
 const std::array<Menu,7> menus{{
     {"Game",{{"New Game",{},Command::new_game},{"Continue",{}},{"Load",{},Command::load},
-        {"Save",{},Command::save},{"Save As",{},Command::save_as},{"Quit",{}},{"End solo play",{}},{"Quick Save",{},Command::quick_save},{"Quick Load",{},Command::quick_load}}},
-    {"Rules",{{"Current rules",{}},{"New Game rules",{}},{"Presets",{}},{"Advanced Game Controls","5.4"},{"Edit current rules",{}}}},
-    {"Players",{{"Profiles",{}},{"Portfolios",{}},{"AI configuration","5.4"},{"Controller substitution",{}}}},
+        {"Save",{},Command::save},{"Save As",{},Command::save_as},{"Quit",{}},{"End solo play",{}},{"Quick Save",{},Command::quick_save},{"Quick Load",{},Command::quick_load},{"Resign current player",{}}}},
+    {"Rules",{{"Current rules",{}},{"New Game rules",{}},{"Presets",{}},{"Advanced Game Controls",{}},{"Edit current rules",{}}}},
+    {"Players",{{"Profiles",{}},{"Portfolios",{}},{"AI configuration",{}},{"Controller substitution",{}}}},
     {"Property",{{"Construction",{}},{"Mortgages",{}},{"Trading",{}},{"Property information",{}}}},
     {"Statistics",{{"Current game",{}},{"Historical statistics",{}},{"Game history",{}}}},
     {"Options",{{"Display",{}},{"Sound",{}},{"Animations",{}},{"Pacing",{}},{"Shortcuts",{}},{"Fast Mode",{},Command::fast_mode},{"Autosave",{}}}},
-    {"Help",{{"Rules","5.4"},{"Controls",{},Command::help},{"Cheating mechanics","5.10"},{"About",{}}}}
+    {"Help",{{"Rules",{}},{"Controls",{},Command::help},{"Cheating mechanics",{}},{"About",{}}}}
 }};
-enum class Modal { startup,save_browser,save_confirm,unsaved,none,display,sound,animation,pacing,shortcuts,help,about,notice,portfolio,new_game,current_rules,edit_rules,transaction,trade_response,profiles,substitution,victory,current_statistics,historical_statistics,game_history };
+enum class Modal { startup,save_browser,save_confirm,unsaved,none,display,sound,animation,pacing,shortcuts,help,about,notice,portfolio,new_game,current_rules,edit_rules,transaction,trade_response,profiles,substitution,victory,current_statistics,historical_statistics,game_history,advanced,ai_configuration,cheating_help,resign };
 enum class FileAction { new_game,quit,load,quick_load,continue_game,save,save_as,quick_save };
 // Trade windows occupy only the white board interior, including at the
 // minimum logical canvas. Keep the editing and reviewing controls aligned.
@@ -157,7 +157,10 @@ struct Shell {
     std::optional<Substitution> pending_substitution;
     std::size_t substitute_seat{},substitute_difficulty{1};
     std::string substitute_status;
-    bool pending_rule_editor{};
+    bool pending_rule_editor{},pending_advanced_editor{};
+    std::size_t advanced_seat{},advanced_field{},advanced_choice{};
+    std::string advanced_value,advanced_status;
+    bool advanced_confirm{};
     SetupRules rule_draft;
     std::optional<RuleChangePreview> rule_preview;
     std::size_t rule_category{},rule_selection{},rule_offset{},rule_review_offset{};
@@ -237,7 +240,7 @@ struct Shell {
     void clear_presentation(std::string label) {
         competitive_elapsed.reset();history_attempted=false;victory_offset=0;
         victory_acknowledged=false;message=std::move(label);dice.reset();dice_roller.reset();card_view.reset();rent_evasion_result.reset();card_offset=0;bill.reset();pending_jail_sound.reset();selected_space.reset();portfolio_player.reset();
-        pending_substitution.reset();pending_rule_editor=false;rule_preview.reset();game_log={message};detail_offset=log_offset=portfolio_offset=0;log_follow=true;
+        pending_substitution.reset();pending_rule_editor=pending_advanced_editor=false;rule_preview.reset();game_log={message};detail_offset=log_offset=portfolio_offset=0;log_follow=true;
         selection=action_offset=0;actions.clear();card_text.clear();shown_trade.reset();explained_trade.reset();trade_explanation.clear();bid_context.reset();bid_minimum.reset();bid_space.reset();bid_text.clear();finance_message.clear();bankruptcy_confirmation.reset();close();
     }
     void restart() {
@@ -409,13 +412,19 @@ struct Shell {
         else if(menu==0 && row==5) request_file(FileAction::quit);
         else if(menu==0 && row==1) {if(!started) request_file(FileAction::continue_game);}
         else if(menu==0 && row==6) {if(controller.game().solo_playing()&&controller.ready()&&controller.game().can_continue_solo()) show(Modal::victory);else {notice="End solo play at the next pre-roll boundary.";show(Modal::notice);}}
+        else if(menu==0&&row==9) {
+            if(can_resign()) show(Modal::resign);
+            else {notice="Only the current human player can resign before rolling.";show(Modal::notice);}
+        }
         else if(menu==1&&row==0) show(Modal::current_rules);
+        else if(menu==1&&row==3) request_advanced_editor();
         else if(menu==1&&row==4) request_rule_editor();
         else if(menu==1&&(row==1||row==2)) request_file(FileAction::new_game);
         else if(menu==2 && row==0) {
             setup.open_profiles();
             show(Modal::profiles);
-        } else if(menu==2 && row==3) {
+        } else if(menu==2 && row==2) show(Modal::ai_configuration);
+        else if(menu==2 && row==3) {
             substitute_seat=0;substitute_difficulty=1;substitute_status.clear();show(Modal::substitution);
         } else if(menu==2 && row==1) {
             portfolio_player=controller.game().current_player().value_or(controller.game().players().front().id);
@@ -430,7 +439,9 @@ struct Shell {
         else if(menu==5) {
             constexpr std::array options{Modal::display,Modal::sound,Modal::animation,Modal::pacing,Modal::shortcuts};
             show(options[row]);
-        } else if(menu==6 && row==3) show(Modal::about);
+        } else if(menu==6 && row==0) show(Modal::current_rules);
+        else if(menu==6 && row==2) show(Modal::cheating_help);
+        else if(menu==6 && row==3) show(Modal::about);
     }
     bool auction_screen() const {
         const auto phase=controller.game().phase();
@@ -647,7 +658,7 @@ struct Shell {
             if(result_pending&&!controller.open_transaction()) controller.close_transaction();
             if(modal==Modal::none&&!open_menu&&!result_pending) apply_pending_substitution();
             const auto time_before=controller.game().timer().elapsed_ms;
-            controller.update(elapsed,pending_substitution.has_value()||pending_rule_editor||pending_file.has_value()||result_pending);
+            controller.update(elapsed,pending_substitution.has_value()||pending_rule_editor||pending_advanced_editor||pending_file.has_value()||result_pending);
             if(controller.game().timer().elapsed_ms!=time_before) dirty=true;
             if(controller.open_transaction()) open_transaction_dialog();
         }
@@ -821,6 +832,12 @@ struct Shell {
         if(pending_rule_editor&&modal==Modal::none&&!open_menu&&!rent_evasion_result&&
            (!game.competitive_result()||victory_acknowledged)&&controller.can_edit_rules())
             open_rule_editor();
+        if(pending_advanced_editor&&game.phase()==TurnPhase::finished) {
+            pending_advanced_editor=false;add_log("Advanced editing request cancelled: game ended.");
+        }
+        if(pending_advanced_editor&&modal==Modal::none&&!open_menu&&!rent_evasion_result&&
+           (!game.competitive_result()||victory_acknowledged)&&controller.can_edit_rules())
+            open_advanced_editor();
         refresh_bid();
         if(!debt_screen()) bankruptcy_confirmation.reset();
         if(modal==Modal::transaction&&!controller.open_transaction()) close();
@@ -1035,11 +1052,12 @@ struct Shell {
             std::string label=ui.has_focus("menu-item"+std::to_string(row))?"> ":"  ";
             label+=item.label;
             if(m==1&&row==4&&pending_rule_editor) label="Cancel queued rule editing";
+            if(m==1&&row==3&&pending_advanced_editor) label="Cancel queued advanced editing";
             if(item.command==Command::fast_mode) label+=controller.fast_mode()?" [ON]":" [OFF]";
             if(m==5&&row==6) label+=settings.autosave?" [ON]":" [OFF]";
             if(!item.later.empty()) label+=" ["+std::string(item.later)+"]";
             if(ui.button("menu-item"+std::to_string(row),{left+2,32+static_cast<float>(row)*27,width-4,26},
-                label,!(m==0&&row==6)|| (controller.game().solo_playing()&&controller.ready()&&controller.game().can_continue_solo()),item.later.empty()?"":"Available in a later checkpoint")) {menu_action(m,row);break;}
+                label,(!(m==0&&row==6)|| (controller.game().solo_playing()&&controller.ready()&&controller.game().can_continue_solo()))&&(!(m==0&&row==9)||can_resign()),item.later.empty()?"":"Available in a later checkpoint")) {menu_action(m,row);break;}
         }
     }
     static Money trade_cash(const std::string& value) {
@@ -1852,6 +1870,167 @@ struct Shell {
         ui.set_palette(retro::PaletteMode::dark);
     }
 
+    bool can_resign() const {
+        const auto actor=controller.game().current_player();
+        return controller.can_edit_rules()&&actor&&controller.game().player(*actor).setup.controller==ControllerKind::human;
+    }
+    static const std::vector<std::string>& advanced_fields() {
+        static const std::vector<std::string> fields{
+            "Cash","Relocate (no landing effect)","Next throw (e.g. 3+4)","Luck (-100 to 100)",
+            "AI difficulty","Controller / personality","Never sell (0/1)","Sell willingness (%)",
+            "Observant (%)","Cheat probability (%)","Remaining cheat attempts","Stupid policy (0/1)",
+            "Auto-unmortgage (0/1)","Luck candidates (1-20)","Luck uses (or unlimited)",
+            "Eliminate player","Request first stalemate intervention","Export diagnostic log"};
+        return fields;
+    }
+    std::vector<PlayerId> advanced_players() const {
+        std::vector<PlayerId> ids;
+        for(const auto& p:controller.game().players()) if(p.active) ids.push_back(p.id);
+        return ids;
+    }
+    void refresh_advanced_value() {
+        const auto ids=advanced_players();
+        if(ids.empty()) return;
+        advanced_seat=std::min(advanced_seat,ids.size()-1);
+        const auto& p=controller.game().player(ids[advanced_seat]);
+        const auto& a=p.advanced;
+        advanced_value.clear();advanced_choice=0;advanced_confirm=false;advanced_status.clear();
+        switch(advanced_field) {
+        case 0: advanced_value=std::to_string(p.cash);break;
+        case 1: advanced_choice=controller.game().board().position_of(p.location);break;
+        case 2: if(p.next_throw) advanced_value=std::to_string(p.next_throw->first)+"+"+std::to_string(p.next_throw->second);break;
+        case 3: advanced_value=std::to_string(signed_luck(a));break;
+        case 4: if(p.personality) advanced_choice=static_cast<std::size_t>(p.personality->difficulty);break;
+        case 5:
+            if(p.setup.controller==ControllerKind::random_ai) advanced_choice=1;
+            else if(p.setup.controller==ControllerKind::predefined_ai) {
+                const std::array<std::string_view,4> ids_for_profile{"easy","normal","hard","stupid"};
+                const auto it=std::find(ids_for_profile.begin(),ids_for_profile.end(),p.setup.personality_id.value_or(""));
+                advanced_choice=it==ids_for_profile.end()?1:static_cast<std::size_t>(it-ids_for_profile.begin())+2;
+            }
+            break;
+        case 6: advanced_value=std::to_string(a.never_sell);break;
+        case 7: advanced_value=std::to_string(a.sell_willingness);break;
+        case 8: advanced_value=std::to_string(a.observant);break;
+        case 9: advanced_value=std::to_string(a.cheat_probability);break;
+        case 10: advanced_value=std::to_string(a.cheats_left);break;
+        case 11: advanced_value=std::to_string(a.stupid);break;
+        case 12: advanced_value=std::to_string(a.unmortgage);break;
+        case 13: advanced_value=std::to_string(a.luck_candidates);break;
+        case 14: advanced_value=a.luck_activations_remaining?std::to_string(*a.luck_activations_remaining):"unlimited";break;
+        default: break;
+        }
+    }
+    void open_advanced_editor() {
+        pending_advanced_editor=false;advanced_seat=advanced_field=0;refresh_advanced_value();show(Modal::advanced);
+    }
+    void request_advanced_editor() {
+        if(pending_advanced_editor) {pending_advanced_editor=false;add_log("Queued advanced editing cancelled.");close();return;}
+        if(!controller.game().advanced_controls_enabled()||controller.game().phase()==TurnPhase::finished) {
+            notice="Advanced Game Controls require setup authorization and a live game.";show(Modal::notice);return;
+        }
+        if(controller.can_edit_rules()&&(!controller.game().competitive_result()||victory_acknowledged)) {open_advanced_editor();return;}
+        pending_advanced_editor=true;close();add_log("Advanced editor queued for the next pre-roll boundary.");
+    }
+    static Money advanced_number(std::string_view v,Money low,Money high) {
+        Money n{};const auto res=std::from_chars(v.data(),v.data()+v.size(),n);
+        if(res.ec!=std::errc{}||res.ptr!=v.data()+v.size()||n<low||n>high)
+            throw std::invalid_argument("Enter a valid value within the permitted range.");
+        return n;
+    }
+    void apply_advanced_field() {
+        try {
+            if(!controller.can_edit_rules()||!controller.game().advanced_controls_enabled())
+                throw std::logic_error("Wait for an authorized pre-roll boundary.");
+            const auto id=advanced_players().at(advanced_seat);
+            const auto& player=controller.game().player(id);
+            AdvancedEdit edit;edit.player=id;edit.settings=player.advanced;
+            const auto n=[&](Money low,Money high){return advanced_number(advanced_value,low,high);};
+            const auto u=[&](Money low,Money high){return static_cast<std::uint32_t>(n(low,high));};
+            switch(advanced_field) {
+            case 0: edit.action=AdvancedAction::cash;edit.cash=n(0,std::numeric_limits<Money>::max());break;
+            case 1: edit.action=AdvancedAction::relocate;edit.space=controller.game().board().at_position(advanced_choice).id;break;
+            case 2: {
+                edit.action=AdvancedAction::next_throw;
+                if(!advanced_value.empty()) {
+                    const auto pos=advanced_value.find('+');
+                    if(pos==std::string::npos) throw std::invalid_argument("Enter two dice separated by +, or leave blank to clear.");
+                    const auto sides=controller.game().rules().dice_sides;
+                    edit.roll=DiceRoll{static_cast<std::uint32_t>(advanced_number(std::string_view(advanced_value).substr(0,pos),1,sides)),
+                        static_cast<std::uint32_t>(advanced_number(std::string_view(advanced_value).substr(pos+1),1,sides))};
+                }
+                break;
+            }
+            case 3: edit.action=AdvancedAction::luck;edit.luck=static_cast<int>(n(-100,100));break;
+            case 4: edit.action=AdvancedAction::difficulty;edit.difficulty=static_cast<AiDifficulty>(advanced_choice);break;
+            case 5: {
+                edit.action=AdvancedAction::controller;
+                edit.controller=advanced_choice==0?ControllerKind::human:advanced_choice==1?ControllerKind::random_ai:ControllerKind::predefined_ai;
+                const std::array<std::string,4> profiles{"easy","normal","hard","stupid"};
+                if(advanced_choice>=2) edit.personality=profiles.at(advanced_choice-2);
+                break;
+            }
+            case 15: edit.action=AdvancedAction::eliminate;edit.confirmed=advanced_confirm;
+                if(!advanced_confirm) {advanced_confirm=true;advanced_status="Confirm permanent elimination of this player.";return;}break;
+            case 16: edit.action=AdvancedAction::first_stalemate;
+                if(!advanced_confirm) {advanced_confirm=true;advanced_status="Confirm request for the intervention.";return;}
+                break;
+            case 17: {
+                if(controller.game().diagnostic_events().empty()) throw std::logic_error("No diagnostic events recorded.");
+                std::filesystem::create_directories(save_root);
+                auto path=save_root/("diagnostic-"+std::to_string(controller.game().initial_seed())+".log");
+                for(unsigned i=1;std::filesystem::exists(path);++i)
+                    path=save_root/("diagnostic-"+std::to_string(controller.game().initial_seed())+"-"+std::to_string(i)+".log");
+                const auto result=controller.game().append_diagnostics(path,0);
+                if(result.error) throw std::runtime_error(*result.error);
+                advanced_status="Exported: "+path.filename().string();return;
+            }
+            default:
+                edit.action=AdvancedAction::settings;
+                switch(advanced_field) {
+                case 6: edit.settings.never_sell=n(0,1)!=0;break;
+                case 7: edit.settings.sell_willingness=u(0,100);break;
+                case 8: edit.settings.observant=u(0,99);break;
+                case 9: edit.settings.cheat_probability=u(0,100);break;
+                case 10: edit.settings.cheats_left=static_cast<std::uint64_t>(n(0,std::numeric_limits<Money>::max()));break;
+                case 11: edit.settings.stupid=n(0,1)!=0;break;
+                case 12: edit.settings.unmortgage=n(0,1)!=0;break;
+                case 13: edit.settings.luck_candidates=u(1,20);break;
+                case 14:
+                    if(advanced_value=="unlimited") edit.settings.luck_activations_remaining.reset();
+                    else edit.settings.luck_activations_remaining=static_cast<std::uint64_t>(n(0,std::numeric_limits<Money>::max()));
+                    break;
+                default: throw std::logic_error("Unknown advanced field");
+                }
+            }
+            controller.apply_advanced(edit);dirty=true;auto_due=true;
+            add_log("Advanced control applied: "+advanced_fields().at(advanced_field));
+            if(!controller.can_edit_rules()) {close();return;}
+            refresh_advanced_value();advanced_status="Applied.";
+        } catch(const std::exception& e) {advanced_confirm=false;advanced_status=e.what();}
+    }
+    void draw_advanced(const SDL_FRect& r) {
+        const float x=r.x+20,y=r.y+48;
+        std::vector<std::string> names;
+        for(const auto id:advanced_players()) names.push_back(controller.game().player(id).setup.name);
+        if(names.empty()) {close();return;}
+        if(ui.cycle("advanced-seat",{x,y,512,28},names,advanced_seat)) refresh_advanced_value();
+        if(ui.cycle("advanced-field",{x,y+40,512,28},advanced_fields(),advanced_field)) refresh_advanced_value();
+        if(advanced_field==1) {
+            std::vector<std::string> spaces;
+            for(const auto& space:controller.game().board().spaces()) spaces.push_back(space.name);
+            (void)ui.cycle("advanced-space",{x,y+81,512,28},spaces,advanced_choice);
+        } else if(advanced_field==4) (void)ui.cycle("advanced-level",{x,y+81,512,28},{"Easy","Normal","Hard"},advanced_choice);
+        else if(advanced_field==5) (void)ui.cycle("advanced-controller",{x,y+81,512,28},{"Human","Random AI","Easy","Normal","Hard","Stupid"},advanced_choice);
+        else if(advanced_field<15) (void)ui.entry("advanced-value",{x,y+81,512,28},advanced_value,32);
+        if(advanced_field==2) ui.text(x,y+121,"Blank clears the queued throw.");
+        else if(advanced_field==17) ui.text(x,y+121,"Exports recorded diagnostics into the save directory.");
+        ui.text(x,y+151,"Changes are audited and may affect historical eligibility.");
+        ui.text(x,y+171,"Remaining cheat attempts cannot be replenished.");
+        ui.scroll_panel("advanced-status",{x,y+196,512,61},retro::wrap_lines({advanced_status},512),help_offset);
+        if(ui.button("advanced-apply",{x,y+265,252,28},advanced_confirm?"Confirm":"Apply",controller.can_edit_rules())) apply_advanced_field();
+        if(ui.button("advanced-close",{x+260,y+265,252,28},"Close")) close();
+    }
     void draw_modal() {
         if(modal==Modal::none) return;
         if(modal==Modal::startup||modal==Modal::save_browser||modal==Modal::save_confirm||modal==Modal::unsaved) {draw_files();return;}
@@ -1891,6 +2070,10 @@ struct Shell {
         case Modal::about:title="About";break;case Modal::notice:title="Notice";break;
         case Modal::portfolio:title="Player portfolio";break;
         case Modal::current_rules:title="Current game rules";break;
+        case Modal::advanced:title="Advanced Game Controls";break;
+        case Modal::ai_configuration:title="AI configuration";break;
+        case Modal::cheating_help:title="Rent evasion and detection";break;
+        case Modal::resign:title="Resign current player";break;
         case Modal::edit_rules:return;
         case Modal::transaction:title="Transaction window";break;
         case Modal::profiles:return;
@@ -1901,7 +2084,35 @@ struct Shell {
         case Modal::startup:case Modal::save_browser:case Modal::save_confirm:case Modal::unsaved:case Modal::none:return;
         }
         ui.dialog(r,title);
-        if(modal==Modal::substitution) {
+        if(modal==Modal::advanced) {draw_advanced(r);return;}
+        if(modal==Modal::resign) {
+            if(!can_resign()) {close();return;}
+            const auto actor=*controller.game().current_player();
+            ui.text(x,y,controller.game().player(actor).setup.name+" will leave the game.");
+            ui.text(x,y+30,"Cash, deeds and buildings will return to the bank.");
+            ui.text(x,y+50,"Configured bankruptcy auctions will be honored.");
+            if(ui.button("resign-confirm",{x,y+100,252,28},"Confirm resignation")) {
+                try {controller.resign(actor,true);dirty=true;auto_due=true;add_log("Player resigned.");close();}
+                catch(const std::exception& e) {notice=e.what();show(Modal::notice);}
+                return;
+            }
+        } else if(modal==Modal::ai_configuration) {
+            std::vector<std::string> lines;
+            for(const auto& p:controller.game().players()) {
+                if(p.setup.controller==ControllerKind::human) continue;
+                const std::array<std::string,3> levels{"Easy","Normal","Hard"};
+                lines.push_back(p.setup.name+" : "+(p.setup.controller==ControllerKind::random_ai?"Random":p.setup.personality_id.value_or("Predefined"))+
+                    " / "+(p.personality?levels.at(static_cast<std::size_t>(p.personality->difficulty)):"Unknown")+(p.active?"":" (out)"));
+            }
+            if(lines.empty()) lines.push_back("No computer players.");
+            lines.push_back("");lines.push_back("Advanced policy editing requires authorization at setup.");
+            ui.scroll_panel("ai-configuration",{x,y,512,210},retro::wrap_lines(lines,512),help_offset);
+            if(ui.button("ai-advanced",{x,y+220,512,28},"Advanced Game Controls",controller.game().advanced_controls_enabled()&&controller.game().phase()!=TurnPhase::finished)) {request_advanced_editor();return;}
+        } else if(modal==Modal::cheating_help) {
+            auto lines=retro::rent_evasion_help(controller.game().rules().max_cheat_attempts);
+            lines.insert(lines.begin(),controller.game().rules().cheating_enabled?"Rent evasion is enabled for this game.":"Rent evasion is disabled for this game.");
+            ui.scroll_panel("cheating-help",{x,y,512,263},retro::wrap_lines(lines,512),help_offset);
+        } else if(modal==Modal::substitution) {
             std::vector<PlayerId> ids;std::vector<std::string> names;
             for(const auto& p:controller.game().players()) if(p.active) {
                 ids.push_back(p.id);names.push_back(p.setup.name+(p.setup.controller==ControllerKind::human?" (Human)":" (AI)"));
@@ -2005,8 +2216,17 @@ struct Shell {
                 pending_rule_editor?"Cancel queued rule editing":controller.can_edit_rules()?"Edit current rules":"Edit at next pre-roll",
                 controller.game().phase()!=TurnPhase::finished)) {request_rule_editor();return;}
         } else if(modal==Modal::portfolio && portfolio_player) {
+            std::vector<std::string> names;std::size_t seat=0;
+            const auto& players=controller.game().players();
+            for(std::size_t i=0;i<players.size();++i) {
+                names.push_back(players[i].setup.name);
+                if(players[i].id==*portfolio_player) seat=i;
+            }
+            if(ui.cycle("portfolio-player",{r.x+8,r.y+28,r.w-16,26},names,seat)) {
+                portfolio_player=players.at(seat).id;portfolio_offset=0;
+            }
             const auto lines=retro::portfolio_details(controller.game(),*portfolio_player);
-            const SDL_FRect scroll{r.x+8,r.y+28,r.w-16,r.h-78};
+            const SDL_FRect scroll{r.x+8,r.y+58,r.w-16,r.h-108};
             ui.scroll_panel("portfolio",scroll,retro::wrap_lines(lines,scroll.w),portfolio_offset);
         } else if(modal==Modal::display) {
             ui.text(x,y,"Interface scale (%)");
@@ -2067,7 +2287,7 @@ struct Shell {
         } else if(modal==Modal::about) {
             ui.text(x,y,"MONOPOLY - independent C++ game");
             ui.text(x,y+24,"SDL3 retro interface toolkit");
-            ui.text(x,y+48,"Checkpoint 5.10 - rent evasion and detection.");
+            ui.text(x,y+48,"Phase 5 - graphical integration.");
         } else ui.text(x,y,notice,retro::ink,63);
         if(ui.button("close-dialog",{r.x+r.w-120,r.y+r.h-43,100,30},"Close")) {if(!started) return_from_files();else close();}
         controller.set_preferences(settings.gameplay);
@@ -3155,6 +3375,33 @@ void live_rules_smoke(Shell& shell) {
     check(serialize_game(shell.controller.game())==held,"Game progressed while rule editor was open");
     shell.close();shell.controller.set_fast_mode(false);shell.restart();
 }
+void integration_smoke(Shell& shell) {
+    SetupRules rules;rules.advanced_controls_enabled=true;
+    GameState game(make_us_board(),rules,{{"Human",ControllerKind::human,{}},{"AI",ControllerKind::predefined_ai,"normal"}},42);
+    const auto a=game.players()[0].id,b=game.players()[1].id;
+    game.roll_for_order(a,DiceRoll{5,6});game.roll_for_order(b,DiceRoll{1,2});
+    shell.controller.replace_game(std::move(game));shell.clear_presentation("Integration smoke");
+    shell.menu_action(1,3);check(shell.modal==Modal::advanced,"Advanced controls unavailable");
+    shell.draw();shell.advanced_value="3100";shell.apply_advanced_field();
+    check(shell.controller.game().player(a).cash==3100&&shell.dirty,"Advanced cash edit not applied");
+    const auto original=serialize_game(shell.controller.game());
+    shell.advanced_value="-1";shell.apply_advanced_field();
+    check(serialize_game(shell.controller.game())==original,"Invalid advanced edit changed game");
+    shell.advanced_field=15;shell.refresh_advanced_value();shell.apply_advanced_field();
+    check(shell.advanced_confirm&&serialize_game(shell.controller.game())==original,"Elimination not confirmed");
+    shell.command(Command::cancel);
+    check(serialize_game(shell.controller.game())==original,"Cancel changed game");
+    shell.menu_action(2,2);check(shell.modal==Modal::ai_configuration,"AI configuration unavailable");shell.draw();shell.close();
+    shell.menu_action(6,0);check(shell.modal==Modal::current_rules,"Rules help unavailable");shell.draw();shell.close();
+    shell.menu_action(6,2);check(shell.modal==Modal::cheating_help,"Cheating help unavailable");shell.draw();shell.close();
+    shell.menu_action(0,9);check(shell.modal==Modal::resign,"Resignation unavailable");shell.draw();
+    shell.command(Command::cancel);
+    check(serialize_game(shell.controller.game())==original,"Resign cancel changed game");
+    shell.restart();shell.menu_action(1,3);
+    check(shell.modal==Modal::notice&&!shell.pending_advanced_editor,"Unauthorized advanced editor opened");
+    shell.close();
+}
+
 void save_management_smoke(Shell& shell) {
     const auto root=std::filesystem::temp_directory_path()/("monopoly-save-"+std::to_string(SDL_GetPerformanceCounter()));
     check(std::filesystem::create_directory(root),"Cannot create saves test directory");
@@ -3514,6 +3761,7 @@ int run(bool smoke) {
         victory_smoke(shell);
         fast_mode_smoke(shell);
         live_rules_smoke(shell);
+        integration_smoke(shell);
         save_management_smoke(shell);
         statistics_smoke(shell);
         std::cout<<"SDL3 foundation smoke OK\n";return 0;

@@ -38,8 +38,9 @@ SDL3 is the selected graphical framework, with a custom retro interface toolkit.
 | 5.12.1     | In-game rule configuration                                   |
 | 5.13       | Save management and application persistence                 |
 | 5.14       | Current and historical statistics                           |
-| 5.15       | Comprehensive integration, usability and acceptance testing |
-| 5.16       | Final visual refinement and graphical acceptance             |
+| 5.15       | Functional integration audit and missing control implementation |
+| 5.16       | Final visual implementation and refinement                    |
+| 5.17       | Comprehensive regression, manual acceptance and beta readiness |
 
 The checkpoint numbering and sequencing are proposed here based on our agreed requirements. The functionality itself reflects our discussions.
 
@@ -686,13 +687,13 @@ Controlled, seeded simulations remain the primary instrument for evaluating AI d
 
 Checkpoint 5.14 implements live per-seat financial, holding, construction, movement-dice, jail, turn, auction, trade and arrival statistics and a scrollable victory summary. Native save v17 appends activity counters and setup customization flags; earlier saves retain their previous finance and arrival counters and explicitly mark missing activity as partial. Graphical envelope v2 preserves competitive duration independently of subsequent solo play. History is recorded outside manual and automatic saves, as checksummed native snapshots, once per initial game seed (including old saves). The first competitive outcome wins even if an earlier save is replayed into another result; explicitly replayed seeds intentionally share a lineage. History is grouped by human participation, intervention and board/currency, with ordinary human games selected initially. Guest seats, switched controllers and customized AI are excluded from aggregate records; distinct randomized difficulties are tracked in aggregate. Advanced permission alone, cosmetic color edits, diagnostic logging and solo continuation do not classify a game as intervened. Policy edits are sticky in the competitive audit prefix, and post-victory edits cannot modify classification. Older inexact competitive results are visible in a separate non-aggregate legacy category. Publication uses a staged file and an atomic no-replace hard link, requiring a history filesystem supporting hard links; errors are reported in the game log. Historical results and profiles are local, not shared between machines.
 
-## **5.15 — Comprehensive integration, usability and acceptance testing**
+## **5.15 — Functional integration audit and missing control implementation**
 
 Phase 5 is not complete merely because the graphical application can display a board and play a basic game.
 
 Every existing game function must be accessible through the graphical interface, and all new engine functionality must be independently tested.
 
-### **Functional acceptance**
+### **Functional integration inventory**
 
 | Area         | Acceptance requirement                                           |
 | ------------ | ---------------------------------------------------------------- |
@@ -706,6 +707,8 @@ Every existing game function must be accessible through the graphical interface,
 | Debt         | Complete financial recovery and bankruptcy handling              |
 | Cheating     | Disclosed mechanics, concealed attempts and immediate challenges |
 | Substitution | Human and AI controller changes without advanced authorization   |
+| Advanced     | Authorized and audited pre-roll edits, manual intervention, diagnostic export and ordinary confirmed resignation |
+| Help         | Working rules, AI configuration and rent-evasion documentation |
 | Solo play    | Continued gameplay following competitive victory                 |
 | Saves        | Accurate restoration of ordinary, pending and solo gameplay      |
 | Statistics   | Correct classification and duplicate prevention                  |
@@ -713,19 +716,9 @@ Every existing game function must be accessible through the graphical interface,
 | Sound        | Configurable retro effects without background music              |
 | Performance  | Fast, responsive gameplay without unnecessary delays             |
 
-### **Regression and stress testing**
+Close missing functional routes and run targeted regressions plus the four CI configurations at this checkpoint. Do not treat this as final manual acceptance: visual implementation remains in 5.16, followed by comprehensive testing in 5.17.
 
-Retain all existing engine tests and add targeted coverage for new functionality.
-
-Testing must include deterministic AI simulations, graphical controller state transitions, repeated keyboard input, transaction timing, save migrations, timed cheating decisions, controller substitution, historical statistics eligibility and extended solo games.
-
-Particular attention must be given to exceptionally large cash balances, financial overflow protection and long-running games without artificial move limits.
-
-All four existing Linux and Windows Debug and Release CI configurations must pass.
-
-Manual graphical acceptance testing is also required because automated engine tests alone cannot establish graphical usability or gameplay responsiveness.
-
-## **5.16 — Final visual refinement and graphical acceptance**
+## **5.16 — Final visual implementation and refinement**
 
 After all functional integration work in 5.15, perform a dedicated visual
 checkpoint on the complete graphical game, not just the initial board mockup.
@@ -741,6 +734,9 @@ issues before considering Phase 5 complete.
   GO, railroads, utilities, Chance, Community Chest and tax spaces. Keep labels,
   token placement, ownership and building graphics readable; defer this artwork
   until this final visual checkpoint.
+- Try a vertical Jail / Just Visiting divider, subject to readable labels and
+  tokens. Use orange Chance and yellow Community Chest card treatments, with
+  space for independently designed illustrations; no commercial artwork.
 - Center and setup: preserve the approved light background, dark text,
   hierarchy, dice, information panels, and controls; use the same treatment
   consistently on all relevant New Game pages. Ensure panel contents fit
@@ -762,8 +758,26 @@ issues before considering Phase 5 complete.
   spacing/proportions. Add suitable automated geometry/rendering regressions
   and rerun all four CI configurations after the corrections.
 
-Acceptance requires maintainer approval of the final overall appearance,
-not merely successful automated tests.
+Maintainer review of appearance is required; comprehensive acceptance follows in 5.17.
+
+## **5.17 — Comprehensive regression, manual acceptance and beta readiness**
+
+After functional integration and visual refinement, run the complete acceptance
+matrix from 5.15 against the finished graphical interface. Include clean consumer
+builds, all supported screen sizes, both boards and a range of player counts.
+Document known limitations and classify outstanding issues before a beta release.
+
+### **Regression and stress testing**
+
+Retain all existing engine tests and add targeted coverage for new functionality.
+
+Testing must include deterministic AI simulations, graphical controller state transitions, repeated keyboard input, transaction timing, save migrations, timed cheating decisions, controller substitution, historical statistics eligibility and extended solo games.
+
+Particular attention must be given to exceptionally large cash balances, financial overflow protection and long-running games without artificial move limits.
+
+All four existing Linux and Windows Debug and Release CI configurations must pass.
+
+Manual graphical acceptance testing is also required because automated engine tests alone cannot establish graphical usability or gameplay responsiveness.
 
 ## **3. Consolidated engine modification register**
 
@@ -811,7 +825,7 @@ These remain assigned to Phase 6 or later extensions as previously planned.
 
 ## **5. Phase 5 completion gate**
 
-Phase 5 is complete when the project provides a fully playable graphical game with the existing engine's functionality, all agreed graphical controls, the newly specified engine extensions, persistent profiles and statistics, reliable save management, complete regression protection and the final visual acceptance in 5.16.
+Phase 5 is complete when the project provides a fully playable graphical game with the existing engine's functionality, all agreed graphical controls, the newly specified engine extensions, persistent profiles and statistics, reliable save management, complete regression protection and the visual refinement in 5.16 and comprehensive acceptance in 5.17.
 
 The principal measure of success is not simply feature completeness. It is whether the game retains the **speed, responsiveness and simplicity that made the original DOS game enjoyable**, while removing its unnecessary limitations and providing substantially greater flexibility.
 

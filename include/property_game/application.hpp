@@ -92,6 +92,23 @@ struct Event {
 // One authoritative game, no SDL dependency. Each call executes at most one
 // decision. Presentation events must be consumed before another decision;
 // timing is driven by the host's monotonic elapsed milliseconds.
+// Live advanced commands are deliberately narrower than arbitrary GameState mutation.
+enum class AdvancedAction { cash, relocate, next_throw, luck, difficulty, controller,
+    settings, eliminate, first_stalemate };
+struct AdvancedEdit {
+    AdvancedAction action{};
+    PlayerId player{};
+    Money cash{};
+    SpaceId space{};
+    std::optional<DiceRoll> roll{};
+    int luck{};
+    AiDifficulty difficulty{AiDifficulty::normal};
+    ControllerKind controller{ControllerKind::human};
+    std::optional<std::string> personality{};
+    AdvancedPlayerSettings settings{};
+    bool confirmed{};
+};
+
 class Controller {
 public:
     explicit Controller(GameState game, Preferences preferences = {}, TurnFlow flow = TurnFlow::manual);
@@ -108,6 +125,8 @@ public:
     [[nodiscard]] bool can_edit_rules() const noexcept;
     [[nodiscard]] RuleChangePreview preview_rule_changes(const SetupRules& desired) const;
     void apply_rule_changes(const SetupRules& desired,const RuleChangePreview& confirmed);
+    void apply_advanced(const AdvancedEdit& edit);
+    void resign(PlayerId player,bool confirmed);
     void continue_solo();
     void end_solo();
     [[nodiscard]] bool ready() const noexcept;

@@ -971,3 +971,44 @@ TEST_CASE("Persistence gates animation and preserves explicit human end-turn ack
     CHECK_FALSE(app.waiting_for_end_ack());
     CHECK(serialize_game(app.game())==bytes);
 }
+
+TEST_CASE("Live advanced edits require authorization and safe boundaries", "[app][advanced]") {
+    auto ordinary=setup(true);start(ordinary);
+    Controller locked(std::move(ordinary));
+    AdvancedEdit edit;edit.action=AdvancedAction::cash;edit.player=a;edit.cash=2000;
+    const auto original=serialize_game(locked.game());
+    CHECK_THROWS(locked.apply_advanced(edit));
+    CHECK(serialize_game(locked.game())==original);
+    SetupRules rules;rules.advanced_controls_enabled=true;
+    auto game=setup(true,rules);
+    Controller pending(game);
+    CHECK_THROWS(pending.apply_advanced(edit));
+    start(game);
+    Controller app(std::move(game));
+    app.apply_advanced(edit);
+    CHECK(app.game().player(a).cash==2000);
+    CHECK_FALSE(app.game().audit_history().empty());
+    const auto valid=serialize_game(app.game());
+    edit.cash=-1;
+    CHECK_THROWS(app.apply_advanced(edit));
+    CHECK(serialize_game(app.game())==valid);
+    edit.action=AdvancedAction::next_throw;edit.roll=DiceRoll{2,3};
+    app.apply_advanced(edit);
+    CHECK(app.game().player(a).next_throw==edit.roll);
+    edit.action=AdvancedAction::eliminate;edit.player=b;
+    CHECK_THROWS(app.apply_advanced(edit));
+    CHECK(app.game().player(b).active);
+    REQUIRE(app.advance());
+    CHECK_THROWS(app.apply_advanced(edit));
+}
+
+TEST_CASE("Ordinary resignation is current-human only and confirmed", "[app]") {
+    auto game=setup(true);start(game);
+    Controller app(std::move(game));
+    const auto original=serialize_game(app.game());
+    CHECK_THROWS(app.resign(b,true));
+    CHECK_THROWS(app.resign(a,false));
+    CHECK(serialize_game(app.game())==original);
+    app.resign(a,true);
+    CHECK_FALSE(app.game().player(a).active);
+}
