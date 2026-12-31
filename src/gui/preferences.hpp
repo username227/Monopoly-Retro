@@ -22,6 +22,7 @@ struct Settings {
     int width{1280}, height{768}, x{0}, y{0}, scale{100};
     bool positioned{}, fullscreen{}, maximized{}, pinned_menu{};
     bool autosave{true};
+    bool automatic_updates{true};
     property_game::app::Preferences gameplay{property_game::app::Speed::normal,true,true,1000,true,true,1000};
     std::array<Chord,command_count> shortcuts{default_shortcuts()};
     bool bind(Command command,Chord shortcut);

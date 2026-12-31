@@ -2,6 +2,10 @@ cmake_minimum_required(VERSION 3.21)
 project(PropertyTrading VERSION 0.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_EXTENSIONS OFF)
+set(PROPERTY_GAME_VERSION_SUFFIX "-beta.1" CACHE STRING "Release suffix (empty for stable, or -beta.N)")
+if(NOT PROPERTY_GAME_VERSION_SUFFIX MATCHES "^(-beta(\\.[1-9][0-9]*)?)?$")
+    message(FATAL_ERROR "Invalid release suffix")
+endif()
 option(PROPERTY_GAME_WARNINGS_AS_ERRORS "Treat first-party compiler warnings as errors" OFF)
 option(PROPERTY_GAME_FETCH_CATCH2 "Fetch pinned Catch2 if no suitable installation exists" ON)
 
@@ -106,6 +110,17 @@ if(PROPERTY_GAME_BUILD_GUI)
     # SDL_main.h supplies the Windows GUI entry point. Keep the CLI a console app.
     if(WIN32)
         set_target_properties(monopoly-gui PROPERTIES WIN32_EXECUTABLE TRUE)
+        include(FetchContent)
+        set(JSON_BuildTests OFF CACHE INTERNAL "")
+        set(JSON_Install OFF CACHE INTERNAL "")
+        FetchContent_Declare(nlohmann_json
+            GIT_REPOSITORY https://github.com/nlohmann/json.git
+            GIT_TAG v3.11.3
+            GIT_SHALLOW TRUE)
+        FetchContent_MakeAvailable(nlohmann_json)
+        target_sources(monopoly-gui PRIVATE src/gui/windows_update.cpp)
+        target_link_libraries(monopoly-gui PRIVATE nlohmann_json::nlohmann_json winhttp bcrypt advapi32)
+        target_include_directories(monopoly-gui PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
     endif()
     target_link_libraries(monopoly-gui PRIVATE property_game::application SDL3::SDL3)
     property_game_warnings(monopoly-gui)

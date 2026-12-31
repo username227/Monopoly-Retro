@@ -11,6 +11,13 @@
 #include "sound.hpp"
 #include "save_browser.hpp"
 #include "statistics_view.hpp"
+#include "update_version.hpp"
+#ifdef _WIN32
+#include "windows_update.hpp"
+#include "property_game/version.hpp"
+#include <future>
+#include <chrono>
+#endif
 #include <limits>
 #include "property_game/save_game.hpp"
 
@@ -98,7 +105,11 @@ const std::array<Menu,7> menus{{
     {"Property",{{"Construction",{}},{"Mortgages",{}},{"Trading",{}},{"Property information",{}}}},
     {"Statistics",{{"Current game",{}},{"Historical statistics",{}},{"Game history",{}}}},
     {"Options",{{"Display",{}},{"Sound",{}},{"Animations",{}},{"Pacing",{}},{"Shortcuts",{}},{"Fast Mode",{},Command::fast_mode},{"Autosave",{}}}},
-    {"Help",{{"Rules",{}},{"Controls",{},Command::help},{"Cheating mechanics",{}},{"About",{}}}}
+    {"Help",{{"Rules",{}},{"Controls",{},Command::help},{"Cheating mechanics",{}},{"About",{}}
+#ifdef _WIN32
+        ,{"Check for Updates...",{}},{"Toggle automatic updates",{}}
+#endif
+    }}}
 }};
 enum class Modal { startup,save_browser,save_confirm,unsaved,none,display,sound,animation,pacing,shortcuts,help,about,notice,portfolio,new_game,current_rules,edit_rules,transaction,trade_response,profiles,substitution,victory,current_statistics,historical_statistics,game_history,advanced,ai_configuration,cheating_help,resign };
 enum class FileAction { new_game,quit,load,quick_load,continue_game,save,save_as,quick_save };
@@ -130,6 +141,11 @@ struct Shell {
     bool saving{},delete_confirmation{},confirm_from_browser{},dirty{true},auto_due{},auto_failed{};
     std::filesystem::path confirmed_path;
     std::optional<FileAction> pending_file,after_save;
+#ifdef _WIN32
+    std::future<retro::update::Result> update_job;
+    std::optional<retro::update::Result> update_result;
+    bool update_manual{},update_downloading{};
+#endif
     std::uint64_t session_elapsed{},last_auto_move{},last_auto_time{};
     bool auto_final_written{};
     std::optional<std::uint64_t> competitive_elapsed;
@@ -488,6 +504,14 @@ struct Shell {
         } else if(menu==6 && row==0) show(Modal::current_rules);
         else if(menu==6 && row==2) show(Modal::cheating_help);
         else if(menu==6 && row==3) show(Modal::about);
+#ifdef _WIN32
+        else if(menu==6&&row==4) start_update_check(true);
+        else if(menu==6&&row==5) {
+            settings.automatic_updates=!settings.automatic_updates;
+            (void)SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION,"Monopoly Retro",
+                settings.automatic_updates?"Automatic update checks enabled.":"Automatic update checks disabled.",window);
+        }
+#endif
     }
     bool auction_screen() const {
         const auto phase=controller.game().phase();
@@ -1769,6 +1793,82 @@ struct Shell {
     bool safe_file_boundary() const {
         return !started||recovery_mode||(!rent_evasion_result&&controller.persistence_ready());
     }
+#ifdef _WIN32
+    void start_update_check(bool manual) {
+        if(!retro::update::installed_directory()) {
+            if(manual) (void)SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION,"Check for Updates",
+                "Automatic updates require the installed Windows version. Portable copies are not modified.",window);
+            return;
+        }
+        if(update_job.valid()||update_result) {
+            if(manual) (void)SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION,"Check for Updates",
+                "An update check or download is already running.",window);
+            return;
+        }
+        update_manual=manual;update_downloading=false;
+        update_job=std::async(std::launch::async,[] {
+            return retro::update::check(property_game::detail::build_version);
+        });
+    }
+    bool update_confirm(const char* title,const std::string& text,const char* affirmative) {
+        const SDL_MessageBoxButtonData buttons[]={
+            {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT,0,"Later"},
+            {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT,1,affirmative}};
+        const SDL_MessageBoxData dialog{SDL_MESSAGEBOX_INFORMATION,window,title,text.c_str(),2,buttons,nullptr};
+        int selected=0;
+        return SDL_ShowMessageBox(&dialog,&selected)&&selected==1;
+    }
+    // Poll outside rendering and never perform a network operation or show
+    // an update prompt during a mandatory gameplay decision or modal edit.
+    bool poll_updates() {
+        if(update_job.valid()&&update_job.wait_for(std::chrono::seconds(0))==std::future_status::ready)
+            update_result=update_job.get();
+        if(!update_result||!running||pending_file||after_save||open_menu||!safe_file_boundary()||
+           (modal!=Modal::none&&modal!=Modal::startup&&!(modal==Modal::new_game&&!started)))
+            return false;
+        auto result=std::move(*update_result);update_result.reset();
+        if(!result.error.empty()) {
+            if(update_manual||update_downloading)
+                (void)SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,"Update failed",result.error.c_str(),window);
+            return true;
+        }
+        if(!result.offer) {
+            if(update_manual) (void)SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION,"Check for Updates",
+                "No newer compatible release is available.",window);
+            return true;
+        }
+        if(result.installer.empty()) {
+            if(update_confirm("Update available","Monopoly Retro "+result.offer->tag+
+                    " is available. Download the verified Windows installer?","Download")) {
+                update_downloading=true;
+                update_job=std::async(std::launch::async,[offer=*result.offer] {return retro::update::download(offer);});
+            }
+            return true;
+        }
+        const auto clean_download=[&] {std::error_code ec;std::filesystem::remove(result.installer,ec);
+            std::filesystem::remove(result.installer.parent_path(),ec);};
+        const bool save_required=started&&dirty;
+        if(!update_confirm("Install update",save_required?
+            "The installer is verified. Save a recovery copy of the current game, install the update and restart?":
+            "The installer is verified. Install the update and restart Monopoly Retro?",
+            save_required?"Save and install":"Install")) {clean_download();return true;}
+        try {
+            if(save_required) {
+                auto backup=save_root/"manual"/("Before update "+std::to_string(new_game_seed())+".ptgs");
+                if(std::filesystem::exists(backup)) throw SaveError("Recovery save already exists; retry update");
+                write_current(backup);
+                add_log("Recovery game saved before update.");
+            }
+            std::string error;
+            if(!retro::update::launch(result.installer,*result.offer,error)) throw std::runtime_error(error);
+            running=false;
+        } catch(const std::exception& e) {
+            clean_download();
+            (void)SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,"Update not installed",e.what(),window);
+        }
+        return true;
+    }
+#endif
     SavedSession session_snapshot() const {
         SessionPresentation p;
         for(std::size_t i=0;i<p.colors.size();++i) {
@@ -4170,8 +4270,20 @@ int run(bool smoke) {
         save_management_smoke(shell);
         statistics_smoke(shell);
         reliability_smoke(shell);
+        {
+            using namespace retro::update;
+            const auto current=parse_version("0.1.0-beta.1"),later=parse_version("v0.1.0-beta.10"),stable=parse_version("0.1.0");
+            check(current&&later&&stable&&eligible(*current,*later)&&eligible(*later,*stable)&&
+                !eligible(*stable,*later)&&!parse_version("v0.1.0-beta.0"),"Release ordering");
+        }
+#ifdef _WIN32
+        retro::update::test_policy();
+#endif
         std::cout<<"SDL3 foundation smoke OK\n";return 0;
     }
+#ifdef _WIN32
+    if(shell.settings.automatic_updates) shell.start_update_check(false);
+#endif
     auto last=SDL_GetTicks();
     while(shell.running) {
         const auto now=SDL_GetTicks();
@@ -4215,6 +4327,9 @@ int run(bool smoke) {
             shell.resize_if_needed();
             shell.draw();
         }
+#ifdef _WIN32
+        if(shell.poll_updates()) last=SDL_GetTicks();
+#endif
         SDL_Delay(8);
     }
     shell.window_state();

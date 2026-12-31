@@ -39,7 +39,7 @@ jobs:
           set -euo pipefail
           stage="$PWD/package-root"
           DESTDIR="$stage" cmake --install build --config Release --prefix /usr
-          version="$("$stage/usr/bin/monopoly" --version | awk '{print $2}')+git${GITHUB_SHA:0:8}"
+          version="$("$stage/usr/bin/monopoly" --version | awk '{print $2}' | sed 's/-beta/~beta/')+git${GITHUB_SHA:0:8}"
           mkdir -p "$stage/DEBIAN" build/debian artifacts
           printf 'Source: monopoly-retro\nSection: games\nPriority: optional\nMaintainer: Monopoly-Retro project\n\nPackage: monopoly-retro\nArchitecture: any\nDescription: Retro property trading game\n' > build/debian/control
           depends="$(cd build && dpkg-shlibdeps -O -e"$stage/usr/bin/monopoly" -e"$stage/usr/bin/monopoly-gui" -e"$stage/usr/bin/monopoly-simulate" | sed -n 's/^shlibs:Depends=//p')"
@@ -121,7 +121,7 @@ jobs:
             foreach ($image in $images) { $writer.Write([byte[]]$image) }
           } finally { $writer.Dispose() }
           $versionLine = & "$stage/monopoly.exe" --version
-          if ($LASTEXITCODE -ne 0 -or $versionLine -notmatch '^monopoly (\d+\.\d+\.\d+)$') { throw 'Unable to read app version' }
+          if ($LASTEXITCODE -ne 0 -or $versionLine -notmatch '^monopoly (\d+\.\d+\.\d+(?:-beta(?:\.[1-9]\d*)?)?)$') { throw 'Unable to read app version' }
           $version = $Matches[1]
           @"
           [Setup]
@@ -156,6 +156,43 @@ jobs:
 
           [Run]
           Filename: "{app}\monopoly-gui.exe"; Description: "Launch Monopoly Retro"; Flags: nowait postinstall skipifsilent
+          Filename: "{app}\monopoly-gui.exe"; Flags: nowait skipifnotsilent; Check: IsAutoUpdate
+
+          [Code]
+          function OpenProcess(Access: LongWord; Inherit: Boolean; ProcessId: LongWord): THandle;
+            external 'OpenProcess@kernel32.dll stdcall';
+          function WaitForSingleObject(Handle: THandle; Milliseconds: LongWord): LongWord;
+            external 'WaitForSingleObject@kernel32.dll stdcall';
+          function CloseHandle(Handle: THandle): Boolean;
+            external 'CloseHandle@kernel32.dll stdcall';
+          function IsAutoUpdate(): Boolean;
+          begin
+            Result := ExpandConstant('{param:MONOPOLYUPDATE|0}') = '1';
+          end;
+          function InitializeSetup(): Boolean;
+          var
+            Existing, Requested: String;
+            ParentId: Integer;
+            Parent: THandle;
+          begin
+            Result := True;
+            if not IsAutoUpdate() then Exit;
+            Result := False;
+            Requested := ExpandConstant('{param:DIR|}');
+            if not RegQueryStringValue(HKCU64,
+              'Software\Microsoft\Windows\CurrentVersion\Uninstall\io.github.username227.MonopolyRetro_is1',
+              'InstallLocation', Existing) then Exit;
+            if (Requested = '') or (CompareText(RemoveBackslashUnlessRoot(Existing),
+              RemoveBackslashUnlessRoot(Requested)) <> 0) or
+              not FileExists(AddBackslash(Existing) + 'monopoly-gui.exe') then Exit;
+            ParentId := StrToIntDef(ExpandConstant('{param:PARENTPID|0}'), 0);
+            if ParentId <= 0 then Exit;
+            Parent := OpenProcess(1048576, False, ParentId);
+            if Parent <> 0 then begin
+              Result := WaitForSingleObject(Parent, 30000) = 0;
+              CloseHandle(Parent);
+            end else Result := True;
+          end;
           "@ | Set-Content -Encoding utf8 monopoly-retro.iss
           & $iscc monopoly-retro.iss
           if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed' }
@@ -173,6 +210,28 @@ jobs:
           if ($smoke.ExitCode -ne 0) { throw 'Installed GUI smoke failed' }
           & "$installDir/monopoly.exe" --version
           if ($LASTEXITCODE -ne 0) { throw 'Installed CLI smoke failed' }
+          # Reject a mismatched update directory before decompressing files.
+          $exited = Start-Process cmd.exe -ArgumentList '/c','exit' -Wait -PassThru
+          $bad = Start-Process $setup -ArgumentList '/VERYSILENT','/NORESTART','/MONOPOLYUPDATE=1',"/PARENTPID=$($exited.Id)",'/DIR=C:\NonexistentRetroUpdate' -Wait -PassThru
+          if ($bad.ExitCode -eq 0) { throw 'Installer accepted wrong update directory' }
+          # Exercise the upgrade and restart against the actual installed copy.
+          $profileDir = Join-Path $env:APPDATA 'Monopoly/Monopoly'
+          New-Item -ItemType Directory -Force $profileDir | Out-Null
+          $sentinel = Join-Path $profileDir 'monopoly-update-user-data.txt'
+          Set-Content $sentinel 'preserved'
+          $args = @('/SILENT','/NORESTART','/NOCLOSEAPPLICATIONS','/MONOPOLYUPDATE=1',"/PARENTPID=$($exited.Id)",("/DIR="+[char]34+$installDir+[char]34))
+          $upgrade = Start-Process $setup -ArgumentList $args -PassThru
+          if (!$upgrade.WaitForExit(90000) -or $upgrade.ExitCode -ne 0) { throw 'Integrated update failed' }
+          $restarted = $null
+          for ($i = 0; $i -lt 30 -and !$restarted; $i++) {
+            $restarted = Get-Process monopoly-gui -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq "$installDir\monopoly-gui.exe" } | Select-Object -First 1
+            if (!$restarted) { Start-Sleep -Milliseconds 200 }
+          }
+          if (!$restarted) { throw 'Updated GUI was not restarted' }
+          Stop-Process -Id $restarted.Id -Force
+          $restarted.WaitForExit()
+          if ((Get-Content $sentinel) -ne 'preserved') { throw 'Update changed user data' }
+          Get-FileHash -Algorithm SHA256 $setup | ForEach-Object { "$($_.Hash.ToLowerInvariant())  Monopoly-Retro-Setup-x64.exe" } | Set-Content -Encoding ascii "$PWD/artifacts/SHA256SUMS"
           $uninstall = Start-Process "$installDir/unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
           if ($uninstall.ExitCode -ne 0 -or (Test-Path "$installDir/monopoly-gui.exe") -or (Test-Path $shortcut)) { throw 'Uninstall verification failed' }
       - name: Upload Ubuntu Release
@@ -194,5 +253,7 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: Monopoly-Retro-windows-x64-installer
-          path: artifacts/Monopoly-Retro-Setup-x64.exe
+          path: |
+            artifacts/Monopoly-Retro-Setup-x64.exe
+            artifacts/SHA256SUMS
           if-no-files-found: error
