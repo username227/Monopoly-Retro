@@ -100,7 +100,13 @@ SDL_Color card_color(property_game::DeckKind deck) {
     return deck==property_game::DeckKind::chance?SDL_Color{224,130,37,255}:SDL_Color{229,193,40,255};
 }
 float deed_band_size(SDL_FRect cell,bool side) {
-    return side?std::clamp(cell.h*0.60F,18.0F,27.0F):std::clamp(cell.h*0.18F,13.0F,19.0F);
+    if(side) return std::clamp(cell.h*0.75F,22.5F,33.75F);
+    const float previous=std::clamp(cell.h*0.18F,13.0F,19.0F);
+    const float larger=previous*1.25F;
+    // Preserve at least 12 logical units for name wrapping at the minimum
+    // window size, in addition to the existing price and token strips.
+    const float label_budget=cell.h-29.0F-13.0F-7.0F-12.0F;
+    return std::min(larger,std::max(previous,label_budget));
 }
 SDL_FRect deed_art_rect(const BoardLayout& layout,std::size_t position) {
     const bool side=(position>10&&position<20)||(position>30&&position<40);

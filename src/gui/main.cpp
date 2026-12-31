@@ -2778,6 +2778,10 @@ void board_smoke(Shell& shell) {
                 "Enlarged corner artwork overlaps label or tokens");
         }
         const auto icon=retro::deed_art_rect(layout,5);
+        const float old_horizontal_band=std::clamp(horizontal.h*0.18F,13.0F,19.0F);
+        check(icon.w>old_horizontal_band-2&&
+            horizontal.h-retro::deed_band_size(horizontal,false)-29-13-7>=12,
+            "Larger deed artwork must preserve horizontal property name clearance");
         for(const auto position:{5U,12U,15U,25U,28U,35U}) {
             const bool vertical=(position>10&&position<20)||(position>30&&position<40);
             const auto cell=layout.cells[position];

@@ -38,3 +38,10 @@ orientations, instead of sizing each icon independently. Card surfaces, art
 regions, text areas and acknowledgment controls now use coordinated orange or
 yellow palettes with dark text and contrasting borders. Added layout and
 rendered-color regression checks; manual visual review remains required.
+
+Following desktop review, all property color bands grow by up to 25 percent,
+including street, railroad and utility bands. Horizontal growth is bounded at
+the minimum window size to retain the existing price and token regions and
+at least 12 logical units for the name. The common-size railroad and utility
+illustrations therefore grow together rather than shrinking the side icons to
+the earlier horizontal size. Buildings use the same expanded band regions.
