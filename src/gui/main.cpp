@@ -87,14 +87,14 @@ struct Menu { std::string_view label; std::vector<MenuItem> items; };
 const std::array<Menu,7> menus{{
     {"Game",{{"New Game",{},Command::new_game},{"Continue",{}},{"Load","5.13",Command::load},
         {"Save","5.13",Command::save},{"Save As","5.13",Command::save_as},{"Quit",{}},{"End solo play",{}}}},
-    {"Rules",{{"Current rules",{}},{"New Game rules",{}},{"Presets",{}},{"Advanced Game Controls","5.4"}}},
+    {"Rules",{{"Current rules",{}},{"New Game rules",{}},{"Presets",{}},{"Advanced Game Controls","5.4"},{"Edit current rules",{}}}},
     {"Players",{{"Profiles",{}},{"Portfolios",{}},{"AI configuration","5.4"},{"Controller substitution",{}}}},
     {"Property",{{"Construction",{}},{"Mortgages",{}},{"Trading",{}},{"Property information",{}}}},
     {"Statistics",{{"Current game","5.14"},{"Historical statistics","5.14"},{"Game history","5.14"}}},
     {"Options",{{"Display",{}},{"Sound",{}},{"Animations",{}},{"Pacing",{}},{"Shortcuts",{}},{"Fast Mode",{},Command::fast_mode}}},
     {"Help",{{"Rules","5.4"},{"Controls",{},Command::help},{"Cheating mechanics","5.10"},{"About",{}}}}
 }};
-enum class Modal { none,display,sound,animation,pacing,shortcuts,help,about,notice,portfolio,new_game,current_rules,transaction,trade_response,profiles,substitution,victory };
+enum class Modal { none,display,sound,animation,pacing,shortcuts,help,about,notice,portfolio,new_game,current_rules,edit_rules,transaction,trade_response,profiles,substitution,victory };
 // Trade windows occupy only the white board interior, including at the
 // minimum logical canvas. Keep the editing and reviewing controls aligned.
 struct TradeLayout {
@@ -137,6 +137,11 @@ struct Shell {
     std::optional<Substitution> pending_substitution;
     std::size_t substitute_seat{},substitute_difficulty{1};
     std::string substitute_status;
+    bool pending_rule_editor{};
+    SetupRules rule_draft;
+    std::optional<RuleChangePreview> rule_preview;
+    std::size_t rule_category{},rule_selection{},rule_offset{},rule_review_offset{};
+    std::string rule_value,rule_status;
     std::vector<std::string> game_log{"New demo game"};
     std::size_t detail_offset{},log_offset{},portfolio_offset{};
     bool log_follow{true};
@@ -211,7 +216,7 @@ struct Shell {
     }
     void clear_presentation(std::string label) {
         victory_acknowledged=false;message=std::move(label);dice.reset();dice_roller.reset();card_view.reset();rent_evasion_result.reset();card_offset=0;bill.reset();pending_jail_sound.reset();selected_space.reset();portfolio_player.reset();
-        pending_substitution.reset();game_log={message};detail_offset=log_offset=portfolio_offset=0;log_follow=true;
+        pending_substitution.reset();pending_rule_editor=false;rule_preview.reset();game_log={message};detail_offset=log_offset=portfolio_offset=0;log_follow=true;
         selection=action_offset=0;actions.clear();card_text.clear();shown_trade.reset();explained_trade.reset();trade_explanation.clear();bid_context.reset();bid_minimum.reset();bid_space.reset();bid_text.clear();finance_message.clear();bankruptcy_confirmation.reset();close();
     }
     void restart() {
@@ -358,7 +363,7 @@ struct Shell {
     void command(Command c) {
         switch(c) {
         case Command::advance: if(modal==Modal::none&&!open_menu) dispatch(true);break;
-        case Command::cancel: if(modal==Modal::victory) {if(victory_acknowledged) close();}else if(modal==Modal::new_game) cancel_setup();else if(modal==Modal::profiles) {if(!setup.cancel_page(ui)) close();}else if(modal==Modal::trade_response&&counter_draft) show_trade_response();else close();break;
+        case Command::cancel: if(modal==Modal::victory) {if(victory_acknowledged) close();}else if(modal==Modal::edit_rules&&rule_preview) {rule_preview.reset();ui.reset_focus();}else if(modal==Modal::new_game) cancel_setup();else if(modal==Modal::profiles) {if(!setup.cancel_page(ui)) close();}else if(modal==Modal::trade_response&&counter_draft) show_trade_response();else close();break;
         case Command::menu:
             if(modal==Modal::none) {menu_key=!menu_key;open_menu=menu_key?std::optional<std::size_t>{0}:std::nullopt;menu_row=0;ui.reset_focus();if(open_menu) ui.set_focus("menu-item0");}
             break;
@@ -380,6 +385,7 @@ struct Shell {
         else if(menu==0 && row==5) running=false;
         else if(menu==0 && row==6) {if(controller.game().solo_playing()&&controller.ready()&&controller.game().can_continue_solo()) show(Modal::victory);else {notice="End solo play at the next pre-roll boundary.";show(Modal::notice);}}
         else if(menu==1&&row==0) show(Modal::current_rules);
+        else if(menu==1&&row==4) request_rule_editor();
         else if(menu==1&&(row==1||row==2)) open_setup();
         else if(menu==2 && row==0) {
             setup.open_profiles();
@@ -596,7 +602,7 @@ struct Shell {
             const bool result_pending=controller.game().competitive_result().has_value()&&!victory_acknowledged;
             if(result_pending&&!controller.open_transaction()) controller.close_transaction();
             if(modal==Modal::none&&!open_menu&&!result_pending) apply_pending_substitution();
-            controller.update(elapsed,pending_substitution.has_value()||result_pending);
+            controller.update(elapsed,pending_substitution.has_value()||pending_rule_editor||result_pending);
             if(controller.open_transaction()) open_transaction_dialog();
         }
         const auto moving=controller.displayed_token();
@@ -755,6 +761,13 @@ struct Shell {
            (game.phase()==TurnPhase::finished||(game.solo_playing()&&game.phase()==TurnPhase::awaiting_roll))) {
             play(retro::Cue::finish,true);show(Modal::victory);
         }
+        if(pending_rule_editor&&game.phase()==TurnPhase::finished) {
+            pending_rule_editor=false;
+            add_log("Rule editing request cancelled: game ended.");
+        }
+        if(pending_rule_editor&&modal==Modal::none&&!open_menu&&!rent_evasion_result&&
+           (!game.competitive_result()||victory_acknowledged)&&controller.can_edit_rules())
+            open_rule_editor();
         refresh_bid();
         if(!debt_screen()) bankruptcy_confirmation.reset();
         if(modal==Modal::transaction&&!controller.open_transaction()) close();
@@ -967,6 +980,7 @@ struct Shell {
             const auto& item=items[row];
             std::string label=ui.has_focus("menu-item"+std::to_string(row))?"> ":"  ";
             label+=item.label;
+            if(m==1&&row==4&&pending_rule_editor) label="Cancel queued rule editing";
             if(item.command==Command::fast_mode) label+=controller.fast_mode()?" [ON]":" [OFF]";
             if(!item.later.empty()) label+=" ["+std::string(item.later)+"]";
             if(ui.button("menu-item"+std::to_string(row),{left+2,32+static_cast<float>(row)*27,width-4,26},
@@ -1346,9 +1360,136 @@ struct Shell {
             if(ui.button("victory-end",{x+half+8,footer,half,26},"End Game")) answer_victory(false);
         } else if(ui.button("victory-end",{x,footer,width,26},"End Game")) answer_victory(false);
     }
+    static std::vector<std::string> rule_categories() {
+        return {"General & Economic","Property & Construction","Jail & Trading",
+            "Cards & Decks","Game Length & Victory","Special Rules","Advanced Game Controls"};
+    }
+    std::vector<const retro::RuleField*> live_rule_fields() const {
+        std::vector<const retro::RuleField*> fields;
+        for(const auto& f:retro::rule_fields())
+            if(static_cast<std::size_t>(f.category)==rule_category) fields.push_back(&f);
+        return fields;
+    }
+    bool editable_rule(const retro::RuleField& f) const {
+        const auto policy=rule_catalog()[static_cast<std::size_t>(f.id)].policy;
+        return policy!=RuleChangePolicy::setup_only&&
+            (policy!=RuleChangePolicy::advanced_only||controller.game().rules().advanced_controls_enabled);
+    }
+    void refresh_rule_value() {
+        rule_value=live_rule_fields().at(rule_selection)->get(rule_draft);
+    }
+    void open_rule_editor() {
+        pending_rule_editor=false;
+        rule_draft=controller.game().rules();rule_preview.reset();
+        rule_category=rule_selection=rule_offset=rule_review_offset=0;
+        rule_status.clear();refresh_rule_value();show(Modal::edit_rules);
+    }
+    void request_rule_editor() {
+        if(pending_rule_editor) {
+            pending_rule_editor=false;add_log("Queued rule editing cancelled.");close();return;
+        }
+        if(controller.game().phase()==TurnPhase::finished) {
+            notice="The game has ended; rules cannot be changed.";show(Modal::notice);return;
+        }
+        if(controller.can_edit_rules()&&(!controller.game().competitive_result()||victory_acknowledged)) {
+            open_rule_editor();return;
+        }
+        pending_rule_editor=true;close();
+        add_log("Rule editor queued for the next pre-roll boundary.");
+    }
+    bool stage_rule_value() {
+        const auto& f=*live_rule_fields().at(rule_selection);
+        if(!editable_rule(f)) return true;
+        try {
+            auto candidate=rule_draft;
+            f.set(candidate,rule_value);
+            rule_draft=std::move(candidate);
+            rule_status.clear();refresh_rule_value();return true;
+        } catch(const std::exception& e) {rule_status=e.what();return false;}
+    }
+    void review_live_rules() {
+        if(!stage_rule_value()) return;
+        try {
+            auto preview=controller.preview_rule_changes(rule_draft);
+            if(preview.changes.empty()) {rule_status="No rule changes to apply.";return;}
+            rule_preview=std::move(preview);rule_review_offset=0;rule_status.clear();ui.reset_focus();
+        } catch(const std::exception& e) {rule_status=e.what();}
+    }
+    void confirm_live_rules() {
+        if(!rule_preview) return;
+        try {
+            controller.apply_rule_changes(rule_draft,*rule_preview);
+            for(const auto& change:rule_preview->changes) {
+                const auto& fields=retro::rule_fields();
+                const auto it=std::find_if(fields.begin(),fields.end(),[&](const auto& f){return f.id==change.id;});
+                if(it!=fields.end()) add_log("Rule changed: "+it->label+" ("+change.before+" -> "+change.after+")");
+            }
+            rule_preview.reset();actions.clear();selection=action_offset=0;close();
+        } catch(const std::exception& e) {rule_preview.reset();rule_status=e.what();ui.reset_focus();}
+    }
+    void draw_rule_editor() {
+        const auto area=retro::board_layout(canvas).interior;
+        const SDL_FRect r{area.x+5,area.y+5,area.w-10,area.h-10};
+        const float x=r.x+10,w=r.w-20,y=r.y+29,button_y=r.y+r.h-32;
+        ui.set_palette(retro::PaletteMode::light_center);
+        ui.dialog(r,rule_preview?"Confirm rule changes":"Edit current game rules");
+        const auto half=(w-6)/2;
+        if(rule_preview) {
+            std::vector<std::string> rows;
+            for(const auto& change:rule_preview->changes) {
+                const auto& fields=retro::rule_fields();
+                const auto it=std::find_if(fields.begin(),fields.end(),[&](const auto& f){return f.id==change.id;});
+                if(it!=fields.end())
+                    rows.push_back(it->label+": "+it->get(controller.game().rules())+" -> "+it->get(rule_draft));
+            }
+            rows.push_back("");rows.push_back("Changes apply from this point onward.");
+            if(rule_preview->ends_game) rows.push_back("This change ends solo play.");
+            ui.scroll_panel("live-rule-review",{x,y,w,button_y-y-6},retro::wrap_lines(rows,w),rule_review_offset);
+            if(ui.button("live-rule-back",{x,button_y,half,24},"Back")) {rule_preview.reset();ui.reset_focus();}
+            if(ui.button("live-rule-confirm",{x+half+6,button_y,half,24},"Confirm changes")) confirm_live_rules();
+        } else {
+            auto category=rule_category;
+            if(ui.cycle("live-rule-category",{x,y,w,25},rule_categories(),category)) {
+                if(stage_rule_value()) {rule_category=category;rule_selection=rule_offset=0;refresh_rule_value();}
+            }
+            const auto fields=live_rule_fields();
+            std::vector<std::string> rows;
+            for(const auto* f:fields) rows.push_back(f->label+": "+f->get(rule_draft)+
+                (!editable_rule(*f)?" [Locked]":f->get(rule_draft)!=f->get(controller.game().rules())?" *":""));
+            const float edit_y=button_y-91;
+            auto next=rule_selection;
+            if(ui.list("live-rule-fields",{x,y+31,w,edit_y-y-36},rows,next,rule_offset)) {
+                if(stage_rule_value()) {rule_selection=next;refresh_rule_value();}
+            }
+            const auto& f=*fields.at(rule_selection);
+            const bool editable=editable_rule(f);
+            retro::fit_text(ui,{x,edit_y,w,14},f.label,ui.colors().accent);
+            if(!editable) {
+                retro::fit_text(ui,{x,edit_y+16,w,25},f.get(rule_draft)+" - "+
+                    (rule_catalog()[static_cast<std::size_t>(f.id)].policy==RuleChangePolicy::setup_only?
+                    "Locked when the game begins":"Advanced Game Controls required"),ui.colors().ink);
+            } else if(f.choices.empty()) {
+                (void)ui.entry("live-rule-value",{x,edit_y+16,w*0.65F,25},rule_value,24);
+                if(ui.button("live-rule-set",{x+w*0.67F,edit_y+16,w*0.33F,25},"Set value")) (void)stage_rule_value();
+            } else {
+                const auto it=std::find(f.choices.begin(),f.choices.end(),rule_value);
+                auto selected=static_cast<std::size_t>(it-f.choices.begin());
+                if(ui.cycle("live-rule-choice",{x,edit_y+16,w,25},f.choices,selected)) {
+                    rule_value=f.choices.at(selected);(void)stage_rule_value();
+                }
+            }
+            const auto count=changed_rules(controller.game().rules(),rule_draft).size();
+            const auto status=rule_status.empty()?std::to_string(count)+" staged changes; * = changed. Locked rules are read-only.":rule_status;
+            retro::fit_text(ui,{x,edit_y+45,w,40},status,ui.colors().focus);
+            if(ui.button("live-rule-cancel",{x,button_y,half,24},"Cancel")) close();
+            if(ui.button("live-rule-review-button",{x+half+6,button_y,half,24},"Review changes")) review_live_rules();
+        }
+        ui.set_palette(retro::PaletteMode::dark);
+    }
     void draw_modal() {
         if(modal==Modal::none) return;
         if(modal==Modal::victory) {draw_victory();return;}
+        if(modal==Modal::edit_rules) {draw_rule_editor();return;}
         if(modal==Modal::new_game) {
             const auto result=setup.draw(ui,canvas);
             if(result==retro::NewGameScreen::Result::cancel) cancel_setup();
@@ -1382,6 +1523,7 @@ struct Shell {
         case Modal::about:title="About";break;case Modal::notice:title="Not available yet";break;
         case Modal::portfolio:title="Player portfolio";break;
         case Modal::current_rules:title="Current game rules";break;
+        case Modal::edit_rules:return;
         case Modal::transaction:title="Transaction window";break;
         case Modal::profiles:return;
         case Modal::substitution:title="Controller substitution";break;
@@ -1491,6 +1633,9 @@ struct Shell {
                 lines.insert(lines.end(),explanation.begin(),explanation.end());
             }
             ui.scroll_panel("current-rules",{r.x+8,r.y+28,r.w-16,r.h-78},retro::wrap_lines(lines,r.w-16),help_offset);
+            if(ui.button("edit-current-rules",{r.x+20,r.y+r.h-43,390,30},
+                pending_rule_editor?"Cancel queued rule editing":controller.can_edit_rules()?"Edit current rules":"Edit at next pre-roll",
+                controller.game().phase()!=TurnPhase::finished)) {request_rule_editor();return;}
         } else if(modal==Modal::portfolio && portfolio_player) {
             const auto lines=retro::portfolio_details(controller.game(),*portfolio_player);
             const SDL_FRect scroll{r.x+8,r.y+28,r.w-16,r.h-78};
@@ -2574,6 +2719,62 @@ void victory_smoke(Shell& shell) {
     check(shell.controller.game().phase()==TurnPhase::finished&&shell.modal==Modal::none,"End Game did not finish solo play");
     shell.restart();
 }
+void live_rules_smoke(Shell& shell) {
+    shell.close();
+    GameState game(make_us_board(),{},{{"Winner",ControllerKind::human,{}},
+        {"Loser",ControllerKind::human,{}}},42);
+    game.roll_for_order(static_cast<PlayerId>(1),DiceRoll{1,2});
+    game.roll_for_order(static_cast<PlayerId>(2),DiceRoll{5,6});
+    game.resign(static_cast<PlayerId>(2),true);
+    if(!game.solo_playing()) game.continue_solo();
+    shell.controller.replace_game(std::move(game));shell.clear_presentation("Live rules test");
+    shell.victory_acknowledged=true;
+    shell.controller.set_fast_mode(true);
+    const auto original=serialize_game(shell.controller.game());
+    const auto competitive=shell.controller.game().competitive_result();
+    shell.menu_action(1,4);
+    check(shell.modal==Modal::edit_rules,"Rule editor menu did not open");
+    const auto fields=shell.live_rule_fields();
+    check(!shell.editable_rule(*fields.front()),"Setup-only field editable");
+    const auto it=std::find_if(fields.begin(),fields.end(),[](const auto* f){return f->id==RuleId::free_parking_fixed_reward;});
+    check(it!=fields.end(),"Missing parking reward");
+    shell.rule_selection=static_cast<std::size_t>(it-fields.begin());shell.refresh_rule_value();
+    shell.rule_value="5000";shell.review_live_rules();shell.draw();
+    check(shell.rule_preview.has_value(),"Rule review failed");
+    check(serialize_game(shell.controller.game())==original,"Review changed live game");
+    shell.command(Command::cancel);
+    check(shell.modal==Modal::edit_rules&&!shell.rule_preview,"Cancel review did not return to editor");
+    shell.command(Command::cancel);
+    check(shell.modal==Modal::none&&serialize_game(shell.controller.game())==original,"Cancel mutated game");
+    shell.menu_action(1,4);shell.rule_selection=static_cast<std::size_t>(it-fields.begin());
+    shell.refresh_rule_value();shell.rule_value="5000";shell.review_live_rules();
+    const auto area=retro::board_layout(shell.canvas).interior;
+    SDL_Event click{};click.type=SDL_EVENT_MOUSE_BUTTON_DOWN;click.button.button=SDL_BUTTON_LEFT;
+    click.button.x=area.x+area.w-35;click.button.y=area.y+area.h-25;
+    shell.draw(&click);
+    check(shell.modal==Modal::none&&shell.controller.game().rules().free_parking_fixed_reward==5000,
+        "Rule confirmation did not apply");
+    check(shell.controller.game().competitive_result()->outcome.winner==competitive->outcome.winner&&
+        shell.controller.game().competitive_result()->audit_entries==competitive->audit_entries&&shell.controller.fast_mode(),
+        "Rule change altered competitive snapshot or pacing");
+    shell.controller.set_fast_mode(false);
+    // Starting-order decisions must not be interrupted by the editor.
+    shell.restart();shell.menu_action(1,4);
+    check(shell.pending_rule_editor&&shell.modal==Modal::none,"Unsafe edit did not queue");
+    shell.menu_action(1,4);
+    check(!shell.pending_rule_editor,"Queued rule edit not cancellable");
+    GameState ai(make_us_board(),{},{{"AI 1",ControllerKind::predefined_ai,"normal"},
+        {"AI 2",ControllerKind::predefined_ai,"normal"}},42);
+    shell.controller.replace_game(std::move(ai));shell.clear_presentation("Queued edit");
+    shell.controller.set_fast_mode(true);shell.menu_action(1,4);
+    for(unsigned i=0;i<100&&shell.modal==Modal::none;++i) shell.fast_batch();
+    check(shell.modal==Modal::edit_rules&&shell.controller.can_edit_rules()&&!shell.pending_rule_editor,
+        "Fast Mode did not stop at a safe pre-roll boundary");
+    const auto held=serialize_game(shell.controller.game());
+    shell.fast_batch();shell.tick(1000);
+    check(serialize_game(shell.controller.game())==held,"Game progressed while rule editor was open");
+    shell.close();shell.controller.set_fast_mode(false);shell.restart();
+}
 void setup_smoke(Shell& shell) {
     // Every stable engine rule ID is represented by the setup editor.
     for(const auto& descriptor:rule_catalog()) check(std::any_of(retro::rule_fields().begin(),retro::rule_fields().end(),
@@ -2869,6 +3070,7 @@ int run(bool smoke) {
         setup_smoke(shell);
         victory_smoke(shell);
         fast_mode_smoke(shell);
+        live_rules_smoke(shell);
         std::cout<<"SDL3 foundation smoke OK\n";return 0;
     }
     auto last=SDL_GetTicks();

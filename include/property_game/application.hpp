@@ -103,6 +103,9 @@ public:
     [[nodiscard]] Preferences effective_preferences() const noexcept;
     void replace_game(GameState game);
     void substitute_controller(PlayerId id,ControllerKind kind,AiDifficulty difficulty);
+    [[nodiscard]] bool can_edit_rules() const noexcept;
+    [[nodiscard]] RuleChangePreview preview_rule_changes(const SetupRules& desired) const;
+    void apply_rule_changes(const SetupRules& desired,const RuleChangePreview& confirmed);
     void continue_solo();
     void end_solo();
     [[nodiscard]] bool ready() const noexcept;

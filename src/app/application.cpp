@@ -180,6 +180,19 @@ void Controller::substitute_controller(PlayerId id,ControllerKind kind,AiDifficu
         throw std::logic_error("Wait for the current action to finish");
     game_.substitute_controller(id,kind,difficulty);
 }
+bool Controller::can_edit_rules() const noexcept {
+    return ready() && !end_ack_ && !transaction_open_ && !transaction_request_ &&
+        game_.phase()==P::awaiting_roll && game_.current_player().has_value();
+}
+RuleChangePreview Controller::preview_rule_changes(const SetupRules& desired) const {
+    if(!can_edit_rules()) throw std::logic_error("Wait for a safe pre-roll boundary");
+    return game_.preview_rule_changes(desired);
+}
+void Controller::apply_rule_changes(const SetupRules& desired,const RuleChangePreview& confirmed) {
+    if(!can_edit_rules()) throw std::logic_error("Wait for a safe pre-roll boundary");
+    game_.apply_rule_changes(desired,confirmed);
+    if(game_.phase()==P::finished) paused_=pause_requested_=false;
+}
 void Controller::continue_solo() {
     if(!ready()||end_ack_||transaction_open_||transaction_request_) throw std::logic_error("Wait for the current action to finish");
     game_.continue_solo();paused_=pause_requested_=false;

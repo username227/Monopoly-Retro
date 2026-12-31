@@ -891,3 +891,59 @@ TEST_CASE("Continuous AI play has no artificial delays and preserves seeded deci
     const auto paused=serialize_game(app.game());app.update(0);
     CHECK(serialize_game(app.game())==paused);
 }
+
+TEST_CASE("Live rule changes preserve host state and require a safe confirmed boundary","[app][rule_changes]") {
+    auto g=setup();start(g);
+    Controller app(std::move(g),{},TurnFlow::interactive);
+    app.set_fast_mode(true);
+    app.request_pause(true);
+    REQUIRE(app.can_edit_rules());
+    auto desired=app.game().rules();desired.free_parking_fixed_reward=5000;
+    const auto before=serialize_game(app.game());
+    const auto preview=app.preview_rule_changes(desired);
+    CHECK(serialize_game(app.game())==before);
+    auto locked=desired;locked.starting_cash=9999;
+    CHECK_THROWS(app.preview_rule_changes(locked));
+    app.apply_rule_changes(desired,preview);
+    CHECK(app.game().rules().free_parking_fixed_reward==5000);
+    CHECK(app.paused());
+    CHECK(app.fast_mode());
+    CHECK(app.game().audit_history().back().kind==AuditKind::rule_change);
+    CHECK_THROWS(app.apply_rule_changes(desired,preview));
+    app.request_transaction(TransactionKind::mortgage);
+    CHECK_FALSE(app.can_edit_rules());
+    CHECK_THROWS(app.preview_rule_changes(desired));
+    app.close_transaction();
+    app.request_pause(false);
+    REQUIRE(app.submit(*decision_context(app.game()),{DecisionKind::roll_movement}));
+    CHECK_FALSE(app.can_edit_rules());
+    CHECK_THROWS(app.apply_rule_changes(desired,preview));
+}
+
+TEST_CASE("A confirmed parking reward edit after victory keeps the competitive snapshot","[app][rule_changes]") {
+    auto g=setup();g.roll_for_order(a,DiceRoll{1,2});g.roll_for_order(b,DiceRoll{5,6});g.resign(b,true);
+    if(!g.solo_playing()) g.continue_solo();
+    Controller app(std::move(g));
+    REQUIRE(app.game().competitive_result());
+    REQUIRE(app.can_edit_rules());
+    const auto result=app.game().competitive_result();
+    auto desired=app.game().rules();desired.free_parking_fixed_reward=5000;
+    app.apply_rule_changes(desired,app.preview_rule_changes(desired));
+    CHECK(app.game().solo_playing());
+    CHECK(app.game().competitive_result()->outcome.winner==result->outcome.winner);
+    CHECK(app.game().competitive_result()->completed_moves==result->completed_moves);
+    CHECK(app.game().competitive_result()->audit_entries==result->audit_entries);
+    CHECK(app.game().competitive_result()->seats.front().cash==result->seats.front().cash);
+    CHECK(app.game().rules().free_parking_fixed_reward==5000);
+    const auto restored=deserialize_game(serialize_game(app.game()));
+    CHECK(restored.rules().free_parking_fixed_reward==5000);
+    CHECK(restored.competitive_result()->outcome.winner==result->outcome.winner);
+    CHECK(restored.competitive_result()->seats.front().cash==result->seats.front().cash);
+    auto solo=restored;
+    solo.roll_movement(a,DiceRoll{6,6});
+    solo.purchase_landing(a,solo.preview_purchase(a));
+    const auto cash=solo.player(a).cash;
+    solo.roll_movement(a,DiceRoll{4,4});
+    solo.resolve_no_action_landing(a);
+    CHECK(solo.player(a).cash==cash+5000);
+}

@@ -35,6 +35,7 @@ SDL3 is the selected graphical framework, with a custom retro interface toolkit.
 | 5.10       | Cheating engine integration and detection                   |
 | 5.11       | Player profiles, names and controller substitution          |
 | 5.12       | Victory and post-victory solo gameplay                      |
+| 5.12.1     | In-game rule configuration                                   |
 | 5.13       | Save management and application persistence                 |
 | 5.14       | Current and historical statistics                           |
 | 5.15       | Comprehensive integration, usability and acceptance testing |
@@ -575,6 +576,12 @@ This is a substantial engine extension.
 The original competitive result is finalized before entering solo mode. Subsequent wealth accumulation must not modify competitive historical statistics.
 
 Checkpoint 5.12 freezes the first settled competitive outcome, financial and square statistics, controller/personality identity and audit boundary in save format v16. Pre-v16 completed games are migrated with an explicitly inexact snapshot, since post-victory activity may already have occurred. The normal victory dialog offers continuation only for a last-survivor game, with no advanced-controls permission required. Game > End solo play is available at a safe pre-roll boundary. Save-file engine support is included here; GUI Save/Load and duplicate-proof historical recording remain 5.13 and 5.14 respectively. Regression coverage includes repeat $5,000 Free Parking payouts across more than 10,000 solo moves, real property transactions, controller substitution and save/restore.
+
+## **5.12.1 — In-game rule configuration**
+
+Rules > Edit current rules (also accessible from Current rules) opens a separate live-game draft using the existing rule catalog. All rules are visible by category; setup-only rules and advanced-only rules without prior authorization are read-only. State-validated changes use the engine's atomic validation. No defaults or presets are modified. The review displays old and new values, and explicit confirmation applies the validated change and records it in the audit history and game log. Cancel leaves the game unchanged.
+
+If a decision or animation is pending, the request queues for the next safe pre-roll boundary, including during Fast Mode, without answering any human decisions or interrupting a rent challenge. The menu can cancel a queued request. Rules may also be changed during post-victory solo play without changing the frozen competitive result; disabling solo continuation explicitly ends the session. Save/restore uses the existing rule and audit serialization.
 
 ## **5.13 — Save management and application persistence**
 
