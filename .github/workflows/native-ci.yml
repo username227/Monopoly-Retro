@@ -74,8 +74,107 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'CLI package smoke failed' }
           $env:SDL_VIDEODRIVER = 'dummy'
           $env:SDL_AUDIODRIVER = 'dummy'
-          & "$stage/monopoly-gui.exe" --smoke-test
-          if ($LASTEXITCODE -ne 0) { throw 'GUI package smoke failed' }
+          # Validate executable subsystem directly in the PE optional header.
+          function Get-Subsystem($file) {
+            $bytes = [IO.File]::ReadAllBytes($file)
+            $pe = [BitConverter]::ToInt32($bytes, 0x3c)
+            if ([BitConverter]::ToUInt32($bytes, $pe) -ne 0x4550) { throw "Invalid PE: $file" }
+            return [BitConverter]::ToUInt16($bytes, $pe + 24 + 68)
+          }
+          if ((Get-Subsystem "$stage/monopoly-gui.exe") -ne 2) { throw 'GUI must not allocate a console' }
+          if ((Get-Subsystem "$stage/monopoly.exe") -ne 3) { throw 'CLI must retain its console' }
+          $smoke = Start-Process "$stage/monopoly-gui.exe" -ArgumentList '--smoke-test' -Wait -PassThru
+          if ($smoke.ExitCode -ne 0) { throw 'GUI package smoke failed' }
+      - name: Build and test Windows installer
+        if: runner.os == 'Windows' && matrix.configuration == 'Release'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = "$PWD/package-root/bin"
+          $iscc = "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe"
+          if (!(Test-Path $iscc)) {
+            choco install innosetup --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'Inno Setup installation failed' }
+          }
+          if (!(Test-Path $iscc)) { throw 'Inno Setup compiler not found' }
+          # Reuse our existing original PNG icons in the Windows ICO container.
+          $sizes = @(16, 32, 48, 256)
+          $images = @($sizes | ForEach-Object { ,([IO.File]::ReadAllBytes("$PWD/assets/icons/monopoly-retro-$_.png")) })
+          $writer = [IO.BinaryWriter]::new([IO.File]::Create("$stage/monopoly-retro.ico"))
+          try {
+            $writer.Write([uint16]0)
+            $writer.Write([uint16]1)
+            $writer.Write([uint16]$sizes.Count)
+            $offset = 6 + 16 * $sizes.Count
+            for ($i = 0; $i -lt $sizes.Count; $i++) {
+              $dimension = [byte]($sizes[$i] % 256)
+              $writer.Write($dimension)
+              $writer.Write($dimension)
+              $writer.Write([byte]0)
+              $writer.Write([byte]0)
+              $writer.Write([uint16]1)
+              $writer.Write([uint16]32)
+              $writer.Write([uint32]$images[$i].Length)
+              $writer.Write([uint32]$offset)
+              $offset += $images[$i].Length
+            }
+            foreach ($image in $images) { $writer.Write([byte[]]$image) }
+          } finally { $writer.Dispose() }
+          $versionLine = & "$stage/monopoly.exe" --version
+          if ($LASTEXITCODE -ne 0 -or $versionLine -notmatch '^monopoly (\d+\.\d+\.\d+)$') { throw 'Unable to read app version' }
+          $version = $Matches[1]
+          @"
+          [Setup]
+          AppId=io.github.username227.MonopolyRetro
+          AppName=Monopoly Retro
+          AppVersion=$version
+          AppPublisher=Monopoly-Retro project
+          AppPublisherURL=https://github.com/username227/Monopoly-Retro
+          DefaultDirName={localappdata}\Programs\Monopoly Retro
+          DefaultGroupName=Monopoly Retro
+          DisableProgramGroupPage=yes
+          PrivilegesRequired=lowest
+          ArchitecturesAllowed=x64
+          ArchitecturesInstallIn64BitMode=x64
+          UninstallDisplayIcon={app}\monopoly-retro.ico
+          SetupIconFile=package-root\bin\monopoly-retro.ico
+          OutputDir=artifacts
+          OutputBaseFilename=Monopoly-Retro-Setup-x64
+          Compression=lzma2
+          SolidCompression=yes
+          WizardStyle=modern
+
+          [Files]
+          Source: "package-root\bin\*"; DestDir: "{app}"; Flags: ignoreversion
+
+          [Tasks]
+          Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
+
+          [Icons]
+          Name: "{group}\Monopoly Retro"; Filename: "{app}\monopoly-gui.exe"; WorkingDir: "{app}"; IconFilename: "{app}\monopoly-retro.ico"
+          Name: "{userdesktop}\Monopoly Retro"; Filename: "{app}\monopoly-gui.exe"; WorkingDir: "{app}"; IconFilename: "{app}\monopoly-retro.ico"; Tasks: desktopicon
+
+          [Run]
+          Filename: "{app}\monopoly-gui.exe"; Description: "Launch Monopoly Retro"; Flags: nowait postinstall skipifsilent
+          "@ | Set-Content -Encoding utf8 monopoly-retro.iss
+          & $iscc monopoly-retro.iss
+          if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed' }
+          $setup = "$PWD/artifacts/Monopoly-Retro-Setup-x64.exe"
+          if (!(Test-Path $setup)) { throw 'Installer missing' }
+          $installDir = Join-Path $env:RUNNER_TEMP 'Monopoly Retro installer test'
+          $install = Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$installDir`"", '/TASKS=""' -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw 'Silent install failed' }
+          if (!(Test-Path "$installDir/monopoly-gui.exe") -or !(Test-Path "$installDir/monopoly.exe") -or !(Test-Path "$installDir/vcruntime140.dll")) { throw 'Installed files missing' }
+          $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Monopoly Retro/Monopoly Retro.lnk'
+          if (!(Test-Path $shortcut)) { throw 'Start menu shortcut missing' }
+          $env:SDL_VIDEODRIVER = 'dummy'
+          $env:SDL_AUDIODRIVER = 'dummy'
+          $smoke = Start-Process "$installDir/monopoly-gui.exe" -ArgumentList '--smoke-test' -Wait -PassThru
+          if ($smoke.ExitCode -ne 0) { throw 'Installed GUI smoke failed' }
+          & "$installDir/monopoly.exe" --version
+          if ($LASTEXITCODE -ne 0) { throw 'Installed CLI smoke failed' }
+          $uninstall = Start-Process "$installDir/unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
+          if ($uninstall.ExitCode -ne 0 -or (Test-Path "$installDir/monopoly-gui.exe") -or (Test-Path $shortcut)) { throw 'Uninstall verification failed' }
       - name: Upload Ubuntu Release
         if: runner.os == 'Linux' && matrix.configuration == 'Release'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -89,4 +188,11 @@ jobs:
         with:
           name: Monopoly-Retro-windows-x64
           path: package-root/bin/
+          if-no-files-found: error
+      - name: Upload Windows installer
+        if: runner.os == 'Windows' && matrix.configuration == 'Release'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: Monopoly-Retro-windows-x64-installer
+          path: artifacts/Monopoly-Retro-Setup-x64.exe
           if-no-files-found: error
