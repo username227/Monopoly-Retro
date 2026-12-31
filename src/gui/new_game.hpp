@@ -2,6 +2,7 @@
 #include "board_view.hpp"
 #include "property_game/rule_configuration.hpp"
 #include <filesystem>
+#include <cstdint>
 #include <functional>
 #include <array>
 
@@ -18,7 +19,7 @@ struct RuleField {
     std::optional<property_game::DeckKind> deck_edition{};
 };
 const std::vector<RuleField>& rule_fields();
-std::vector<std::string> rent_evasion_help(unsigned attempts);
+std::vector<std::string> rent_evasion_help(std::uint64_t attempts);
 void copy_category(property_game::SetupRules& to,const property_game::SetupRules& from,RuleCategory category);
 struct SeatSetup {
     std::string name;

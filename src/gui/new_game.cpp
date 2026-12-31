@@ -271,7 +271,7 @@ bool NewGameScreen::apply_field() {
         status_.clear();return true;
     } catch(const std::exception& e) {status_=e.what();return false;}
 }
-std::vector<std::string> rent_evasion_help(unsigned attempts) {
+std::vector<std::string> rent_evasion_help(std::uint64_t attempts) {
     return {"Optional rent evasion (off by default)",
         "At most one human player. Each seat has up to "+std::to_string(attempts)+" attempts for the entire game.",
         "When you owe rent to an AI, a five-second choice displays the actual rent.",
