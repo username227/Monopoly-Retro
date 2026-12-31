@@ -125,12 +125,74 @@ void populate_risk_facts(const GameState& game, PlayerId actor, AcquisitionOppor
     if(game.bank().cash_reserve) facts.liquid_collateral=std::min(facts.liquid_collateral,*game.bank().cash_reserve);
 }
 
+// A public, hypothetical rival purchase, not a prediction of their dice or
+// private strategy. Sum the incremental rent on the streets then estimate
+// exposure per circuit using the ordinary mean movement distance.
+void blocking_facts(const GameState& game,PlayerId rival,const SpaceDefinition& target,
+                    Money price,AcquisitionOpportunity& facts) {
+    if(target.kind!=SpaceKind::street) return;
+    const auto& rules=game.rules();
+    const auto& seat=game.player(rival);
+    const auto mean=rules.dice_sides+1U;
+    Money base=0,redemption=0,development=0;
+    bool mortgaged=false;
+    struct Step {std::size_t level;Money cost,gain;};
+    std::vector<Step> steps;
+    for(const auto& space:game.board().spaces()) {
+        if(!space.deed || space.deed->group!=target.deed->group) continue;
+        const auto& state=game.property(space.id);
+        const auto& rents=std::get<StreetRents>(space.deed->rents);
+        if(state.mortgage_principal) {
+            mortgaged=true;
+            redemption=sat_add(redemption,sat_add(*state.mortgage_principal,state.mortgage_interest_due));
+        }
+        Money old=0;
+        if(state.owner) {
+            try {old=game.quote_ordinary_rent(space.id,mean);}
+            catch(const std::overflow_error&) {old=money_max;}
+        }
+        const auto complete=state.development_costs.empty()?sat_multiply(rents.by_level[0],2U):old;
+        if(!state.mortgage_principal) base=sat_add(base,positive_difference(complete,old));
+        auto prior=complete;
+        for(std::size_t level=state.development_costs.size();
+            level<std::min<std::size_t>(3,rules.houses_before_hotel);++level) {
+            const auto rent=rents.by_level[level+1U];
+            steps.push_back({level+1U,rents.house_cost,positive_difference(rent,prior)});
+            prior=rent;
+        }
+    }
+    // When mortgages invalidate the group bonus, count only the target's
+    // standalone rent until redemption takes place.
+    if(mortgaged&&!rules.group_bonus_includes_mortgages)
+        base=std::get<StreetRents>(target.deed->rents).by_level[0];
+    facts.blocking_base_rent=base/static_cast<Money>(mean);
+    if(!rules.require_complete_group || (seat.jailed&&!rules.jailed_can_build_sell) ||
+        (mortgaged&&seat.jailed&&!rules.jailed_can_mortgage_redeem) || seat.cash<price) return;
+    auto budget=seat.cash-price;
+    if(redemption>budget) return;
+    budget-=redemption;
+    // Model even building in successive levels, choosing higher marginal
+    // rent first within each level. Never count unavailable houses.
+    std::stable_sort(steps.begin(),steps.end(),[](const auto& a,const auto& b) {
+        return a.level!=b.level?a.level<b.level:a.gain>b.gain;
+    });
+    const auto limit=game.bank().houses_available?
+        std::min(steps.size(),static_cast<std::size_t>(*game.bank().houses_available)):steps.size();
+    for(std::size_t i=0;i<limit;++i) {
+        if(steps[i].cost>budget) break;
+        budget-=steps[i].cost;
+        development=sat_add(development,steps[i].gain);
+    }
+    facts.blocking_development_rent=development/static_cast<Money>(mean);
+}
+
 void validate_facts(const AcquisitionOpportunity& f) {
     const auto nonnegative=[](Money value){return value>=0;};
     if(!nonnegative(f.list_price) || !nonnegative(f.cash) || !nonnegative(f.standalone_rent) ||
         !nonnegative(f.go_salary) || !nonnegative(f.tax_and_jail_buffer) ||
         !nonnegative(f.peak_opponent_rent) || !nonnegative(f.expected_next_roll_rent) ||
         !nonnegative(f.redistribution_loss) || !nonnegative(f.reachable_peak_rent) || !nonnegative(f.liquid_collateral) ||
+        !nonnegative(f.blocking_base_rent) || !nonnegative(f.blocking_development_rent) ||
         (f.offered_price && !nonnegative(*f.offered_price)) ||
         (f.cash_after && (!f.offered_price || !nonnegative(*f.cash_after))) ||
         f.group_size==0U || f.group_size>BoardDefinition::space_count ||
@@ -176,6 +238,8 @@ std::optional<AcquisitionOpportunity> acquisition_opportunity(const GameState& g
             if(space.deed && space.deed->group==deed.group && game.property(space.id).owner==p.id) ++owned;
         }
         facts.largest_opponent_group_count=std::max(facts.largest_opponent_group_count,owned);
+        if(owned!=0U&&owned+1U==facts.group_size&&price)
+            blocking_facts(game,p.id,game.board().by_id(*target),*price,facts);
     }
     facts.wealth_horizon=detail::short_wealth_horizon(game);
     facts.offered_price=price;
@@ -209,12 +273,30 @@ AcquisitionEvaluation evaluate_acquisition(const AcquisitionOpportunity& f,
         preferred?w.preferred_base+20U-2U*std::min(rank,9U):w.omitted_base;
     factor+=w.progress*std::min(f.own_group_count,3U);
     if(f.own_group_count!=0U && f.own_group_count+1U==f.group_size) factor+=w.complete;
-    if(f.largest_opponent_group_count!=0U && f.largest_opponent_group_count+1U==f.group_size) factor+=w.block;
+    const bool blocking=f.largest_opponent_group_count!=0U && f.largest_opponent_group_count+1U==f.group_size;
+    if(blocking) factor+=w.block;
     const auto yield=std::min(percentage(f.list_price,20U),percentage(f.standalone_rent,w.yield));
     auto value=sat_add(percentage(f.list_price,factor),yield);
+    // Existing denial premium remains even when the opponent lacks cash.
+    // Strategic seats also price projected avoidable rent over a modest
+    // number of circuits; Hard looks farther ahead than Normal or Easy.
+    const auto circuits=tuning.style==detail::AiStyle::hard?3U:tuning.style==detail::AiStyle::normal?2U:
+        tuning.style==detail::AiStyle::easy?1U:0U;
+    const auto defense=blocking&&!f.wealth_horizon?sat_multiply(
+        sat_add(f.blocking_base_rent,f.blocking_development_rent),circuits):0;
+    value=sat_add(value,defense);
     if(f.wealth_horizon && (tuning.style==detail::AiStyle::normal || tuning.style==detail::AiStyle::hard))
         value=std::min(value,f.list_price);
-    const auto reserve=reserve_from_facts(f,tuning);
+    auto reserve=reserve_from_facts(f,tuning);
+    if(defense>0&&(tuning.style==detail::AiStyle::normal||tuning.style==detail::AiStyle::hard)) {
+        // Exchange some discretionary liquidity for proven defensive value,
+        // but never remove the near-term rent buffer or all fixed-expense cash.
+        const auto immediate=std::max({percentage(f.expected_next_roll_rent,w.expected),
+            percentage(f.reachable_peak_rent,w.reachable_peak),
+            positive_difference(f.reachable_peak_rent,f.liquid_collateral)});
+        const auto minimum=std::max(immediate,percentage(f.tax_and_jail_buffer,w.reserve/2U));
+        reserve=std::min(reserve,std::max(minimum,positive_difference(reserve,defense)));
+    }
     // Do not count speculative collateral or future development refunds as cash.
     // The funding planner evaluates actual staged mortgages before committing.
     const auto ceiling=std::min(positive_difference(value,f.redistribution_loss),

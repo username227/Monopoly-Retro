@@ -53,6 +53,10 @@ struct AcquisitionOpportunity {
     Money reachable_peak_rent{}; // largest immediate ordinary-roll rent
     Money liquid_collateral{}; // currently unmortgaged, unimproved titles; capped by bank supply
     bool wealth_horizon{}; // final two minutes of a timed game
+    // Approximate additional rent per circuit if a single rival takes the
+    // missing street, before and after affordable near-term construction.
+    Money blocking_base_rent{};
+    Money blocking_development_rent{};
     bool operator==(const AcquisitionOpportunity&) const = default;
 };
 [[nodiscard]] std::optional<AcquisitionOpportunity> acquisition_opportunity(const GameState& game);

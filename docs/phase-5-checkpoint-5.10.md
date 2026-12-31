@@ -8,3 +8,8 @@
 - No changes to AI cheating probability, detection probability, corrected card wording or other economic rules. Existing rules and hidden deterministic random streams remain intact.
 
 Regression coverage includes immediate and late challenge, expiry, wrong owner and stale ID, decisions at exact milliseconds, restored and expired saves, utility rent single calculation, quota exhaustion, pending pause, silent interactive challenge and actual GUI keyboard routing.
+
+## Follow-up: acquisition strategy
+
+- Blocking the last unowned street retains the existing difficulty-specific denial premium. Additional value is based on the rival's incremental group rent and affordable construction (up to three houses, actual cash after purchase/redemption, available bank inventory and construction rules). An ordinary-roll circuit approximation values two circuits on Normal, three on Hard and one on Easy. Stupid and the short timed-game horizon retain their earlier behavior.
+- Normal and Hard may exchange discretionary cash reserve for this defensive value; near-term rent exposure, remaining mortgage collateral and a fixed-expense buffer constrain any concession. The same valuation drives atomic mortgage-funded purchases and auction bids. No changes to economic rules, random streams or save format.

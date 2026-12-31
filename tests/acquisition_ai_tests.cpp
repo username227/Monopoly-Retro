@@ -237,12 +237,20 @@ TEST_CASE("Group facts count title ownership and distinguish completion from blo
     CHECK(completion->own_group_count==2U);
     CHECK(completion->largest_opponent_group_count==0U);
     auto h=start(r);
-    park(h,a);buy_at(h,b,6);park(h,a);buy_at(h,b,8);land_at(h,a,9);
+    park(h,a);buy_at(h,b,6);park(h,a);buy_at(h,b,8);
+    auto poor_game=h;poor_game.advanced_set_cash(b,0);land_at(poor_game,a,9);
+    land_at(h,a,9);
     const auto block=acquisition_opportunity(h);
     REQUIRE(block);
     CHECK(block->own_group_count==0U);
     CHECK(block->largest_opponent_group_count==2U);
-    CHECK(evaluate(*completion).strategic_value>evaluate(*block).strategic_value);
+    CHECK(block->blocking_base_rent>0);
+    CHECK(block->blocking_development_rent>0);
+    const auto poor=acquisition_opportunity(poor_game);
+    REQUIRE(poor);
+    CHECK(poor->blocking_development_rent==0);
+    CHECK(evaluate(*completion).strategic_value>evaluate(*poor).strategic_value);
+    CHECK(evaluate(*block).strategic_value>evaluate(*poor).strategic_value);
 }
 
 TEST_CASE("Opponent developed rent affects AI risk and mortgage removes exposure","[ai][acquisition]") {
@@ -452,4 +460,45 @@ TEST_CASE("AI never mortgages collateral when an ordinary purchase is already ac
     REQUIRE(step_ai_acquisition(g));
     CHECK(g.property(at(16)).owner==a);
     CHECK_FALSE(g.property(at(1)).mortgage_principal);
+}
+
+TEST_CASE("A wealthy opponent's imminent street monopoly justifies defensive mortgage funding","[ai][acquisition][mortgage][blocking]") {
+    SetupRules r;r.advanced_controls_enabled=true;r.auctions_enabled=false;
+    auto g=start(r);
+    buy_at(g,a,5);buy_at(g,b,16);park(g,a);buy_at(g,b,18);
+    g.advanced_set_cash(a,120);g.advanced_set_cash(b,2000);
+    auto poor=g;poor.advanced_set_cash(b,0);land_at(poor,a,19);
+    land_at(g,a,19);
+    const auto threat=acquisition_opportunity(g);REQUIRE(threat);
+    CHECK(threat->largest_opponent_group_count==2);
+    CHECK(threat->blocking_base_rent>0);
+    CHECK(threat->blocking_development_rent>0);
+    const auto less=acquisition_opportunity(poor);REQUIRE(less);
+    CHECK(less->blocking_development_rent==0);
+    CHECK(evaluate(*threat).strategic_value>evaluate(*less).strategic_value);
+    const auto defended=step_ai_acquisition(g);REQUIRE(defended);
+    CHECK(defended->kind==DecisionKind::purchase);
+    CHECK(g.property(at(19)).owner==a);
+    CHECK(g.property(at(5)).mortgage_principal==100);
+    CHECK(g.player(a).cash==20);
+    const auto declined=step_ai_acquisition(poor);REQUIRE(declined);
+    CHECK(declined->kind==DecisionKind::decline_purchase);
+    CHECK_FALSE(poor.property(at(5)).mortgage_principal);
+}
+
+TEST_CASE("Defensive spending cannot remove immediate rent safety or invent construction threats","[ai][acquisition][blocking]") {
+    auto f=example();f.largest_opponent_group_count=2;
+    f.blocking_base_rent=10;f.blocking_development_rent=200;
+    f.cash=140;f.cash_after=20;f.expected_next_roll_rent=300;f.reachable_peak_rent=500;
+    CHECK_FALSE(evaluate(f,"hard").acceptable);
+    f.expected_next_roll_rent=0;f.reachable_peak_rent=0;
+    CHECK(evaluate(f,"hard").acceptable);
+    f.wealth_horizon=true;
+    CHECK_FALSE(evaluate(f,"hard").acceptable); // no long-term defensive reserve concession
+    SetupRules r;r.advanced_controls_enabled=true;r.require_complete_group=false;
+    auto g=start(r);
+    park(g,a);buy_at(g,b,16);park(g,a);buy_at(g,b,18);land_at(g,a,19);
+    const auto relaxed=acquisition_opportunity(g);REQUIRE(relaxed);
+    CHECK(relaxed->blocking_base_rent>0);
+    CHECK(relaxed->blocking_development_rent==0);
 }
