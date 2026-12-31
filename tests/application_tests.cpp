@@ -141,11 +141,13 @@ TEST_CASE("Movement presentation uses actual square steps and blocks subsequent 
     for(const auto speed:{Speed::very_fast,Speed::fast,Speed::normal,Speed::slow,Speed::very_slow}) {
         Controller app(g,{speed,true});
         REQUIRE(app.submit(*decision_context(app.game()),{DecisionKind::roll_movement}));
-        REQUIRE(app.take_event());
+        const auto event=app.take_event();REQUIRE(event);
+        REQUIRE(go_credit(*event));CHECK(go_credit(*event)->amount==200);
         CHECK(serialize_game(app.game())==expected);
         CHECK(app.game().player(a).location==pos(4));
         const auto delay=movement_step_ms(speed);
-        if(delay==0) {CHECK_FALSE(app.displayed_token());CHECK(app.ready());continue;}
+        if(delay==0) {CHECK_FALSE(app.displayed_token());CHECK_FALSE(app.pending_go_credit());CHECK(app.ready());continue;}
+        REQUIRE(app.pending_go_credit());CHECK(app.pending_go_credit()->amount==200);
         REQUIRE(app.displayed_token());
         CHECK(app.displayed_token()->location==pos(37));
         for(std::size_t i=1;i<7;++i) {
@@ -155,6 +157,7 @@ TEST_CASE("Movement presentation uses actual square steps and blocks subsequent 
             app.update(1);
             REQUIRE(app.displayed_token());
             CHECK(app.displayed_token()->location==pos((37+i)%40));
+            CHECK(app.pending_go_credit().has_value()==(i<3));
             CHECK(app.human_actions().empty());
         }
         app.update(delay);
@@ -177,6 +180,7 @@ TEST_CASE("Movement presentation uses actual square steps and blocks subsequent 
     REQUIRE(skipped.displayed_token());
     skipped.skip_delay();
     CHECK_FALSE(skipped.displayed_token());
+    CHECK_FALSE(skipped.pending_go_credit());
     CHECK(skipped.ready());
     CHECK(serialize_game(skipped.game())==expected);
 }
@@ -1011,4 +1015,26 @@ TEST_CASE("Ordinary resignation is current-human only and confirmed", "[app]") {
     CHECK(serialize_game(app.game())==original);
     app.resign(a,true);
     CHECK_FALSE(app.game().player(a).active);
+}
+
+TEST_CASE("GO credit waits for card acknowledgement and arrival", "[app][pacing]") {
+    SetupRules rules;rules.advanced_controls_enabled=true;
+    rules.go_landing_bonus=true;
+    auto g=setup(false,rules);start(g);
+    const auto at=[&](std::size_t n){return g.board().at_position(n).id;};
+    // Build a custom forward card with salary, then land on Chance at 36.
+    rules.chance_deck={CardEdition::custom,ShuffleMode::cycle,
+        {{1,"Advance to GO",CardAction::forward,0,0,at(0),true}}};
+    g=setup(false,rules);start(g);
+    g.advanced_relocate(a,at(33));
+    (void)g.roll_movement(a,DiceRoll{1,2});
+    Controller app(g,{Speed::normal,true},TurnFlow::interactive);
+    app.update(0);
+    const auto event=app.take_event();REQUIRE(event);
+    REQUIRE(go_credit(*event));CHECK(go_credit(*event)->amount==400);
+    REQUIRE(app.pending_go_credit());
+    app.update(10000);CHECK(app.pending_go_credit().has_value());
+    REQUIRE(app.advance());
+    app.update(799);CHECK(app.pending_go_credit().has_value());
+    app.update(1);CHECK_FALSE(app.pending_go_credit());
 }

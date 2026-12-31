@@ -137,7 +137,7 @@ void Effects::play(Cue cue,const property_game::app::Preferences& settings,bool 
     if(!stream_) return; // unavailable audio never prevents play
     // The arrival cue supersedes stale dice/step audio, even when the
     // player skips movement or switches to instant speed.
-    if(cue==Cue::jail) (void)SDL_ClearAudioStream(stream_);
+    if(cue==Cue::jail||cue==Cue::go) (void)SDL_ClearAudioStream(stream_);
     else if(SDL_GetAudioStreamQueued(stream_)>rate*static_cast<int>(sizeof(float))/2) return;
     std::vector<float> samples;
     const float level=0.25F*static_cast<float>(std::min(volume_,100U))/100.0F;
@@ -145,7 +145,7 @@ void Effects::play(Cue cue,const property_game::app::Preferences& settings,bool 
     switch(cue) {
     case Cue::dice: dice_rattle(samples,level);break;
     case Cue::step: part(740,520,25);break;
-    case Cue::go: part(420,620,85);part(660,1000,100);break;
+    case Cue::go: part(660,660,65);part(880,880,65);part(1320,1320,145);break;
     case Cue::purchase: part(220,650,60,true);part(1350,1250,105);break;
     case Cue::receive: part(900,1250,110);break;
     case Cue::pay: part(650,280,125);break;

@@ -24,10 +24,10 @@ std::size_t seat_of(const GameState& game,PlayerId id) {
 bool hotel(const GameState& game,const PropertyState& p) {
     return p.development_costs.size()==static_cast<std::size_t>(game.rules().houses_before_hotel)+1U;
 }
-std::string net_worth(const GameState& game,PlayerId id) {
+std::string net_worth(const GameState& game,PlayerId id,Money withheld=0) {
     if(app::net_worth_hidden(game,id)) return "Net worth: hidden";
     const auto wealth=app::visible_net_worth(game,id);
-    return wealth?"Net worth: "+money(game,*wealth):"Net worth: unavailable";
+    return wealth?"Net worth: "+money(game,*wealth-withheld):"Net worth: unavailable";
 }
 SDL_FRect inset(SDL_FRect r,float amount) {return {r.x+amount,r.y+amount,r.w-2*amount,r.h-2*amount};}
 SDL_Color mix(SDL_Color a,SDL_Color b,float t) {
@@ -343,9 +343,9 @@ std::vector<std::string> deed_details(const GameState& game,SpaceId id) {
     }
     return lines;
 }
-std::vector<std::string> portfolio_details(const GameState& game,PlayerId id) {
+std::vector<std::string> portfolio_details(const GameState& game,PlayerId id,Money withheld) {
     const auto& p=game.player(id);const auto summary=holdings(game,id);
-    std::vector<std::string> lines{p.setup.name,"Cash: "+money(game,p.cash),net_worth(game,id),
+    std::vector<std::string> lines{p.setup.name,"Cash: "+money(game,p.cash-withheld),net_worth(game,id,withheld),
         "Deeds: "+std::to_string(summary.deeds)+"  Mortgaged: "+std::to_string(summary.mortgaged),
         "Houses: "+std::to_string(summary.houses)+"  Hotels: "+std::to_string(summary.hotels),
         "Jail release cards: "+std::to_string(p.jail_cards.size()),""};
@@ -426,7 +426,7 @@ std::optional<SpaceId> draw_board(Ui& ui,const BoardLayout& layout,const GameSta
     }
     return picked;
 }
-std::optional<PlayerId> draw_players(Ui& ui,SDL_FRect r,const GameState& game,const Appearance& appearance) {
+std::optional<PlayerId> draw_players(Ui& ui,SDL_FRect r,const GameState& game,const Appearance& appearance,std::optional<app::GoCredit> pending_go) {
     const auto& colors=ui.colors();
     ui.outline(r);ui.text(r.x+5,r.y+5,"PLAYERS",colors.accent);
     const auto current=game.current_player().has_value()?game.current_player():game.next_order_player();
@@ -443,12 +443,12 @@ std::optional<PlayerId> draw_players(Ui& ui,SDL_FRect r,const GameState& game,co
         const auto summary=holdings(game,p.id);
         const std::string status=!p.active?" (out)":p.jailed?" (jail)":"";
         fit_text(ui,{row.x+17,row.y+2,row.w-20,(row.h-4)*0.34F},p.setup.name+status,p.active?colors.ink:colors.muted);
-        fit_text(ui,{row.x+4,row.y+2+(row.h-4)*0.34F,row.w-8,(row.h-4)*0.33F},money(game,p.cash),colors.ink);
+        fit_text(ui,{row.x+4,row.y+2+(row.h-4)*0.34F,row.w-8,(row.h-4)*0.33F},money(game,p.cash-(pending_go&&pending_go->player==p.id?pending_go->amount:0)),colors.ink);
         fit_text(ui,{row.x+4,row.y+2+(row.h-4)*0.67F,row.w-8,(row.h-4)*0.33F},
             std::to_string(summary.deeds)+" deeds / "+std::to_string(summary.mortgaged)+" M",colors.muted);
         if(ui.has_focus(control)) ui.outline(inset(row,1),colors.focus);
     }
-    if(current) fit_text(ui,{r.x+5,r.y+r.h-24,r.w-10,21},net_worth(game,*current),colors.ink);
+    if(current) fit_text(ui,{r.x+5,r.y+r.h-24,r.w-10,21},net_worth(game,*current,pending_go&&pending_go->player==*current?pending_go->amount:0),colors.ink);
     return picked;
 }
 } // namespace retro

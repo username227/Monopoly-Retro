@@ -132,7 +132,7 @@ Controller::Controller(GameState game, Preferences preferences, TurnFlow flow)
 
 void Controller::replace_game(GameState game) {
     game_ = std::move(game);
-    events_.clear();
+    events_.clear();go_credit_.reset();
     card_ack_=card_ack_ai_=false;last_settlement_id_.reset();
     if(game_.last_debt_settlement()) last_settlement_id_=game_.last_debt_settlement()->obligation.id;
     end_ack_.reset();close_transaction();paused_=pause_requested_=false;
@@ -192,6 +192,20 @@ void Controller::set_preferences(Preferences preferences) noexcept {
     if(!preferences.dice_animation) {
         delay_ms_-=std::min(delay_ms_,dice_remaining_ms_);dice_remaining_ms_=0;
     }
+}
+std::optional<GoCredit> go_credit(const Event& event) noexcept {
+    if(!event.path||event.path->kind!=TravelKind::forward) return std::nullopt;
+    Money amount=0;
+    if(event.movement) amount=event.movement->salary_paid+event.movement->go_bonus.paid;
+    else if(event.card) amount=event.card->bank_paid+event.card->go_bonus.paid;
+    if(amount<=0) return std::nullopt;
+    return GoCredit{event.path->player,amount};
+}
+std::optional<GoCredit> Controller::pending_go_credit() const noexcept {
+    if(!go_credit_) return std::nullopt;
+    if(card_ack_||dice_remaining_ms_||(travel_&&travel_->elapsed_ms/travel_->step_ms<go_frame_))
+        return go_credit_;
+    return std::nullopt;
 }
 std::optional<TokenPosition> Controller::displayed_token() const noexcept {
     if(!travel_) return std::nullopt;
@@ -364,6 +378,8 @@ void Controller::record(const Snapshot& before, std::optional<PlayerId> actor,
     }
     events_.push_back({actor,action,details.dice,details.movement,before,snapshot(game_),
         card,details.trade_reason,bid_amount,path,payment,tax_payment});
+    go_credit_=go_credit(events_.back());
+    go_frame_=go_credit_&&path?count-game_.board().position_of(path->from):0;
     card_ack_ai_=card&&card->card&&actor&&game_.player(*actor).setup.controller!=ControllerKind::human;
     card_ack_=flow_==TurnFlow::interactive&&card&&card->card&&!(fast_mode_&&card_ack_ai_);
     const auto effective=effective_preferences();

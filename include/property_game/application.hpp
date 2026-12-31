@@ -65,6 +65,7 @@ struct TravelPath {
     std::size_t steps{};
     bool jailed{};
 };
+struct GoCredit { PlayerId player{}; Money amount{}; };
 struct RentPayment { PlayerId payer{}, recipient{}; Money amount{}; };
 
 struct Event {
@@ -82,6 +83,7 @@ struct Event {
     std::optional<DebtSettlement> tax_payment; // actual settlement, never a pre-choice quote
 };
 
+[[nodiscard]] std::optional<GoCredit> go_credit(const Event& event) noexcept;
 [[nodiscard]] Snapshot snapshot(const GameState& game);
 
 // Shared presentation guard for every player-facing financial view. The
@@ -162,6 +164,7 @@ public:
     void skip_delay() noexcept;
     // Read-only display override; game() always contains the authoritative destination.
     [[nodiscard]] std::optional<TokenPosition> displayed_token() const noexcept;
+    [[nodiscard]] std::optional<GoCredit> pending_go_credit() const noexcept;
 
 private:
     void record(const Snapshot& before, std::optional<PlayerId> actor,
@@ -186,6 +189,8 @@ private:
         std::uint64_t step_ms{}, elapsed_ms{};
     };
     std::optional<Travel> travel_;
+    std::optional<GoCredit> go_credit_;
+    std::size_t go_frame_{};
 };
 
 } // namespace property_game::app

@@ -147,6 +147,8 @@ struct Shell {
     std::optional<PlayerId> dice_roller;
     retro::Effects effects;
     std::optional<PlayerId> pending_jail_sound;
+    struct GoArrival {GoCredit credit;Money cash_after;};
+    std::optional<GoArrival> pending_go;
     struct CardView {DeckKind deck;std::string player,text;};
     std::optional<CardView> card_view;
     struct RentEvasionResult {Money amount;bool caught,unpaid;};
@@ -241,7 +243,7 @@ struct Shell {
     }
     void clear_presentation(std::string label) {
         competitive_elapsed.reset();history_attempted=false;victory_offset=0;
-        victory_acknowledged=false;message=std::move(label);dice.reset();dice_roller.reset();card_view.reset();rent_evasion_result.reset();card_offset=0;bill.reset();pending_jail_sound.reset();selected_space.reset();portfolio_player.reset();
+        victory_acknowledged=false;message=std::move(label);dice.reset();dice_roller.reset();card_view.reset();rent_evasion_result.reset();card_offset=0;bill.reset();pending_jail_sound.reset();pending_go.reset();selected_space.reset();portfolio_player.reset();
         pending_substitution.reset();pending_rule_editor=pending_advanced_editor=false;rule_preview.reset();game_log={message};detail_offset=log_offset=portfolio_offset=0;log_follow=true;
         selection=action_offset=0;actions.clear();card_text.clear();shown_trade.reset();explained_trade.reset();trade_explanation.clear();bid_context.reset();bid_minimum.reset();bid_space.reset();bid_text.clear();finance_message.clear();bankruptcy_confirmation.reset();close();
     }
@@ -709,15 +711,31 @@ struct Shell {
             play(retro::Cue::jail);
             return true;
         };
+        const auto credit_go_if_due=[&](bool completed=false) {
+            if(!pending_go||(!completed&&controller.pending_go_credit())) return false;
+            const auto arrival=*pending_go;
+            pending_go.reset();
+            const auto& name=controller.game().player(arrival.credit.player).setup.name;
+            const auto currency=controller.game().board().currency();
+            add_log(name+": GO +"+currency+std::to_string(arrival.credit.amount));
+            add_log(name+" cash: "+currency+std::to_string(arrival.cash_after));
+            play(retro::Cue::go);
+            return true;
+        };
+        const bool go_impact=credit_go_if_due();
         const bool jail_impact=play_jail_if_due();
         if(previous_token && (!moving || previous_token->location!=moving->location) &&
-           !jail_impact && !previous_token->jail_landing) play(retro::Cue::step);
+           !jail_impact && !go_impact && !previous_token->jail_landing) play(retro::Cue::step);
         while(const auto event=controller.take_event()) {
+            // A subsequent decision means the preceding travel has finished.
+            (void)credit_go_if_due(true);
             dirty=true;
             if(event->dice) play(retro::Cue::dice);
-            if(event->path && event->path->kind==TravelKind::forward) {
-                const auto& board=controller.game().board();
-                if(board.position_of(event->path->from)+event->path->steps>=board.spaces().size()) play(retro::Cue::go);
+            const auto go=go_credit(*event);
+            if(go) {
+                const auto recipient=std::find_if(event->after.players.begin(),event->after.players.end(),
+                    [&](const auto& p){return p.id==go->player;});
+                if(recipient!=event->after.players.end()) pending_go=GoArrival{*go,recipient->cash};
             }
             if(event->path&&event->path->jailed) {
                 pending_jail_sound=event->path->player;
@@ -737,7 +755,8 @@ struct Shell {
             for(const auto& after:event->after.players) {
                 const auto old=std::find_if(event->before.players.begin(),event->before.players.end(),[&](const auto& p){return p.id==after.id;});
                 if(old==event->before.players.end()) continue;
-                received|=after.cash>old->cash;paid|=after.cash<old->cash;
+                const auto cash=after.cash-(go&&go->player==after.id?go->amount:0);
+                received|=cash>old->cash;paid|=cash<old->cash;
             }
             if(paid) play(retro::Cue::pay);
             if(received) play(retro::Cue::receive);
@@ -827,10 +846,12 @@ struct Shell {
             for(const auto& after:event->after.players) {
                 const auto before=std::find_if(event->before.players.begin(),event->before.players.end(),
                     [&](const auto& p){return p.id==after.id;});
-                if(before!=event->before.players.end() && before->cash!=after.cash)
-                    add_log(after.name+" cash: "+controller.game().board().currency()+std::to_string(after.cash));
+                const auto cash=after.cash-(go&&go->player==after.id?go->amount:0);
+                if(before!=event->before.players.end() && before->cash!=cash)
+                    add_log(after.name+" cash: "+controller.game().board().currency()+std::to_string(cash));
                 if(before!=event->before.players.end()&&before->active&&!after.active) add_log(after.name+" eliminated");
             }
+            (void)credit_go_if_due();
             if(event->action==D::bankruptcy&&controller.game().last_bankruptcy()) {
                 const auto& result=*controller.game().last_bankruptcy();
                 const auto& currency=controller.game().board().currency();
@@ -1026,7 +1047,7 @@ struct Shell {
             selected_space=selected;detail_offset=0;
         }
         ui.set_palette(retro::PaletteMode::light_center);
-        if(const auto player=retro::draw_players(ui,layout.players,game,appearance)) {
+        if(const auto player=retro::draw_players(ui,layout.players,game,appearance,controller.pending_go_credit())) {
             portfolio_player=player;portfolio_offset=0;show(Modal::portfolio);
         }
         if(bill&&controller.effective_preferences().financial_animation) {
@@ -2248,7 +2269,9 @@ struct Shell {
             if(ui.cycle("portfolio-player",{r.x+8,r.y+28,r.w-16,26},names,seat)) {
                 portfolio_player=players.at(seat).id;portfolio_offset=0;
             }
-            const auto lines=retro::portfolio_details(controller.game(),*portfolio_player);
+            const auto pending=controller.pending_go_credit();
+            const auto lines=retro::portfolio_details(controller.game(),*portfolio_player,
+                pending&&pending->player==*portfolio_player?pending->amount:0);
             const SDL_FRect scroll{r.x+8,r.y+58,r.w-16,r.h-108};
             ui.scroll_panel("portfolio",scroll,retro::wrap_lines(lines,scroll.w),portfolio_offset);
         } else if(modal==Modal::display) {
@@ -2917,6 +2940,7 @@ void movement_smoke(Shell& shell) {
     shell.settings.gameplay={Speed::normal,true,true};shell.controller.set_preferences(shell.settings.gameplay);
     shell.tick(0);shell.dispatch(true);shell.tick(0);
     check(shell.controller.displayed_token()&&shell.controller.displayed_token()->location==game.board().at_position(37).id,"Movement start");
+    check(shell.pending_go&&shell.controller.pending_go_credit()&&shell.pending_go->credit.amount==200,"GO payment waits for token");
     shell.draw();
     shell.tick(199);
     check(shell.controller.displayed_token()&&shell.controller.displayed_token()->location==game.board().at_position(37).id,"Movement dwell");
@@ -2924,11 +2948,18 @@ void movement_smoke(Shell& shell) {
     check(shell.controller.displayed_token()&&shell.controller.displayed_token()->location==game.board().at_position(38).id,"Movement step");
     const auto before=serialize_game(shell.controller.game());
     shell.toggle_pause();check(shell.controller.pause_pending(),"Pause during travel must queue");
-    shell.tick(1000);shell.draw();
+    shell.tick(399);
+    check(shell.pending_go&&shell.controller.pending_go_credit(),"GO payment before crossing");
+    shell.tick(1);
+    check(shell.controller.displayed_token()&&shell.controller.displayed_token()->location==game.board().at_position(0).id&&
+        !shell.pending_go&&!shell.controller.pending_go_credit(),"GO payment at crossing");
+    check(std::count(shell.game_log.begin(),shell.game_log.end(),"Alice: GO +$200")==1,"GO log missing or duplicated");
+    shell.tick(600);shell.draw();
     shell.toggle_pause();check(!shell.controller.pause_pending(),"Cancel queued pause");
     check(shell.controller.displayed_token()&&shell.controller.displayed_token()->location==game.board().at_position(3).id,"Movement crosses GO");
     shell.tick(200);shell.draw();
     check(!shell.controller.displayed_token()&&shell.controller.game().player(a).location==game.board().at_position(4).id,"Movement destination");
+    check(std::count(shell.game_log.begin(),shell.game_log.end(),"Alice: GO +$200")==1,"GO payment repeated");
     check(serialize_game(shell.controller.game())==before,"Presentation altered engine state");
     shell.restart();
 }
