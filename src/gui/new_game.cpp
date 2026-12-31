@@ -16,11 +16,12 @@ namespace {
 using C=RuleCategory;
 constexpr std::array<const char*,7> categories{"General & Economic","Property & Construction","Jail & Trading","Cards & Decks","Game Length & Victory","Special Rules","Advanced Game Controls"};
 const std::vector<std::string> controls{"Human","AI"};
-const std::vector<std::string> personalities{"Random","Easy","Normal","Hard","Stupid"};
+const std::vector<std::string> personalities{"Random","Easy","Normal","Hard","Stupid","Custom"};
 const std::vector<std::string> difficulties{"Easy","Normal","Hard"};
 const std::vector<std::string> colors{"Blue","Red","Green","Gold","Purple","Teal"};
 const std::vector<std::string> shapes{"Square","Round","Diamond","Triangle","Cross","Hexagon"};
-const std::array<std::string,4> profile_ids{"easy","normal","hard","stupid"};
+const std::array<std::string,5> profile_ids{"easy","normal","hard","stupid","custom"};
+constexpr std::size_t custom_type=5;
 template<class T> T number(std::string_view value) {
     T result{};
     const auto [end,err]=std::from_chars(value.data(),value.data()+value.size(),result);
@@ -84,8 +85,11 @@ void validate_lineup(const Lineup& l) {
             throw std::invalid_argument("AI names must be distinct within a game");
     for(std::size_t i=0;i<l.seats.size();++i) {
         const auto& s=l.seats[i];
-        if(s.name.size()>24||s.control>1||s.personality>=personalities.size()||s.difficulty>2||s.color>5||s.shape>5)
+        if(s.name.size()>24||s.control>1||s.personality>=personalities.size()||s.color>5||s.shape>5)
             throw std::invalid_argument("Invalid player setup");
+        validate_ai_profile(s.custom_profile);
+        if(s.custom_profile.personality.preferences.size()!=default_ai_preferences().size())
+            throw std::invalid_argument("Custom AI needs a complete property ranking");
         if(i<l.count&&(s.name.find_first_not_of(' ')==std::string::npos||
             std::any_of(s.name.begin(),s.name.end(),[](char c){return c<32||c>126;})))
             throw std::invalid_argument("Players need nonblank printable names");
@@ -183,7 +187,7 @@ std::string random_ai_name(const Lineup& lineup,std::size_t seat) {
 }
 Lineup factory_lineup() {
     Lineup l;
-    for(std::size_t i=0;i<l.seats.size();++i) l.seats[i]={i==0?"Local player":"Computer "+std::to_string(i),i==0?0U:1U,0,1,i,i};
+    for(std::size_t i=0;i<l.seats.size();++i) l.seats[i]={i==0?"Local player":"Computer "+std::to_string(i),i==0?0U:1U,0,i,i};
     for(std::size_t i=1;i<l.seats.size();++i) {l.seats[i].name=random_ai_name(l,i);l.seats[i].automatic_name=true;}
     return l;
 }
@@ -192,26 +196,29 @@ Appearance NewGameDraft::appearance() const {
     for(std::size_t i=0;i<lineup.seats.size();++i) {a.colors[i]=lineup.seats[i].color;a.shapes[i]=lineup.seats[i].shape;}
     return a;
 }
-GameState NewGameDraft::build() const {
+GameState NewGameDraft::build(std::uint64_t seed) const {
     validate_lineup(lineup);
     auto board=lineup.board==0?make_us_board():make_uk_board();
     (void)validate_new_game_rules(board,rules,lineup.count);
     std::vector<PlayerSetup> players;
+    // Separate setup stream: choosing an AI level never consumes movement dice.
+    DiceGenerator levels(seed ^ UINT64_C(0xec2fa4b10875d631));
     for(std::size_t i=0;i<lineup.count;++i) {
         const auto& s=lineup.seats[i];
         PlayerSetup p{s.name,ControllerKind::human,{}};
         p.human_profile_id=s.profile_id;
         if(s.control==1) {
-            const auto difficulty=static_cast<AiDifficulty>(s.difficulty);
-            if(s.personality==0) {p.controller=ControllerKind::random_ai;p.random_difficulty=difficulty;}
-            else {
+            if(s.personality==0) {
+                p.controller=ControllerKind::random_ai;
+                p.random_difficulty=static_cast<AiDifficulty>(levels.uniform_below(3));
+            } else {
                 p.controller=ControllerKind::predefined_ai;p.personality_id=profile_ids.at(s.personality-1);
-                p.profile=make_predefined_ai_profile(*p.personality_id);p.profile->personality.difficulty=difficulty;
+                if(s.personality==custom_type) p.profile=s.custom_profile;
             }
         }
         players.push_back(std::move(p));
     }
-    GameState game(std::move(board),rules,std::move(players));
+    GameState game(std::move(board),rules,std::move(players),seed);
     if(rules.advanced_controls_enabled) {
         // Process reductions before increases so a finite bank can fund overrides.
         for(const bool decrease:{true,false}) for(std::size_t i=0;i<lineup.count;++i) {
@@ -258,19 +265,50 @@ GameState NewGameDraft::build() const {
 Lineup load_lineup(const std::filesystem::path& file) {
     std::ifstream in(file);
     Lineup l;std::string magic;
-    if(!(in>>magic>>l.board>>l.count)||(magic!="lineup-1"&&magic!="lineup-2")) throw std::runtime_error("Invalid lineup file");
+    if(!(in>>magic>>l.board>>l.count)||(magic!="lineup-1"&&magic!="lineup-2"&&magic!="lineup-3"))
+        throw std::runtime_error("Invalid lineup file");
     for(auto& s:l.seats) {
-        if(!(in>>std::quoted(s.name)>>s.control>>s.personality>>s.difficulty>>s.color>>s.shape) ||
-            (magic=="lineup-2" && !(in>>s.profile_id>>s.automatic_name)))
+        if(!(in>>std::quoted(s.name)>>s.control>>s.personality))
             throw std::runtime_error("Invalid lineup row");
+        if(magic!="lineup-3") {
+            std::size_t difficulty{};
+            if(!(in>>difficulty>>s.color>>s.shape)||difficulty>2||s.personality>4||
+                (magic=="lineup-2"&&!(in>>s.profile_id>>s.automatic_name)))
+                throw std::runtime_error("Invalid legacy lineup row");
+            // The old level overrode the named Easy/Normal/Hard preset.
+            if(s.personality>=1&&s.personality<=3) s.personality=difficulty+1;
+        } else {
+            auto& profile=s.custom_profile;
+            auto& settings=profile.settings;
+            std::size_t level{};
+            if(!(in>>s.color>>s.shape>>s.profile_id>>s.automatic_name>>level>>
+                settings.never_sell>>settings.sell_willingness>>settings.unmortgage>>
+                settings.observant>>settings.cheat_probability>>settings.stupid)||level>2)
+                throw std::runtime_error("Invalid custom AI lineup row");
+            profile.personality.difficulty=static_cast<AiDifficulty>(level);
+            for(auto& group:profile.personality.preferences) {
+                unsigned value{};
+                if(!(in>>value)||value<static_cast<unsigned>(GroupId::brown)||value>static_cast<unsigned>(GroupId::utility))
+                    throw std::runtime_error("Invalid AI property preference");
+                group=static_cast<GroupId>(value);
+            }
+        }
     }
     validate_lineup(l);return l;
 }
 void save_lineup(const Lineup& lineup,const std::filesystem::path& file) {
     validate_lineup(lineup);
     const ConfigLock lock(file);
-    write_config(file,[&](std::ostream& out) {out<<"lineup-2 "<<lineup.board<<' '<<lineup.count<<'\n';
-    for(const auto& s:lineup.seats) out<<std::quoted(s.name)<<' '<<s.control<<' '<<s.personality<<' '<<s.difficulty<<' '<<s.color<<' '<<s.shape<<' '<<s.profile_id<<' '<<s.automatic_name<<'\n';
+    write_config(file,[&](std::ostream& out) {out<<"lineup-3 "<<lineup.board<<' '<<lineup.count<<'\n';
+        for(const auto& s:lineup.seats) {
+            const auto& profile=s.custom_profile;
+            const auto& settings=profile.settings;
+            out<<std::quoted(s.name)<<' '<<s.control<<' '<<s.personality<<' '<<s.color<<' '<<s.shape<<' '<<s.profile_id<<' '<<s.automatic_name<<' '
+               <<static_cast<unsigned>(profile.personality.difficulty)<<' '<<settings.never_sell<<' '<<settings.sell_willingness<<' '
+               <<settings.unmortgage<<' '<<settings.observant<<' '<<settings.cheat_probability<<' '<<settings.stupid;
+            for(const auto group:profile.personality.preferences) out<<' '<<static_cast<unsigned>(group);
+            out<<'\n';
+        }
     });
 }
 
@@ -515,6 +553,7 @@ NewGameScreen::Result NewGameScreen::draw(Ui& ui,Canvas canvas) {
     if(page_==Page::main) result=main(ui,area);
     else if(page_==Page::category) category(ui,area);
     else if(page_==Page::initial_controls) initial_controls(ui,area);
+    else if(page_==Page::custom_ai) custom_ai(ui,area);
     else if(page_==Page::cheat_disclosure) result=disclose_cheating(ui,area);
     else if(page_==Page::choose_preset) pick_preset(ui,area);
     else if(page_==Page::choose_profile) result=pick_profile(ui,area);
@@ -629,10 +668,10 @@ NewGameScreen::Result NewGameScreen::main(Ui& ui,SDL_FRect r) {
     auto count=draft_.lineup.count-2;
     if(ui.cycle("setup-count",{x+w*0.76F,y,w*0.24F,24},{"2","3","4","5","6"},count)) draft_.lineup.count=count+2;
     const float top=y+31,head=18, row=26;
-    const float name=w*0.29F,control=w*0.15F,persona=w*0.18F,difficulty=w*0.15F,color=w*0.12F,shape=w-name-control-persona-difficulty-color;
-    const std::array<float,6> cols{x,x+name,x+name+control,x+name+control+persona,x+name+control+persona+difficulty,x+name+control+persona+difficulty+color};
-    const std::array<float,6> widths{name,control,persona,difficulty,color,shape};
-    const std::array<const char*,6> labels{"Player name","Control","Personality","Level","Color","Token"};
+    const float name=w*0.29F,control=w*0.15F,persona=w*0.33F,color=w*0.12F,shape=w-name-control-persona-color;
+    const std::array<float,5> cols{x,x+name,x+name+control,x+name+control+persona,x+name+control+persona+color};
+    const std::array<float,5> widths{name,control,persona,color,shape};
+    const std::array<const char*,5> labels{"Player name","Control","AI Type","Color","Token"};
     for(std::size_t j=0;j<cols.size();++j) ui.text(cols[j]+3,top,labels[j],ui.colors().accent);
     for(std::size_t i=0;i<draft_.lineup.count;++i) {
         auto& s=draft_.lineup.seats[i];
@@ -657,11 +696,22 @@ NewGameScreen::Result NewGameScreen::main(Ui& ui,SDL_FRect r) {
             if(s.control==1) {s.name=random_ai_name(draft_.lineup,i);s.automatic_name=true;}
             else s.automatic_name=false;
         }
-        (void)ui.cycle(id+"-personality",rect(2),personalities,s.personality,s.control==1);
-        (void)ui.cycle(id+"-difficulty",rect(3),difficulties,s.difficulty,s.control==1);
+        auto ai=rect(2);
+        if(s.control==1) {
+            // Reserve space for Edit only for the selected custom profile.
+            if(s.personality==custom_type) ai.w-=68;
+            (void)ui.dropdown(id+"-ai-type",ai,personalities,s.personality);
+            if(s.personality==custom_type&&ai.w<rect(2).w&&
+                ui.button(id+"-custom",{ai.x+ai.w+3,ai.y,65,ai.h},"Edit",true,"Configure the custom AI")) {
+                begin_custom_ai(i);ui.reset_focus();return Result::none;
+            }
+        } else {
+            ui.fill(ai,ui.colors().surface);ui.outline(ai);
+            ui.text(ai.x+5,ai.y+8,"--",ui.colors().muted);
+        }
         const auto old_color=s.color,old_shape=s.shape;
-        if(ui.cycle(id+"-color",rect(4),colors,s.color)) swap_appearance(draft_.lineup,i,&SeatSetup::color,old_color);
-        const auto tr=rect(5);
+        if(ui.cycle(id+"-color",rect(3),colors,s.color)) swap_appearance(draft_.lineup,i,&SeatSetup::color,old_color);
+        const auto tr=rect(4);
         if(ui.button(id+"-shape",tr,"",true,"Token: "+shapes[s.shape]+"; click to change")) {
             s.shape=(s.shape+1)%6;swap_appearance(draft_.lineup,i,&SeatSetup::shape,old_shape);
         }
@@ -720,6 +770,66 @@ NewGameScreen::Result NewGameScreen::main(Ui& ui,SDL_FRect r) {
         "Rent evasion enabled: payment delays can be challenged by the owner. Up to "+std::to_string(draft_.rules.max_cheat_attempts)+" attempts per seat; at most one human.":status_;
     fit_text(ui,{x,category_y+67,w,std::max(13.0F,bottom-category_y-70)},summary,ui.colors().focus);
     return Result::none;
+}
+void NewGameScreen::begin_custom_ai(std::size_t seat) {
+    custom_seat_=seat;custom_rank_=custom_offset_=0;
+    custom_edit_=draft_.lineup.seats.at(seat).custom_profile;
+    const auto& s=custom_edit_.settings;
+    custom_values_={std::to_string(s.sell_willingness),std::to_string(s.observant),std::to_string(s.cheat_probability)};
+    page_=Page::custom_ai;status_.clear();
+}
+void NewGameScreen::custom_ai(Ui& ui,SDL_FRect r) {
+    ui.dialog(r,"CUSTOM AI - "+draft_.lineup.seats.at(custom_seat_).name);
+    const float x=r.x+12,w=r.w-24,y=r.y+32,bottom=r.y+r.h-32;
+    const float half=(w-12)/2,right=x+half+12;
+    auto& p=custom_edit_.personality;
+    auto& s=custom_edit_.settings;
+    static const std::array<const char*,10> group_names{"Brown","Light blue","Pink","Orange","Red","Yellow","Green","Dark blue","Railroads","Utilities"};
+    std::vector<std::string> labels;
+    for(const auto group:p.preferences) labels.emplace_back(group_names.at(static_cast<std::size_t>(group)-1));
+    ui.text(x,y,"Property preferences",ui.colors().accent);
+    (void)ui.list("custom-ai-rank",{x,y+18,half,bottom-y-94},labels,custom_rank_,custom_offset_);
+    const float rank_buttons=bottom-70,button_half=(half-4)/2;
+    if(ui.button("custom-ai-rank-up",{x,rank_buttons,button_half,24},"Move up",custom_rank_>0)) {
+        std::swap(p.preferences[custom_rank_],p.preferences[custom_rank_-1]);--custom_rank_;
+    }
+    if(ui.button("custom-ai-rank-down",{x+button_half+4,rank_buttons,button_half,24},"Move down",custom_rank_+1<p.preferences.size())) {
+        std::swap(p.preferences[custom_rank_],p.preferences[custom_rank_+1]);++custom_rank_;
+    }
+    ui.text(x,rank_buttons+30,"Highest priority first",ui.colors().muted);
+    ui.text(right,y,"Strategic level",ui.colors().accent);
+    auto level=static_cast<std::size_t>(p.difficulty);
+    if(ui.cycle("custom-ai-level",{right,y+18,half,24},difficulties,level,!s.stupid)) p.difficulty=static_cast<AiDifficulty>(level);
+    (void)ui.checkbox("custom-ai-stupid",{right,y+49,half,20},"Stupid behavior",s.stupid);
+    (void)ui.checkbox("custom-ai-never-sell",{right,y+75,half,20},"Never sell",s.never_sell);
+    (void)ui.checkbox("custom-ai-unmortgage",{right,y+101,half,20},"Auto-unmortgage",s.unmortgage);
+    static const std::array<const char*,3> fields{"Sell willingness (0-100)","Observance (0-99)","Cheating chance (0-100)"};
+    for(std::size_t i=0;i<fields.size();++i) {
+        const float yy=y+130+static_cast<float>(i)*43;
+        ui.text(right,yy,fields[i],ui.colors().accent);
+        (void)ui.entry("custom-ai-value-"+std::to_string(i),{right,yy+15,half,23},custom_values_[i],3);
+    }
+    fit_text(ui,{right,y+263,half,std::max(14.0F,bottom-y-267)},
+        status_.empty()?"Cheating traits apply only when enabled. Luck is a separate game control.":status_,ui.colors().muted);
+    const float third=(w-8)/3;
+    if(ui.button("custom-ai-ok",{x,bottom,third,24},"OK")) {
+        try {
+            auto candidate=custom_edit_;
+            candidate.settings.sell_willingness=number<std::uint32_t>(custom_values_[0]);
+            candidate.settings.observant=number<std::uint32_t>(custom_values_[1]);
+            candidate.settings.cheat_probability=number<std::uint32_t>(custom_values_[2]);
+            validate_ai_profile(candidate);
+            draft_.lineup.seats.at(custom_seat_).custom_profile=std::move(candidate);
+            page_=Page::main;status_.clear();ui.reset_focus();
+        } catch(const std::exception& e) {status_=e.what();}
+    }
+    if(ui.button("custom-ai-reset",{x+third+4,bottom,third,24},"Reset")) {
+        custom_edit_=make_predefined_ai_profile("custom");
+        custom_values_={"100","0","0"};custom_rank_=custom_offset_=0;status_.clear();ui.reset_focus();
+    }
+    if(ui.button("custom-ai-cancel",{x+2*(third+4),bottom,third,24},"Cancel")) {
+        page_=Page::main;status_.clear();ui.reset_focus();
+    }
 }
 void NewGameScreen::initial_controls(Ui& ui,SDL_FRect r) {
     ui.dialog(r,"INITIAL ADVANCED PLAYER SETTINGS");

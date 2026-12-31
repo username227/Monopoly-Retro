@@ -26,6 +26,8 @@
 #include <array>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
+#include <set>
 #include <cmath>
 #include <charconv>
 #include <optional>
@@ -1386,6 +1388,15 @@ struct Shell {
             retro::fit_text(ui,{box.x+4,box.y+2,box.w-8,box.h-4},label,enabled?colors.ink:colors.muted,true);
             return pressed;
         };
+        // Keep text high contrast; the swatch matches the board ownership and dice colors.
+        const auto side_heading=[&](float left,float top,PlayerId id) {
+            const auto& players=game.players();
+            const auto it=std::find_if(players.begin(),players.end(),[&](const auto& p){return p.id==id;});
+            const auto seat=static_cast<std::size_t>(std::distance(players.begin(),it));
+            const SDL_FRect swatch{left+1,top+2,14,12};
+            ui.fill(swatch,retro::player_color(seat,appearance));ui.outline(swatch,colors.ink);
+            retro::fit_text(ui,{left+20,top,half-20,16},game.player(id).setup.name+" gives",colors.ink);
+        };
         ui.dialog(r,receipt?"Trade completed":read_only?"Incoming trade - round "+std::to_string(game.pending_trade()->round):
             counter_draft?"Counteroffer - edit the existing terms":"Trade editor");
         if(!response&&!receipt) {
@@ -1464,8 +1475,8 @@ struct Shell {
                 return lines;
             };
             const float top=(response||receipt)?y:y+24;
-            retro::fit_text(ui,{x,top,half,17},game.player(terms.proposer).setup.name+" gives",colors.accent);
-            retro::fit_text(ui,{right,top,half,17},game.player(terms.recipient).setup.name+" gives",colors.accent);
+            side_heading(x,top,terms.proposer);
+            side_heading(right,top,terms.recipient);
             const auto offered=offer_lines(terms.offered),requested=offer_lines(terms.requested);
             // Keep the exchange together at the top; long bundles and costs
             // each have their own scroll region without displacing the other.
@@ -1487,7 +1498,7 @@ struct Shell {
             const auto draw_side=[&](float left,PlayerId id,TradeBundle& bundle,std::string& cash,
                 std::size_t& selected,std::size_t& offset,std::string_view prefix) {
                 const auto control=std::string(prefix);
-                retro::fit_text(ui,{left,top,half,16},game.player(id).setup.name+" gives",colors.accent);
+                side_heading(left,top,id);
                 const auto& player=game.player(id);
                 const auto cash_label="Cash ("+game.board().currency()+std::to_string(player.cash)+" available)";
                 retro::fit_text(ui,{left,top+16,half,13},cash_label,colors.ink);
@@ -3450,6 +3461,23 @@ void trade_smoke(Shell& shell) {
     const auto state=serialize_game(shell.controller.game());
     const TradeLayout layout(shell.canvas);
     const float x=layout.x,y=layout.y,right=layout.right,footer=layout.footer;
+    shell.appearance.colors={4,5,2,3,0,1};
+    const auto check_trade_colors=[&](float top) {
+        shell.draw(nullptr,false);
+        std::unique_ptr<SDL_Surface,decltype(&SDL_DestroySurface)> pixels(
+            SDL_RenderReadPixels(shell.renderer,nullptr),SDL_DestroySurface);
+        require(pixels!=nullptr);
+        for(std::size_t seat=0;seat<2;++seat) {
+            const float xx=seat==0?x:right;
+            const int px=static_cast<int>((xx+8)*static_cast<float>(pixels->w)/static_cast<float>(shell.canvas.width));
+            const int py=static_cast<int>((top+8)*static_cast<float>(pixels->h)/static_cast<float>(shell.canvas.height));
+            Uint8 red{},green{},blue{},alpha{};
+            require(SDL_ReadSurfacePixel(pixels.get(),px,py,&red,&green,&blue,&alpha));
+            const auto expected=retro::player_color(seat,shell.appearance);
+            check(red==expected.r&&green==expected.g&&blue==expected.b,"Trade heading does not match player color");
+        }
+    };
+    check_trade_colors(y+24);
     const auto click=[&](float px,float py,Uint8 clicks=1) {
         SDL_Event event{};event.type=SDL_EVENT_MOUSE_BUTTON_DOWN;event.button.button=SDL_BUTTON_LEFT;
         event.button.x=px;event.button.y=py;event.button.clicks=clicks;shell.draw(&event);
@@ -3463,10 +3491,12 @@ void trade_smoke(Shell& shell) {
     check(shell.trade_draft.mortgage_choices.size()==1,"Mortgage choice not added");
     shell.trade_offer_cash="25";shell.trade_request_cash="50";click(x+15,footer+12);
     check(shell.trade_preview.has_value()&&shell.trade_preview->mortgages.size()==1,"Trade review missing mortgage costs");
+    check_trade_colors(y+24);
     check(serialize_game(shell.controller.game())==state,"Review changed game state");
     const auto original=shell.trade_preview->terms;
     click(x+15,footer+12);shell.tick(0);shell.tick(0);shell.draw();
     check(shell.modal==Modal::trade_response&&shell.controller.game().pending_trade().has_value(),"Incoming offer not shown");
+    check_trade_colors(y);
     check(shell.controller.game().property(at(3)).owner==a,"Proposed trade transferred ownership");
     SDL_KeyboardEvent key{};key.key=SDLK_C;check(shell.keyboard(key)&&shell.counter_draft,"Counter shortcut");
     check(shell.trade_draft.offered==original.requested&&shell.trade_draft.requested==original.offered,"Counter did not preserve terms");
@@ -4125,14 +4155,44 @@ void setup_smoke(Shell& shell) {
     for(const auto& descriptor:rule_catalog()) check(std::any_of(retro::rule_fields().begin(),retro::rule_fields().end(),
         [&](const auto& field){return field.id==descriptor.id;}),"Missing rule editor field");
     retro::NewGameDraft draft;draft.lineup.board=1;draft.lineup.count=6;
-    draft.lineup.seats[1].personality=3;draft.lineup.seats[1].difficulty=0;
+    draft.lineup.seats[1].personality=1;
     draft.lineup.seats[1].name="Named AI";
     for(auto& seat:draft.lineup.seats) seat.automatic_name=false;
     std::swap(draft.lineup.seats[0].color,draft.lineup.seats[1].color);
     const auto game=draft.build();
     check(game.players().size()==6&&game.board().profile_id()=="uk-classic","Six-player UK setup");
     check(game.players()[1].setup.name=="Named AI"&&game.players()[1].personality->difficulty==AiDifficulty::easy,
-        "AI difficulty must be independent of name/personality");
+        "Easy AI type did not use Easy strategy");
+    const auto random=draft.build(1234);
+    check(serialize_game(random)==serialize_game(draft.build(1234)),"Random AI selection not deterministic for a fixed game seed");
+    std::set<AiDifficulty> random_levels;
+    for(std::uint64_t seed=1;seed<=12;++seed) {
+        const auto generated=draft.build(seed);
+        random_levels.insert(generated.players()[2].personality->difficulty);
+    }
+    check(random_levels.size()==3,"Random AI did not vary strategic difficulty");
+    auto custom=draft;
+    auto& custom_seat=custom.lineup.seats[1];
+    custom_seat.personality=5;
+    custom_seat.custom_profile.personality.difficulty=AiDifficulty::hard;
+    std::swap(custom_seat.custom_profile.personality.preferences[0],custom_seat.custom_profile.personality.preferences[1]);
+    custom_seat.custom_profile.settings.sell_willingness=44;
+    custom_seat.custom_profile.settings.unmortgage=false;
+    custom_seat.custom_profile.settings.observant=73;
+    custom_seat.custom_profile.settings.cheat_probability=8;
+    const auto custom_game=custom.build(123);
+    const auto& configured=custom_game.players()[1];
+    check(configured.custom_ai&&configured.personality==custom_seat.custom_profile.personality&&
+        configured.advanced==custom_seat.custom_profile.settings&&signed_luck(configured.advanced)==0,
+        "Custom AI traits not applied");
+    check(serialize_game(deserialize_game(serialize_game(custom_game)))==serialize_game(custom_game),"Custom AI save roundtrip");
+    for(std::size_t type=1;type<=4;++type) {
+        auto preset=draft;preset.lineup.seats[1].personality=type;
+        const auto resolved=preset.build(123);
+        const auto& player=resolved.players()[1];
+        check(player.personality->difficulty==(type==4?AiDifficulty::normal:static_cast<AiDifficulty>(type-1))&&
+            player.advanced.stupid==(type==4)&&!player.custom_ai,"AI preset mapped incorrectly");
+    }
     check(draft.appearance().colors[0]==1,"Selected appearance");
     auto initial=draft;initial.rules.advanced_controls_enabled=true;
     initial.initial_overrides[0][0]="2300";initial.initial_overrides[0][1]="5";
@@ -4180,6 +4240,17 @@ void setup_smoke(Shell& shell) {
     auto random_lineup=retro::factory_lineup();
     for(std::size_t i=1;i<random_lineup.seats.size();++i) for(std::size_t j=0;j<i;++j)
         check(random_lineup.seats[i].name!=random_lineup.seats[j].name,"Generated duplicate AI name");
+    retro::save_lineup(custom.lineup,dir/"custom-lineup.cfg");
+    check(retro::load_lineup(dir/"custom-lineup.cfg")==custom.lineup,"Custom AI lineup roundtrip");
+    {
+        std::ofstream old(dir/"old-lineup.cfg");
+        old<<"lineup-2 1 6\n";
+        for(std::size_t i=0;i<draft.lineup.seats.size();++i) {
+            const auto& seat=draft.lineup.seats[i];
+            old<<std::quoted(seat.name)<<' '<<seat.control<<' '<<(i==1?3:0)<<" 0 "<<seat.color<<' '<<seat.shape<<' '<<seat.profile_id<<" 0\n";
+        }
+    }
+    check(retro::load_lineup(dir/"old-lineup.cfg").seats[1].personality==1,"Legacy lineup level override not migrated");
     retro::save_lineup(draft.lineup,dir/"lineup.cfg");
     check(retro::load_lineup(dir/"lineup.cfg")==draft.lineup,"Lineup roundtrip");
     draft.lineup.count=4;retro::save_lineup(draft.lineup,dir/"lineup.cfg");
@@ -4203,6 +4274,44 @@ void setup_smoke(Shell& shell) {
         SDL_Event event{};event.type=SDL_EVENT_MOUSE_BUTTON_DOWN;event.button.button=SDL_BUTTON_LEFT;event.button.x=x;event.button.y=y;
         return frame(&event);
     };
+    // Custom AI is configured directly from the single type selector, with
+    // preference order and behavior saved only after confirmation.
+    {
+        const auto custom_dir=dir/"custom-ui";
+        std::filesystem::create_directories(custom_dir);
+        auto lineup=draft.lineup;lineup.seats[1].personality=2;
+        retro::save_lineup(lineup,custom_dir/"lineup.cfg");
+        retro::NewGameScreen editor(custom_dir);editor.open();
+        ui.reset_focus();
+        const auto cframe=[&](const SDL_Event* event=nullptr) {
+            ui.begin(event);ui.clear();auto result=editor.draw(ui,canvas);ui.end();return result;
+        };
+        const auto cclick=[&](float x,float y) {
+            SDL_Event e{};e.type=SDL_EVENT_MOUSE_BUTTON_DOWN;e.button.button=SDL_BUTTON_LEFT;e.button.x=x;e.button.y=y;
+            return cframe(&e);
+        };
+        const float ai_left=left+w*0.44F+1,row_y=top+30+31+18+26;
+        (void)cframe();(void)cclick(ai_left+15,row_y+10);
+        (void)cclick(ai_left+15,row_y+24+5*22+10);
+        check(editor.draft().lineup.seats[1].personality==5,"Custom AI type not selected");
+        (void)cframe();
+        const float edit_button=left+w*0.77F-30;
+        (void)cclick(edit_button,row_y+10);(void)cframe();
+        const float custom_y=top+32,custom_right=left+(w-12)/2+12;
+        (void)cclick(custom_right+8,custom_y+75+8); // Never sell
+        (void)cclick(left+(w-12)/2*0.75F,top+area_h-32-70+10); // Move first preference down
+        (void)cclick(left+20,top+area_h-32+10);
+        const auto& profile=editor.draft().lineup.seats[1].custom_profile;
+        check(profile.settings.never_sell&&profile.personality.preferences.front()==GroupId::light_blue,
+            "Custom AI edit or preference order did not apply");
+        editor.remember();
+        check(retro::load_lineup(custom_dir/"lineup.cfg").seats[1].custom_profile==profile,"Custom UI changes not remembered");
+        (void)cframe();(void)cclick(edit_button,row_y+10);(void)cframe();
+        (void)cclick(custom_right+8,custom_y+75+8);
+        (void)cclick(left+w*0.84F,top+area_h-32+10);
+        check(editor.draft().lineup.seats[1].custom_profile.settings.never_sell,"Cancel changed custom AI");
+        ui.reset_focus();
+    }
     // Profile workflow: visible current association, explicit use, rename,
     // deletion confirmation/cancel, and guest fallback on reopening.
     {

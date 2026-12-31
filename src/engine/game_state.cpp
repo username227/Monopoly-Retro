@@ -119,9 +119,9 @@ void GameState::initialize_personality(PlayerState& p) {
     validate_ai_profile(profile);
     if (p.setup.controller==ControllerKind::predefined_ai) {
         const auto standard=make_predefined_ai_profile(*p.setup.personality_id);
-        // The GUI can select a difficulty independently; nonstandard combinations
-        // are customized, not a standard historical personality.
-        p.custom_ai=p.custom_ai||profile!=standard;
+        // Custom seats and nonstandard combinations are excluded from
+        // standard personality statistics, even when traits equal the defaults.
+        p.custom_ai=p.custom_ai||*p.setup.personality_id=="custom"||profile!=standard;
     }
     if(profile.settings.sell_willingness==0U) profile.settings.never_sell=true;
     p.personality=std::move(profile.personality);
