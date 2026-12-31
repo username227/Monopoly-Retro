@@ -427,13 +427,11 @@ struct Shell {
     bool keyboard(const SDL_KeyboardEvent& e) {
         // Repeated editing keys must reach the field; other controls retain single-press activation.
         if(e.repeat) return e.key==SDLK_ESCAPE || !ui.editing() || capture;
-        // Escape always leaves fullscreen before any dialog/shortcut handling.
-        // A second deliberate press in windowed mode can cancel as usual.
-        if(e.key==SDLK_ESCAPE&&fullscreen_active()) {set_fullscreen(false);return true;}
         if(controller.waiting_for_card_ack()) {
             if(e.key==SDLK_SPACE||retro::chord(e)==settings.shortcuts[static_cast<std::size_t>(Command::advance)]) {
                 if(controller.acknowledge_card()) card_view.reset();
             } else if(e.key==SDLK_F11) set_fullscreen();
+            else if(e.key==SDLK_ESCAPE&&fullscreen_active()) set_fullscreen(false);
             else if(e.key==SDLK_UP||e.key==SDLK_DOWN||e.key==SDLK_PAGEUP||e.key==SDLK_PAGEDOWN||e.key==SDLK_RETURN||e.key==SDLK_TAB)
                 return false; // Card text navigation or focused Continue.
             return true;
@@ -451,7 +449,16 @@ struct Shell {
         }
         const auto c=retro::chord(e);
         const auto matches=[&](Command cmd){return c==settings.shortcuts[static_cast<std::size_t>(cmd)];};
-        if(matches(Command::cancel)) {if(bankruptcy_confirmation) answer_bankruptcy(false);else if(modal==Modal::none&&controller.transaction_request()) controller.close_transaction();else command(Command::cancel);return true;}
+        // Cancel the innermost active UI first. Escape only leaves fullscreen
+        // when there is no cancellable menu, dialog or pending interaction.
+        if(matches(Command::cancel)||(e.key==SDLK_ESCAPE&&fullscreen_active())) {
+            if(bankruptcy_confirmation) answer_bankruptcy(false);
+            else if(modal==Modal::none&&controller.transaction_request()) controller.close_transaction();
+            else if(modal!=Modal::none||open_menu||menu_key) command(Command::cancel);
+            else if(e.key==SDLK_ESCAPE&&fullscreen_active()) set_fullscreen(false);
+            else command(Command::cancel);
+            return true;
+        }
         if(matches(Command::fullscreen)) {set_fullscreen();return true;}
         if(modal==Modal::transaction && financial_mode && (e.mod&(SDL_KMOD_CTRL|SDL_KMOD_ALT|SDL_KMOD_GUI))==0) {
             std::optional<std::size_t> index;
@@ -1325,7 +1332,7 @@ struct Shell {
             }
             ui.text(x,y+245,binding_status,retro::accent,62);
         } else if(modal==Modal::help) {
-            std::vector<std::string> hints{"Keyboard and mouse controls","Tab / Shift+Tab: move focus","Enter: activate focused control","Up / Down: select list item","Mouse: select and click controls","Menu: Alt or move pointer to top edge","Escape: leave fullscreen first","Jail: R roll, P pay fine, C use release card","Historical income tax: F fixed, P percentage",""};
+            std::vector<std::string> hints{"Keyboard and mouse controls","Tab / Shift+Tab: move focus","Enter: activate focused control","Up / Down: select list item","Mouse: select and click controls","Menu: Alt or move pointer to top edge","Escape: close active menu/dialog; otherwise leave fullscreen","Jail: R roll, P pay fine, C use release card","Historical income tax: F fixed, P percentage",""};
             for(std::size_t i=0;i<retro::command_count;++i)
                 hints.push_back(retro::chord_name(settings.shortcuts[i])+" : "+std::string(retro::command_name(static_cast<Command>(i))));
             ui.scroll_panel("help-text",{x,y,512,263},hints,help_offset);
@@ -1605,16 +1612,29 @@ void fullscreen_escape_smoke(Shell& shell) {
     SDL_KeyboardEvent key{};key.key=SDLK_F11;
     check(shell.keyboard(key)&&shell.settings.fullscreen,"F11 failed to enter fullscreen");
     require(SDL_SyncWindow(shell.window));
+    shell.draw(nullptr,false);
+    const auto layout=retro::board_layout(shell.canvas);
+    const float w=std::min(static_cast<float>(shell.canvas.width)-18,std::max(620.0F,layout.interior.w-8));
+    const float h=std::min(static_cast<float>(shell.canvas.height)-24,std::max(432.0F,layout.interior.h-8));
+    const float x=(static_cast<float>(shell.canvas.width)-w)/2;
+    const float y=(static_cast<float>(shell.canvas.height)-h)/2;
+    SDL_Event click{};click.type=SDL_EVENT_MOUSE_BUTTON_DOWN;click.button.button=SDL_BUTTON_LEFT;
+    click.button.x=x+25;click.button.y=y+30+31+18+6*26+5+33+10;
+    shell.draw(&click,false);shell.draw(nullptr,false);
     key.key=SDLK_ESCAPE;
+    check(shell.keyboard(key)&&shell.fullscreen_active(),"Escape left fullscreen instead of closing rule submenu");
+    check(shell.modal==Modal::new_game&&shell.setup.draft().lineup==lineup&&shell.running,
+        "Escape failed to return from rule submenu to setup");
+    key.repeat=true;
+    check(shell.keyboard(key)&&shell.modal==Modal::new_game&&shell.fullscreen_active(),"Held Escape cancelled setup");
+    key.repeat=false;
+    check(shell.keyboard(key)&&shell.modal==Modal::none&&shell.fullscreen_active(),"Escape failed to cancel setup first");
+    shell.command(Command::menu);
+    check(shell.open_menu.has_value(),"Failed to open menu in fullscreen");
+    check(shell.keyboard(key)&&!shell.open_menu&&shell.fullscreen_active(),"Escape failed to dismiss menu first");
     check(shell.keyboard(key)&&!shell.settings.fullscreen,"Escape failed to exit fullscreen");
     require(SDL_SyncWindow(shell.window));
     check(!shell.fullscreen_active(),"Native fullscreen flag remained set");
-    check(shell.modal==Modal::new_game&&shell.setup.draft().lineup==lineup&&shell.running,
-        "Fullscreen Escape cancelled New Game");
-    key.repeat=true;
-    check(shell.keyboard(key)&&shell.modal==Modal::new_game,"Held Escape cancelled setup");
-    key.repeat=false;
-    check(shell.keyboard(key)&&shell.modal==Modal::none,"Windowed Escape failed to cancel setup");
     shell.resize();
     shell.restart();
 }

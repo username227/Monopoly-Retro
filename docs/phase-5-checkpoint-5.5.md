@@ -133,3 +133,5 @@ prices and building indicators remain separate; side and jail regions
 also use the upright packing. The lineup preview and player badges mirror
 the standing pieces. SDL smoke checks token proportions, bounds and
 non-overlap at the supported test geometries.
+
+The Escape priority described above was superseded in checkpoint 5.9: active menus or dialogs are cancelled before exiting fullscreen.

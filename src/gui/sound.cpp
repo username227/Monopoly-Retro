@@ -110,7 +110,7 @@ void cell_door(std::vector<float>& out,float level) {
     for(auto& sample:out) peak=std::max(peak,std::abs(sample));
     // A jail impact is intentionally more prominent than a token step.
     // Fade the near-silent tail and bound the peak even at maximum volume.
-    const auto gain=peak>0?level*1.8F/peak:0.0F;
+    const auto gain=peak>0?level*3.2F/peak:0.0F; // jail only; max peak 0.8 at full volume
     constexpr auto fade=static_cast<unsigned>(rate)*50U/1000U;
     for(std::size_t i=0;i<out.size();++i)
         out[i]*=gain*std::min(1.0F,static_cast<float>(out.size()-1U-i)/static_cast<float>(fade));

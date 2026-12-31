@@ -94,7 +94,7 @@ The menu bar is normally hidden, revealed by Alt or moving the mouse to the uppe
 | Shortcut     | Action                          |
 | ------------ | ------------------------------- |
 | Space        | Contextual gameplay progression |
-| Escape       | Exit fullscreen first; otherwise close or cancel current dialog |
+| Escape       | Close or cancel current submenu, dialog or pending interaction first; otherwise exit fullscreen |
 | Alt          | Reveal menu bar                 |
 | Ctrl+N       | New game                        |
 | Ctrl+O       | Load game                       |
