@@ -297,7 +297,7 @@ TEST_CASE("Rechecksummed inconsistent finite bank and duplicate card state are r
 
 // The fixture uses one human and one neutral profile named "profile":
 // two optional flags, name length and bytes, difficulty, preference length and ten group IDs.
-constexpr std::size_t fixture_v11_extension=25U+8U;
+constexpr std::size_t fixture_v11_extension=1U+25U+8U;
 constexpr std::size_t fixture_v10_extension=18U+fixture_v11_extension;
 constexpr std::size_t fixture_v7_v8_extension=fixture_v10_extension+2U+8U+7U+8U+8U+10U*8U+1U+8U;
 
@@ -530,10 +530,22 @@ TEST_CASE("Rechecksummed rent-challenge saves reject expired pending challenge a
 TEST_CASE("Version-eleven saves migrate with empty trade rejection memory","[save][ai][trade]") {
     const auto current=serialize_game(started());
     auto old=current;
-    old.resize(old.size()-8U); // v12 empty rejected-offer vector
+    old.resize(old.size()-9U); // v12 empty rejected-offer vector and v14 decision flag
     old[8]=11;
     const auto size=static_cast<std::uint64_t>(old.size()-32U);
     for(unsigned i=0;i<8U;++i) old[16U+i]=static_cast<std::uint8_t>(size>>(8U*i));
     rechecksum(old);
     CHECK(serialize_game(deserialize_game(old))==current);
+}
+
+
+TEST_CASE("Version-thirteen saves migrate with no human rent decision","[save][cheating]") {
+    const auto current=serialize_game(started());
+    auto old=current;REQUIRE(old.back()==0);old.pop_back();old[8]=13;
+    const auto size=static_cast<std::uint64_t>(old.size()-32U);
+    for(unsigned i=0;i<8U;++i) old[16U+i]=static_cast<std::uint8_t>(size>>(8U*i));
+    rechecksum(old);
+    auto g=deserialize_game(old);
+    CHECK_FALSE(g.pending_rent_decision());
+    CHECK(serialize_game(g)==current);
 }

@@ -463,7 +463,7 @@ This behavior applies generally, rather than specifically to cheating. It reduce
 - Prevent controller substitution from replenishing cheating attempts.
 - Ensure graphical and headless execution produce consistent rule outcomes.
 
-The exact treatment of saving and loading during active timed cheating decisions requires implementation-level review to prevent timer resets or inadvertent disclosure.
+Engine save format v14 preserves the prepared rent obligation and elapsed decision time; older saves migrate with no human decision pending. In 5.13, GUI save/load must defer at a generic safe boundary for unresolved actions, rather than expose an AI evasion attempt or let a player reset a decision clock.
 
 ## **5.11 — Player profiles, names and controller substitution**
 

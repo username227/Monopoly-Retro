@@ -412,6 +412,19 @@ void SaveCodec::validate(const GameState& g) {
             (!g.last_debt_settlement_ || g.last_debt_settlement_->obligation.id<d.id),
             "Invalid pending rent challenge");
     }
+    if(g.pending_rent_decision_) {
+        const auto& c=*g.pending_rent_decision_;
+        const auto& d=c.obligation;
+        obligation(d);
+        require(phase==P::awaiting_landing && !g.pending_rent_challenge_ &&
+            g.can_attempt_rent_cheat(d.payer) && c.elapsed_ms<rent_decision_deadline_ms &&
+            d.id==g.last_obligation_id_ && d.cause==PaymentCause::rent && d.amount>0 &&
+            d.recipient && g.player(*d.recipient).setup.controller!=ControllerKind::human &&
+            g.pending_landing_ && d.rent_origin && g.pending_landing_->space==d.rent_origin->space &&
+            g.property(d.rent_origin->space).owner==d.recipient &&
+            (!g.last_debt_settlement_ || g.last_debt_settlement_->obligation.id<d.id),
+            "Invalid pending human rent decision");
+    }
     if (g.last_debt_settlement_) {
         const auto& settlement = *g.last_debt_settlement_;
         obligation(settlement.obligation);

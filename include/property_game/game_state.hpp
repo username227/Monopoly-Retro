@@ -86,7 +86,7 @@ struct CashObligation {
 };
 
 // Host-only pending challenge; do not announce its existence to the owner.
-inline constexpr std::uint64_t rent_notice_ms = 5000;
+inline constexpr std::uint64_t rent_decision_deadline_ms = 5000;
 inline constexpr std::uint64_t rent_challenge_deadline_ms = 10000;
 struct PendingRentChallenge {
     CashObligation obligation;
@@ -424,6 +424,10 @@ public:
     // Human payer may explicitly attempt evasion instead of ordinary payment.
     // AI payers automatically sample their configured probability.
     [[nodiscard]] bool can_attempt_rent_cheat(PlayerId id) const;
+    // Start the human's timed choice after arrival presentation. The rent
+    // obligation (including any fresh utility roll) is calculated once.
+    void begin_rent_decision(PlayerId id);
+    [[nodiscard]] const std::optional<PendingRentChallenge>& pending_rent_decision() const noexcept { return pending_rent_decision_; }
     [[nodiscard]] const std::optional<PendingRentChallenge>& pending_rent_challenge() const noexcept { return pending_rent_challenge_; }
     [[nodiscard]] std::uint64_t luck_rng_state() const noexcept { return luck_rng_.state(); }
     [[nodiscard]] std::uint64_t cheating_rng_state() const noexcept { return cheating_rng_.state(); }
@@ -540,6 +544,7 @@ private:
     DiceGenerator luck_rng_;
     DiceGenerator cheating_rng_;
     std::optional<PendingRentChallenge> pending_rent_challenge_;
+    std::optional<PendingRentChallenge> pending_rent_decision_;
     std::optional<SpeedRollState> speed_roll_;
     std::vector<AuditEntry> audit_history_;
     std::vector<DiagnosticEvent> diagnostic_events_;
@@ -645,7 +650,8 @@ private:
     [[nodiscard]] Money calculate_rent(SpaceId space, std::uint32_t dice_total) const;
     [[nodiscard]] Money gross_tax(PlayerId id, std::uint32_t percent) const;
     void settle_landing_obligation(const CashObligation& obligation);
-    std::optional<CashObligation> try_rent_cheat(PlayerId payer, PlayerId owner, Money amount, bool deliberate);
+    std::optional<CashObligation> try_rent_cheat(PlayerId payer, PlayerId owner, Money amount, bool deliberate, std::optional<CashObligation> prepared = std::nullopt);
+    Money owned_landing_rent(PlayerId id, std::optional<DiceRoll> forced_utility);
     void finish_rent_cheat(const CashObligation& obligation, bool caught);
     void advance_rent_challenge(std::uint64_t elapsed_ms);
     CashObligation charge_landing(PlayerId id, std::optional<PlayerId> recipient,

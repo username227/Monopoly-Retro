@@ -720,3 +720,69 @@ TEST_CASE("Percentage income tax reports the actual amount after choice only","[
     app.replace_game(app.game());app.update(0);
     if(const auto next=app.take_event()) CHECK_FALSE(next->tax_payment);
 }
+
+namespace {
+GameState cheat_fixture(bool human_owner,unsigned cheat_probability=100) {
+    SetupRules rules;rules.cheating_enabled=true;
+    auto profile=make_predefined_ai_profile("normal");
+    profile.settings.cheat_probability=cheat_probability;
+    profile.settings.observant=0;
+    const PlayerSetup human{"Human",ControllerKind::human,{}};
+    const PlayerSetup ai{"AI",ControllerKind::predefined_ai,"custom",profile};
+    GameState g(make_us_board(),rules,human_owner?std::vector<PlayerSetup>{human,ai}:
+        std::vector<PlayerSetup>{ai,human},42);
+    start(g);
+    g.roll_movement(a,DiceRoll{1,2});g.purchase_landing(a,g.preview_purchase(a));
+    g.roll_movement(b,DiceRoll{1,2});
+    return g;
+}
+}
+
+TEST_CASE("Interactive human rent decision begins on arrival and expires without spending attempt","[app][cheating]") {
+    auto g=cheat_fixture(false);
+    auto app=interactive(g);
+    CHECK_FALSE(app.game().pending_rent_decision());
+    CHECK(app.human_actions().empty());
+    app.update(0);
+    REQUIRE(app.game().pending_rent_decision());
+    CHECK(app.human_actions().size()==2);
+    app.update(4999);
+    REQUIRE(app.game().pending_rent_decision());
+    CHECK(app.game().pending_rent_decision()->elapsed_ms==4999);
+    const auto amount=app.game().pending_rent_decision()->obligation.amount;
+    app.request_pause(true);CHECK(app.pause_pending());CHECK_FALSE(app.paused());
+    app.update(1);
+    REQUIRE_FALSE(app.game().pending_rent_decision());
+    const auto event=app.take_event();REQUIRE(event);REQUIRE(event->rent_payment);
+    CHECK(event->rent_payment->amount==amount);CHECK(app.game().player(b).advanced.cheats_left==5);
+    app.update(0);CHECK(app.paused());
+}
+
+TEST_CASE("Interactive challenge is invisible and Space collects rent immediately without advancing another move","[app][cheating]") {
+    auto g=cheat_fixture(true);
+    auto app=interactive(g);app.update(0);
+    REQUIRE(app.game().pending_rent_challenge());
+    const auto initial=app.take_event();REQUIRE(initial);CHECK_FALSE(initial->rent_payment);
+    CHECK(app.human_actions().empty());
+    const auto moves=app.game().completed_moves();
+    const auto debt=app.game().pending_rent_challenge()->obligation;
+    REQUIRE(app.advance());
+    CHECK_FALSE(app.game().pending_rent_challenge());
+    const auto event=app.take_event();REQUIRE(event);REQUIRE(event->rent_payment);
+    CHECK(event->rent_payment->amount==debt.amount);
+    CHECK(event->actor==b);
+    CHECK(app.game().completed_moves()==moves+1);
+}
+
+TEST_CASE("Unchallenged AI rent evasion times out without payment or bill","[app][cheating]") {
+    auto g=cheat_fixture(true);
+    auto app=interactive(g);app.update(0);drain(app);
+    REQUIRE(app.game().pending_rent_challenge());
+    app.request_pause(true);CHECK(app.pause_pending());CHECK_FALSE(app.paused());
+    app.update(9999);CHECK(app.human_actions().empty());REQUIRE(app.game().pending_rent_challenge());
+    app.update(1);
+    REQUIRE_FALSE(app.game().pending_rent_challenge());
+    const auto event=app.take_event();REQUIRE(event);CHECK_FALSE(event->rent_payment);
+    app.update(0);CHECK(app.paused());
+    CHECK(app.game().last_debt_settlement()->paid==0);
+}

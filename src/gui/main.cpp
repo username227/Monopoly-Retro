@@ -427,6 +427,19 @@ struct Shell {
     bool keyboard(const SDL_KeyboardEvent& e) {
         // Repeated editing keys must reach the field; other controls retain single-press activation.
         if(e.repeat) return e.key==SDLK_ESCAPE || !ui.editing() || capture;
+        if(controller.game().pending_rent_decision()) {
+            if(e.key==SDLK_SPACE) (void)submit_kind(D::resolve_owned);
+            else if(e.key==SDLK_C) (void)submit_kind(D::attempt_rent_cheat);
+            else if(e.key==SDLK_F11) set_fullscreen();
+            else if(e.key==SDLK_ESCAPE&&fullscreen_active()) set_fullscreen(false);
+            else if(retro::chord(e)==settings.shortcuts[static_cast<std::size_t>(Command::pause)]) toggle_pause();
+            else if(e.key==SDLK_TAB||e.key==SDLK_RETURN) return false; // keyboard focus in decision dialog
+            return true;
+        }
+        if(e.key==SDLK_SPACE&&controller.game().pending_rent_challenge()) {
+            (void)controller.advance();
+            return true;
+        }
         if(controller.waiting_for_card_ack()) {
             if(e.key==SDLK_SPACE||retro::chord(e)==settings.shortcuts[static_cast<std::size_t>(Command::advance)]) {
                 if(controller.acknowledge_card()) card_view.reset();
@@ -529,7 +542,8 @@ struct Shell {
             bill->elapsed+=std::min<std::uint64_t>(elapsed,700-bill->elapsed);
             if(bill->elapsed==700||!controller.preferences().financial_animation) bill.reset();
         }
-        if(modal==Modal::none && !open_menu) {
+        if((modal==Modal::none && !open_menu)||controller.game().pending_rent_challenge()||
+           controller.game().pending_rent_decision()) {
             controller.update(elapsed);
             if(controller.open_transaction()) open_transaction_dialog();
         }
@@ -583,6 +597,9 @@ struct Shell {
             message=event->action?action_name(*event->action):"Game clock updated";
             std::string entry=event->actor?controller.game().player(*event->actor).setup.name+": ":"";
             entry+=message;
+            // Explicit feedback only for the human's own deliberate attempt.
+            if(event->action==D::attempt_rent_cheat)
+                entry+=(event->rent_payment||controller.game().pending_debt())?" - caught, full rent due":" - rent evaded";
             if(event->bid_amount) entry+=" "+controller.game().board().currency()+std::to_string(*event->bid_amount);
             if(event->dice) {dice=event->dice;card_text.clear();entry+=" ("+std::to_string(event->dice->first)+" + "+std::to_string(event->dice->second)+")";}
             if(event->card) {
@@ -699,11 +716,12 @@ struct Shell {
         const auto context=decision_context(game);
         std::string current=controller.animated_dice()?"Rolling dice...":controller.displayed_token()?"Moving...":controller.end_ack_actor()?
             "Turn complete: "+game.player(*controller.end_ack_actor()).setup.name:game.phase()==TurnPhase::finished?"Game finished":
-            game.phase()==TurnPhase::awaiting_rent_challenge?"Resolving rent...":
+            game.phase()==TurnPhase::awaiting_rent_challenge&&game.current_player()?"Decision: "+game.player(*game.current_player()).setup.name:
             context?"Decision: "+game.player(context->actor).setup.name:"Waiting...";
         if(game.phase()==TurnPhase::awaiting_speed_choice) current="Speed Die: choose destination";
         if(game.phase()==TurnPhase::awaiting_debt && game.pending_debt())
             current="Amount due: "+game.board().currency()+std::to_string(game.pending_debt()->amount);
+        if(controller.pause_pending()) current="Pause pending - waiting for current action to complete.";
         const float action_y=y+die+48;
         retro::fit_text(ui,{x,y+die+30,width,16},current,colors.ink);
         std::vector<std::string> labels;
@@ -750,7 +768,7 @@ struct Shell {
             if(ui.button("confirm",{x,buttons_y,half,22},"OK",!actions.empty(),"Confirm selected action")) dispatch(false);
             if(ui.button("advance",{x+half+3,buttons_y,half,22},"Next",!actions.empty()||!controller.ready(),"Safe ordinary progress (Space by default)")) dispatch(true);
         }
-        if(ui.button("pause",{x,buttons_y+25,width,20},controller.paused()?"Resume":controller.pause_pending()?"Cancel pending pause":"Pause")) toggle_pause();
+        if(ui.button("pause",{x,buttons_y+25,width,20},controller.paused()?"Resume":controller.pause_pending()?"Pause pending":"Pause")) toggle_pause();
         const float tx_y=buttons_y+48;
         const float third=(width-6)/3;
         const auto financier=game.financing_player();
@@ -1278,6 +1296,10 @@ struct Shell {
         } else if(modal==Modal::current_rules) {
             std::vector<std::string> lines;
             for(const auto& f:retro::rule_fields()) lines.push_back(f.label+": "+f.get(controller.game().rules()));
+            if(controller.game().rules().cheating_enabled) {
+                const auto explanation=retro::rent_evasion_help(controller.game().rules().max_cheat_attempts);
+                lines.insert(lines.end(),explanation.begin(),explanation.end());
+            }
             ui.scroll_panel("current-rules",{r.x+8,r.y+28,r.w-16,r.h-78},retro::wrap_lines(lines,r.w-16),help_offset);
         } else if(modal==Modal::portfolio && portfolio_player) {
             const auto lines=retro::portfolio_details(controller.game(),*portfolio_player);
@@ -1335,11 +1357,13 @@ struct Shell {
             std::vector<std::string> hints{"Keyboard and mouse controls","Tab / Shift+Tab: move focus","Enter: activate focused control","Up / Down: select list item","Mouse: select and click controls","Menu: Alt or move pointer to top edge","Escape: close active menu/dialog; otherwise leave fullscreen","Jail: R roll, P pay fine, C use release card","Historical income tax: F fixed, P percentage",""};
             for(std::size_t i=0;i<retro::command_count;++i)
                 hints.push_back(retro::chord_name(settings.shortcuts[i])+" : "+std::string(retro::command_name(static_cast<Command>(i))));
-            ui.scroll_panel("help-text",{x,y,512,263},hints,help_offset);
+            const auto explanation=retro::rent_evasion_help(controller.game().rules().max_cheat_attempts);
+            hints.insert(hints.end(),explanation.begin(),explanation.end());
+            ui.scroll_panel("help-text",{x,y,512,263},retro::wrap_lines(hints,512),help_offset);
         } else if(modal==Modal::about) {
             ui.text(x,y,"MONOPOLY - independent C++ game");
             ui.text(x,y+24,"SDL3 retro interface toolkit");
-            ui.text(x,y+48,"Checkpoint 5.9 - animation, sound and pacing.");
+            ui.text(x,y+48,"Checkpoint 5.10 - rent evasion and detection.");
         } else ui.text(x,y,notice,retro::ink,63);
         if(ui.button("close-dialog",{r.x+r.w-120,r.y+r.h-43,100,30},"Close")) close();
         controller.set_preferences(settings.gameplay);
@@ -1362,9 +1386,30 @@ struct Shell {
         }
         ui.set_palette(retro::PaletteMode::dark);
     }
+    void draw_rent_decision() {
+        const auto& pending=controller.game().pending_rent_decision();
+        if(!pending) return;
+        const auto& game=controller.game();
+        const auto& debt=pending->obligation;
+        const auto area=retro::board_layout(canvas).interior;
+        const float w=std::min(470.0F,area.w-16),h=std::min(214.0F,area.h-16);
+        const SDL_FRect r{area.x+(area.w-w)/2,area.y+(area.h-h)/2,w,h};
+        ui.set_palette(retro::PaletteMode::light_center);
+        ui.dialog(r,"RENT PAYMENT");
+        const float x=r.x+8,width=r.w-16;
+        retro::fit_text(ui,{x,r.y+31,width,22},"Rent owed to "+game.player(*debt.recipient).setup.name,ui.colors().ink,true);
+        retro::fit_text(ui,{x,r.y+56,width,31},game.board().currency()+std::to_string(debt.amount),ui.colors().accent,true);
+        retro::fit_text(ui,{x,r.y+90,width,22},"Attempts remaining: "+std::to_string(game.player(debt.payer).advanced.cheats_left)+
+            " of "+std::to_string(game.rules().max_cheat_attempts),ui.colors().ink,true);
+        const auto seconds=(rent_decision_deadline_ms-pending->elapsed_ms+999U)/1000U;
+        retro::fit_text(ui,{x,r.y+116,width,27},"Rent paid automatically in "+std::to_string(seconds)+" s",ui.colors().ink,true);
+        if(ui.button("rent-pay",{x,r.y+r.h-64,width,26},"Pay rent (Space)")) (void)submit_kind(D::resolve_owned);
+        if(ui.button("rent-evade",{x,r.y+r.h-32,width,26},"Attempt to cheat (C)")) (void)submit_kind(D::attempt_rent_cheat);
+        ui.set_palette(retro::PaletteMode::dark);
+    }
     void draw(const SDL_Event* event=nullptr,bool present=true) {
         ui.begin(event);ui.clear();
-        ui.interactive(!controller.waiting_for_card_ack() && modal==Modal::none && !open_menu && !finance_screen() && !(event && event->type==SDL_EVENT_MOUSE_BUTTON_DOWN && event->button.y<30));
+        ui.interactive(!controller.game().pending_rent_decision() && !controller.waiting_for_card_ack() && modal==Modal::none && !open_menu && !finance_screen() && !(event && event->type==SDL_EVENT_MOUSE_BUTTON_DOWN && event->button.y<30));
         if(modal==Modal::new_game) {
             const bool uk=setup.draft().lineup.board==1;
             if(!setup_preview||(setup_preview->board().profile_id()=="uk-classic")!=uk)
@@ -1372,7 +1417,9 @@ struct Shell {
                     std::vector<PlayerSetup>{{"Preview 1",ControllerKind::human,{}},{"Preview 2",ControllerKind::human,{}}},42);
             (void)retro::draw_board(ui,retro::board_layout(canvas),*setup_preview,std::nullopt);
         } else draw_main();
-        if(controller.waiting_for_card_ack()) {
+        if(controller.game().pending_rent_decision()) {
+            ui.interactive(true);draw_rent_decision();
+        } else if(controller.waiting_for_card_ack()) {
             ui.interactive(true);draw_card_acknowledgment();
         } else {
             ui.interactive(modal==Modal::none);draw_menu();
@@ -2059,6 +2106,37 @@ void flow_smoke(Shell& shell) {
     shell.restart();
 }
 
+void cheating_smoke(Shell& shell) {
+    const auto a=static_cast<PlayerId>(1),b=static_cast<PlayerId>(2);
+    const auto fixture=[&](bool human_owner) {
+        SetupRules rules;rules.cheating_enabled=true;
+        auto profile=make_predefined_ai_profile("normal");
+        profile.settings.cheat_probability=100;profile.settings.observant=0;
+        const PlayerSetup human{"Human",ControllerKind::human,{}};
+        const PlayerSetup ai{"AI",ControllerKind::predefined_ai,"custom",profile};
+        GameState g(make_us_board(),rules,human_owner?std::vector<PlayerSetup>{human,ai}:std::vector<PlayerSetup>{ai,human},42);
+        g.roll_for_order(a,DiceRoll{5,6});g.roll_for_order(b,DiceRoll{1,2});
+        g.roll_movement(a,DiceRoll{1,2});g.purchase_landing(a,g.preview_purchase(a));
+        g.roll_movement(b,DiceRoll{1,2});return g;
+    };
+    shell.controller.set_preferences({Speed::very_fast,false,false,0});
+    shell.controller.replace_game(fixture(false));shell.clear_presentation("Rent decision test");shell.tick(0);shell.draw();
+    check(shell.controller.game().pending_rent_decision().has_value(),"Human rent prompt not started");
+    SDL_KeyboardEvent key{};key.key=SDLK_C;
+    check(shell.keyboard(key),"Human evasion key was not consumed");
+    shell.tick(0);
+    check(shell.controller.game().player(b).advanced.cheats_left==4,"Human evasion did not spend attempt");
+    shell.controller.replace_game(fixture(true));shell.clear_presentation("Silent test");shell.tick(0);shell.draw();
+    check(shell.controller.game().pending_rent_challenge().has_value()&&shell.actions.empty()&&!shell.bill,
+        "AI attempted rent evasion visibly or produced a bill");
+    key.key=SDLK_SPACE;
+    check(shell.keyboard(key),"Silent challenge key not consumed");
+    shell.tick(0);
+    check(!shell.controller.game().pending_rent_challenge()&&shell.controller.game().last_debt_settlement()->paid>0,
+        "Space failed immediate silent challenge");
+    shell.restart();
+}
+
 void jail_tax_shortcut_smoke(Shell& shell) {
     const auto a=static_cast<PlayerId>(1),b=static_cast<PlayerId>(2);
     SetupRules rules;rules.advanced_controls_enabled=true;rules.income_tax_mode=IncomeTaxMode::choice;
@@ -2362,6 +2440,7 @@ int run(bool smoke) {
         jail_sound_smoke(shell);
         flow_smoke(shell);
         jail_tax_shortcut_smoke(shell);
+        cheating_smoke(shell);
         financial_smoke(shell);
         trade_smoke(shell);
         auction_debt_smoke(shell);

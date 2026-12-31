@@ -62,7 +62,7 @@ bool GameState::can_attempt_rent_cheat(PlayerId id) const {
         calculate_rent(space.id,total) > 0;
 }
 
-std::optional<CashObligation> GameState::try_rent_cheat(PlayerId payer, PlayerId owner, Money amount, bool deliberate) {
+std::optional<CashObligation> GameState::try_rent_cheat(PlayerId payer, PlayerId owner, Money amount, bool deliberate, std::optional<CashObligation> prepared) {
     auto& p = mutable_player(payer);
     if (!rules_.cheating_enabled || p.advanced.cheats_left == 0) return std::nullopt;
     if (p.setup.controller == ControllerKind::human) {
@@ -71,7 +71,7 @@ std::optional<CashObligation> GameState::try_rent_cheat(PlayerId payer, PlayerId
         const auto chance=attempt_basis_points(p.advanced,p.cash,amount,rules_.go_salary,player(owner));
         if (chance==0 || cheating_rng_.uniform_below(10000U)>=chance) return std::nullopt;
     }
-    const auto obligation = new_obligation(payer,owner,amount,PaymentCause::rent);
+    const auto obligation = prepared?*prepared:new_obligation(payer,owner,amount,PaymentCause::rent);
     --p.advanced.cheats_left;
     audit(AuditKind::cheating,payer,"rent_cheat.attempt",std::to_string(obligation.id),
         std::to_string(p.advanced.cheats_left));
@@ -102,7 +102,6 @@ void GameState::finish_rent_cheat(const CashObligation& obligation, bool caught)
 
 bool GameState::can_challenge_rent_cheat(PlayerId owner) const noexcept {
     return pending_rent_challenge_ && pending_rent_challenge_->obligation.recipient == owner &&
-        pending_rent_challenge_->elapsed_ms >= rent_notice_ms &&
         pending_rent_challenge_->elapsed_ms < rent_challenge_deadline_ms;
 }
 
@@ -116,6 +115,15 @@ void GameState::challenge_rent_cheat(PlayerId owner, std::uint64_t obligation_id
 }
 
 void GameState::advance_rent_challenge(std::uint64_t elapsed_ms) {
+    if(pending_rent_decision_) {
+        auto& decision=*pending_rent_decision_;
+        decision.elapsed_ms+=std::min(elapsed_ms,rent_decision_deadline_ms-decision.elapsed_ms);
+        if(decision.elapsed_ms==rent_decision_deadline_ms) {
+            const auto payer=decision.obligation.payer;
+            (void)resolve_owned_landing(payer);
+        }
+        return;
+    }
     if (!pending_rent_challenge_) return;
     auto& challenge = *pending_rent_challenge_;
     challenge.elapsed_ms += std::min(elapsed_ms,rent_challenge_deadline_ms-challenge.elapsed_ms);

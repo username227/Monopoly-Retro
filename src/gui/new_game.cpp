@@ -271,8 +271,35 @@ bool NewGameScreen::apply_field() {
         status_.clear();return true;
     } catch(const std::exception& e) {status_=e.what();return false;}
 }
+std::vector<std::string> rent_evasion_help(unsigned attempts) {
+    return {"Optional rent evasion (off by default)",
+        "At most one human player. Each seat has up to "+std::to_string(attempts)+" attempts for the entire game.",
+        "When you owe rent to an AI, a five-second choice displays the actual rent.",
+        "Space or Pay Rent pays normally. C or Attempt to Cheat spends one attempt.",
+        "If the AI detects you, the full rent is due; otherwise you keep the money.",
+        "An AI may attempt to avoid paying your rent without an announcement.",
+        "Watch for missing payment sounds, dollar bill graphics and unchanged cash balances.",
+        "Press Space within ten seconds of the missing payment to challenge. You may challenge immediately.",
+        "Only the owner can challenge. A successful challenge collects full rent or begins debt resolution.",
+        "If no challenge is made within ten seconds, the rent is evaded. AI-to-AI evasion resolves immediately.",
+        "Pause waits for unresolved actions to complete. Attempts cannot be replenished by changing controllers."};
+}
+
+NewGameScreen::Result NewGameScreen::disclose_cheating(Ui& ui,SDL_FRect r) {
+    ui.dialog(r,"RENT EVASION - RULES");
+    const float x=r.x+12,w=r.w-24;
+    const SDL_FRect body{x,r.y+32,w,r.h-78};
+    ui.scroll_panel("cheat-disclosure",body,wrap_lines(rent_evasion_help(draft_.rules.max_cheat_attempts),body.w),cheat_help_offset_);
+    if(ui.button("cheat-back",{x,r.y+r.h-34,(w-8)/2,26},"Back")) {
+        page_=Page::main;pending_game_.reset();ui.reset_focus();
+    }
+    if(ui.button("cheat-confirm",{x+(w+8)/2,r.y+r.h-34,(w-8)/2,26},"Understand - start game")) return Result::start;
+    return Result::none;
+}
+
 bool NewGameScreen::cancel_page(Ui& ui) {
     if(page_==Page::main) return false;
+    if(page_==Page::cheat_disclosure) pending_game_.reset();
     page_=Page::main;status_.clear();ui.reset_focus();return true;
 }
 NewGameScreen::Result NewGameScreen::draw(Ui& ui,Canvas canvas) {
@@ -285,6 +312,7 @@ NewGameScreen::Result NewGameScreen::draw(Ui& ui,Canvas canvas) {
     auto result=Result::none;
     if(page_==Page::main) result=main(ui,area);
     else if(page_==Page::category) category(ui,area);
+    else if(page_==Page::cheat_disclosure) result=disclose_cheating(ui,area);
     else if(page_==Page::choose_preset) pick_preset(ui,area);
     else preset_dialog(ui,area);
     ui.set_palette(PaletteMode::dark);
@@ -366,7 +394,11 @@ NewGameScreen::Result NewGameScreen::main(Ui& ui,SDL_FRect r) {
     ui.fill({start.x+2,start.y+2,start.w-4,start.h-4},{205,233,213,255});
     fit_text(ui,{start.x+4,start.y+2,start.w-8,start.h-4},"START GAME",ui.colors().ink,true);
     if(begin) {
-        try {pending_game_=draft_.build();return Result::start;}
+        try {
+            pending_game_=draft_.build();
+            if(draft_.rules.cheating_enabled) {page_=Page::cheat_disclosure;cheat_help_offset_=0;ui.reset_focus();return Result::none;}
+            return Result::start;
+        }
         catch(const std::exception& e){status_=e.what();}
     }
     const auto summary=status_.empty()&&draft_.rules.cheating_enabled?

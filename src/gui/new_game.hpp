@@ -18,6 +18,7 @@ struct RuleField {
     std::optional<property_game::DeckKind> deck_edition{};
 };
 const std::vector<RuleField>& rule_fields();
+std::vector<std::string> rent_evasion_help(unsigned attempts);
 void copy_category(property_game::SetupRules& to,const property_game::SetupRules& from,RuleCategory category);
 struct SeatSetup {
     std::string name;
@@ -58,10 +59,11 @@ private:
     bool apply_field();
     void refresh_value();
     Result main(Ui& ui,SDL_FRect area);
+    Result disclose_cheating(Ui& ui,SDL_FRect area);
     void category(Ui& ui,SDL_FRect area);
     void preset_dialog(Ui& ui,SDL_FRect area);
     void pick_preset(Ui& ui,SDL_FRect area);
-    enum class Page { main, category, save_preset, rename_preset, delete_preset, import_preset, choose_preset };
+    enum class Page { main, category, save_preset, rename_preset, delete_preset, import_preset, choose_preset, cheat_disclosure };
     std::filesystem::path directory_;
     NewGameDraft draft_;
     property_game::SetupRules local_defaults_, category_rules_;
@@ -73,7 +75,7 @@ private:
     std::vector<std::size_t> category_fields_;
     RuleCategory category_{};
     Page page_{Page::main};
-    std::size_t preset_index_{},preset_choice_{},preset_offset_{},field_index_{},field_offset_{};
+    std::size_t preset_index_{},preset_choice_{},preset_offset_{},field_index_{},field_offset_{},cheat_help_offset_{};
     std::string value_,status_,preset_name_;
     std::optional<property_game::GameState> pending_game_;
 };

@@ -176,6 +176,10 @@ std::vector<DecisionAction> Controller::human_actions() const {
     if (!ready() || paused_ || transaction_open_ || end_ack_) return {};
     const auto context = decision_context(game_);
     if (!context || game_.player(context->actor).setup.controller != ControllerKind::human) return {};
+    if(flow_==TurnFlow::interactive) {
+        if(context->phase==P::awaiting_rent_challenge) return {}; // never reveal an AI attempt
+        if(game_.can_attempt_rent_cheat(context->actor)&&!game_.pending_rent_decision()) return {};
+    }
     return decision_actions(game_);
 }
 
@@ -212,7 +216,7 @@ bool Controller::execute_human(const DecisionContext& context,const DecisionActi
     AiStepPresentation details;
     execute(next, context.actor, action, details);
     game_ = std::move(next);
-    record(before, context.actor, action.kind, details, auction_phase(context.phase),
+    record(before, context.phase==P::awaiting_rent_challenge?before.turn_player:std::optional<PlayerId>{context.actor}, action.kind, details, auction_phase(context.phase),
         auction_phase(context.phase)?action.amount:std::nullopt);
     return true;
 }
@@ -225,7 +229,7 @@ void Controller::record(const Snapshot& before, std::optional<PlayerId> actor,
        game_.player(*before.turn_player).setup.controller==ControllerKind::human)
         end_ack_=*before.turn_player;
     // Host-only rent challenge timing must never be announced as a cheat.
-    if (action == D::attempt_rent_cheat || action == D::challenge_rent_cheat)
+    if (action == D::challenge_rent_cheat)
         action = D::resolve_owned;
     const auto card=action==D::draw_card||action==D::card_draw_chance?game_.last_card_draw():std::nullopt;
     std::optional<TravelPath> path;
@@ -274,7 +278,7 @@ void Controller::record(const Snapshot& before, std::optional<PlayerId> actor,
     delay_ms_=delay_for(preferences_,auction);
     if(flow_==TurnFlow::interactive&&!auction&&actor) {
         // Routine payments are immediate; AI deliberation has its own delay.
-        const bool routine=action==D::resolve_owned||action==D::resolve_tax||action==D::tax_flat||
+        const bool routine=action==D::resolve_owned||action==D::attempt_rent_cheat||action==D::resolve_tax||action==D::tax_flat||
             action==D::tax_percentage||action==D::debt_pay||action==D::continue_turn;
         if(routine) delay_ms_=0;
         else if(game_.player(*actor).setup.controller!=ControllerKind::human) delay_ms_=preferences_.ai_delay_ms;
@@ -438,6 +442,9 @@ bool Controller::advance() {
     if(end_ack_) {end_ack_.reset();settle_host_requests();return true;}
     const auto context=decision_context(game_);
     if(!context) return false;
+    // A challenge is a blind, consumed Space press, never an offered action.
+    if(context->phase==P::awaiting_rent_challenge&&game_.can_challenge_rent_cheat(context->actor))
+        return execute_human(*context,{D::challenge_rent_cheat});
     const auto actions=human_actions();
     const auto it=std::find_if(actions.begin(),actions.end(),[](const auto& a) {
         return a.kind==D::roll_order||a.kind==D::roll_movement||a.kind==D::continue_turn||
@@ -460,9 +467,11 @@ void Controller::update(std::uint64_t elapsed_ms) {
     // Host time advances independently of animation speed and input locks.
     const auto before = snapshot(game_);
     const auto phase = game_.phase();
+    const auto rent_decision=game_.pending_rent_decision().has_value();
     game_.advance_clock(elapsed_ms);
     if (phase != game_.phase() || before != snapshot(game_)) {
-        record(before, std::nullopt, std::nullopt, {}, false);
+        if(rent_decision) record(before,before.turn_player,D::resolve_owned,{},false);
+        else record(before, std::nullopt, std::nullopt, {}, false);
         return;
     }
     if (!ready()) return;
@@ -479,6 +488,11 @@ void Controller::update(std::uint64_t elapsed_ms) {
            decision_phase!=P::awaiting_debt && decision_phase!=P::awaiting_jail_fine) return;
         const auto actions=decision_actions(game_);
         const bool cheat=std::any_of(actions.begin(),actions.end(),[](const auto& a){return a.kind==D::attempt_rent_cheat;});
+        if(cheat&&!game_.pending_rent_decision()) {
+            game_.begin_rent_decision(context->actor);
+            if(before!=snapshot(game_)) record(before,context->actor,D::resolve_owned,{},false);
+            return;
+        }
         const auto found=std::find_if(actions.begin(),actions.end(),[&](const auto& a) {
             return a.kind==D::resolve_space||a.kind==D::draw_card||a.kind==D::resolve_tax||
                 (a.kind==D::resolve_owned&&!cheat)||a.kind==D::debt_pay||

@@ -40,7 +40,7 @@ bool GameState::check_alternative_victory() {
 void GameState::advance_clock(std::uint64_t elapsed_ms) {
     if (timer_.paused || phase_ == TurnPhase::awaiting_start_order ||
         phase_ == TurnPhase::finished || elapsed_ms == 0) return;
-    if (rules_.victory_mode != VictoryMode::timed && !pending_rent_challenge_) return;
+    if (rules_.victory_mode != VictoryMode::timed && !pending_rent_challenge_ && !pending_rent_decision_) return;
     auto next=*this;
     if (rules_.victory_mode == VictoryMode::timed)
         next.timer_.elapsed_ms += std::min(elapsed_ms,rules_.time_limit_ms-timer_.elapsed_ms);
