@@ -121,6 +121,7 @@ struct PlayerSetup {
     std::optional<std::string> personality_id;
     std::optional<AiProfile> profile{}; // explicit predefined/custom setup snapshot
     AiDifficulty random_difficulty{AiDifficulty::normal};
+    std::uint64_t human_profile_id{}; // zero means guest
 };
 
 struct PlayerState {
@@ -136,6 +137,7 @@ struct PlayerState {
     AdvancedPlayerSettings advanced{};
     std::optional<DiceRoll> next_throw{};
     std::optional<AiPersonality> personality{}; // persisted resolved identity
+    bool controller_type_changed{}; // competitive history eligibility
 };
 
 struct DevelopmentUnit {
@@ -490,6 +492,7 @@ public:
     [[nodiscard]] std::uint64_t intervention_rng_state() const noexcept { return intervention_rng_.state(); }
     void advanced_set_cash(PlayerId id, Money cash);
     void advanced_relocate(PlayerId id, SpaceId space);
+    void substitute_controller(PlayerId id, ControllerKind kind, AiDifficulty difficulty = AiDifficulty::normal);
     void advanced_set_controller(PlayerId id, ControllerKind kind, std::optional<std::string> personality = {});
     // Change strategy sophistication only; preserve resolved identity and all
     // independent live player settings. Uses the normal audited safe boundary.

@@ -159,6 +159,11 @@ std::optional<TokenPosition> Controller::displayed_token() const noexcept {
     if(index>=travel_->frames.size()-1) return std::nullopt;
     return travel_->frames[static_cast<std::size_t>(index)];
 }
+void Controller::substitute_controller(PlayerId id,ControllerKind kind,AiDifficulty difficulty) {
+    if(!ready() || end_ack_ || transaction_open_ || transaction_request_)
+        throw std::logic_error("Wait for the current action to finish");
+    game_.substitute_controller(id,kind,difficulty);
+}
 bool Controller::ready() const noexcept { return !card_ack_ && events_.empty() && delay_ms_ == 0; }
 bool Controller::acknowledge_card() noexcept {
     if(!card_ack_ || !events_.empty()) return false;
@@ -453,7 +458,7 @@ bool Controller::advance() {
     return it!=actions.end()&&submit(*context,*it);
 }
 
-void Controller::update(std::uint64_t elapsed_ms) {
+void Controller::update(std::uint64_t elapsed_ms,bool hold_pre_roll) {
     settle_host_requests();
     if(paused_||transaction_open_||card_ack_) return;
     const auto dice_elapsed=std::min(dice_remaining_ms_,elapsed_ms);
@@ -476,7 +481,7 @@ void Controller::update(std::uint64_t elapsed_ms) {
     }
     if (!ready()) return;
     settle_host_requests();
-    if(paused_||transaction_open_||end_ack_) return;
+    if(paused_||transaction_open_||end_ack_|| (hold_pre_roll&&game_.phase()==P::awaiting_roll)) return;
     const auto context = decision_context(game_);
     if (!context) return;
     if(game_.player(context->actor).setup.controller==ControllerKind::human) {

@@ -5,6 +5,7 @@
 #include <iomanip>
 #include <limits>
 #include <set>
+#include <random>
 #include <stdexcept>
 #include <type_traits>
 
@@ -76,6 +77,10 @@ template<DeckSetup SetupRules::* M> RuleField deck_field(RuleId id,const char* l
 void validate_lineup(const Lineup& l) {
     if(l.board>1||l.count<2||l.count>6) throw std::invalid_argument("Invalid board or player count");
     std::set<std::size_t> used_colors,used_shapes;
+    std::set<std::uint64_t> used_profiles;
+    for(std::size_t i=0;i<l.count;++i) for(std::size_t j=0;j<i;++j)
+        if((l.seats[i].control==1||l.seats[j].control==1)&&l.seats[i].name==l.seats[j].name)
+            throw std::invalid_argument("AI names must be distinct within a game");
     for(std::size_t i=0;i<l.seats.size();++i) {
         const auto& s=l.seats[i];
         if(s.name.size()>24||s.control>1||s.personality>=personalities.size()||s.difficulty>2||s.color>5||s.shape>5)
@@ -83,6 +88,8 @@ void validate_lineup(const Lineup& l) {
         if(i<l.count&&(s.name.find_first_not_of(' ')==std::string::npos||
             std::any_of(s.name.begin(),s.name.end(),[](char c){return c<32||c>126;})))
             throw std::invalid_argument("Players need nonblank printable names");
+        if(s.profile_id && (s.control!=0 || !used_profiles.insert(s.profile_id).second))
+            throw std::invalid_argument("Invalid or duplicate human profile");
         if(!used_colors.insert(s.color).second||!used_shapes.insert(s.shape).second)
             throw std::invalid_argument("Players need distinct colors and tokens");
     }
@@ -150,9 +157,33 @@ const std::vector<RuleField>& rule_fields() {
 void copy_category(SetupRules& to,const SetupRules& from,C category) {
     for(const auto& f:rule_fields()) if(f.category==category) f.copy(to,from);
 }
+std::string random_ai_name(const Lineup& lineup,std::size_t seat) {
+    static const std::vector<std::string> pool{
+        "Aaron","Adam","Adrian","Alan","Alex","Andrew","Anthony","Arthur","Benjamin","Blake",
+        "Bradley","Brian","Caleb","Carl","Charles","Chris","Colin","Daniel","David","Derek",
+        "Dominic","Edward","Elliot","Eric","Ethan","Felix","Frank","Gabriel","George","Graham",
+        "Henry","Hugo","Ian","Isaac","Jack","Jacob","James","Jason","Jeremy","Joe","John",
+        "Jonah","Julian","Kevin","Leo","Liam","Louis","Lucas","Marcus","Martin","Matthew",
+        "Michael","Nathan","Neil","Nicholas","Oliver","Oscar","Owen","Patrick","Paul","Peter",
+        "Robert","Ryan","Samuel","Simon","Steven","Thomas","Victor","William","Zachary",
+        "Abigail","Alice","Alicia","Amanda","Amber","Amy","Anna","Audrey","Barbara","Beth",
+        "Brenda","Caroline","Catherine","Charlotte","Chloe","Clara","Diana","Eleanor","Elena",
+        "Elizabeth","Ella","Emily","Emma","Eva","Fiona","Grace","Hannah","Hazel","Helen",
+        "Isabel","Jane","Jennifer","Jessica","Julia","Karen","Kate","Laura","Leah","Lily",
+        "Lucy","Maria","Maya","Megan","Mia","Natalie","Nina","Olivia","Paula","Rachel",
+        "Rebecca","Rose","Sarah","Sophie","Stella","Susan","Tara","Victoria","Zoe"};
+    std::vector<std::string> available;
+    for(const auto& name:pool) if(name!=lineup.seats.at(seat).name &&
+        std::none_of(lineup.seats.begin(),lineup.seats.end(),[&](const auto& s){return s.name==name;}))
+        available.push_back(name);
+    static thread_local std::mt19937 rng(std::random_device{}());
+    std::uniform_int_distribution<std::size_t> select(0,available.size()-1);
+    return available[select(rng)];
+}
 Lineup factory_lineup() {
     Lineup l;
     for(std::size_t i=0;i<l.seats.size();++i) l.seats[i]={i==0?"Local player":"Computer "+std::to_string(i),i==0?0U:1U,0,1,i,i};
+    for(std::size_t i=1;i<l.seats.size();++i) {l.seats[i].name=random_ai_name(l,i);l.seats[i].automatic_name=true;}
     return l;
 }
 Appearance NewGameDraft::appearance() const {
@@ -168,6 +199,7 @@ GameState NewGameDraft::build() const {
     for(std::size_t i=0;i<lineup.count;++i) {
         const auto& s=lineup.seats[i];
         PlayerSetup p{s.name,ControllerKind::human,{}};
+        p.human_profile_id=s.profile_id;
         if(s.control==1) {
             const auto difficulty=static_cast<AiDifficulty>(s.difficulty);
             if(s.personality==0) {p.controller=ControllerKind::random_ai;p.random_difficulty=difficulty;}
@@ -185,21 +217,58 @@ GameState NewGameDraft::build() const {
 Lineup load_lineup(const std::filesystem::path& file) {
     std::ifstream in(file);
     Lineup l;std::string magic;
-    if(!(in>>magic>>l.board>>l.count)||magic!="lineup-1") throw std::runtime_error("Invalid lineup file");
-    for(auto& s:l.seats) if(!(in>>std::quoted(s.name)>>s.control>>s.personality>>s.difficulty>>s.color>>s.shape))
-        throw std::runtime_error("Invalid lineup row");
+    if(!(in>>magic>>l.board>>l.count)||(magic!="lineup-1"&&magic!="lineup-2")) throw std::runtime_error("Invalid lineup file");
+    for(auto& s:l.seats) {
+        if(!(in>>std::quoted(s.name)>>s.control>>s.personality>>s.difficulty>>s.color>>s.shape) ||
+            (magic=="lineup-2" && !(in>>s.profile_id>>s.automatic_name)))
+            throw std::runtime_error("Invalid lineup row");
+    }
     validate_lineup(l);return l;
 }
 void save_lineup(const Lineup& lineup,const std::filesystem::path& file) {
     validate_lineup(lineup);
     auto temp=file;temp+=".tmp";
-    {std::ofstream out(temp,std::ios::trunc);out<<"lineup-1 "<<lineup.board<<' '<<lineup.count<<'\n';
-    for(const auto& s:lineup.seats) out<<std::quoted(s.name)<<' '<<s.control<<' '<<s.personality<<' '<<s.difficulty<<' '<<s.color<<' '<<s.shape<<'\n';
+    {std::ofstream out(temp,std::ios::trunc);out<<"lineup-2 "<<lineup.board<<' '<<lineup.count<<'\n';
+    for(const auto& s:lineup.seats) out<<std::quoted(s.name)<<' '<<s.control<<' '<<s.personality<<' '<<s.difficulty<<' '<<s.color<<' '<<s.shape<<' '<<s.profile_id<<' '<<s.automatic_name<<'\n';
     out.close();if(!out) throw std::runtime_error("Could not save lineup");}
     std::error_code ec;std::filesystem::rename(temp,file,ec);
     if(ec) {std::filesystem::remove(temp);throw std::runtime_error("Could not replace lineup: "+ec.message());}
 }
 
+namespace {
+void validate_profiles(const std::vector<HumanProfile>& profiles) {
+    std::set<std::uint64_t> ids;
+    for(const auto& p:profiles) if(!p.id || !ids.insert(p.id).second || p.name.size()>24 ||
+        p.name.find_first_not_of(' ')==std::string::npos || p.color>5 || p.shape>5 ||
+        std::any_of(p.name.begin(),p.name.end(),[](char c){return c<32||c>126;}))
+        throw std::runtime_error("Invalid human profile");
+}
+}
+std::vector<HumanProfile> load_profiles(const std::filesystem::path& file) {
+    if(!std::filesystem::exists(file)) return {};
+    std::ifstream in(file);std::string version;
+    if(!(in>>version)||version!="profiles-1") throw std::runtime_error("Invalid profiles file");
+    std::vector<HumanProfile> profiles;
+    while(in>>std::ws && in.peek()!=std::char_traits<char>::eof()) {
+        HumanProfile p;
+        if(!(in>>p.id>>std::quoted(p.name)>>p.color>>p.shape)) throw std::runtime_error("Invalid profile row");
+        profiles.push_back(std::move(p));
+    }
+    validate_profiles(profiles);return profiles;
+}
+void save_profiles(const std::vector<HumanProfile>& profiles,const std::filesystem::path& file) {
+    validate_profiles(profiles);
+    std::filesystem::create_directories(file.parent_path());
+    auto temp=file;temp+=".tmp";
+    {std::ofstream out(temp,std::ios::trunc);out<<"profiles-1\n";
+    for(const auto& p:profiles) out<<p.id<<' '<<std::quoted(p.name)<<' '<<p.color<<' '<<p.shape<<'\n';
+    out.close();if(!out) throw std::runtime_error("Could not save profiles");}
+    std::error_code ec;std::filesystem::rename(temp,file,ec);
+    if(ec) {std::filesystem::remove(temp);throw std::runtime_error("Could not replace profiles: "+ec.message());}
+}
+std::vector<HumanProfile> NewGameScreen::profiles() const {
+    return directory_.empty()?profiles_:load_profiles(directory_/"profiles.cfg");
+}
 NewGameScreen::NewGameScreen(std::filesystem::path directory):directory_(std::move(directory)) {}
 void NewGameScreen::refresh_presets() {
     presets_.clear();
@@ -227,6 +296,13 @@ void NewGameScreen::open() {
         try {refresh_presets();}catch(const std::exception& e){status_=e.what();}
     }
     draft_={remembered_,local_defaults_};reset_loaded_custom();
+    try {profiles_=profiles();}catch(const std::exception& e){profiles_.clear();status_=e.what();}
+    for(std::size_t i=0;i<draft_.lineup.seats.size();++i) {
+        auto& s=draft_.lineup.seats[i];
+        if(s.profile_id && std::none_of(profiles_.begin(),profiles_.end(),[&](const auto& p){return p.id==s.profile_id;}))
+            s.profile_id=0;
+        if(s.control==1&&(s.automatic_name||s.name=="Computer "+std::to_string(i))) {s.name=random_ai_name(draft_.lineup,i);s.automatic_name=true;}
+    }
 }
 void NewGameScreen::reset_loaded_custom() {
     loaded_custom_={draft_.rules.chance_deck.custom_cards,draft_.rules.community_chest_deck.custom_cards};
@@ -314,9 +390,53 @@ NewGameScreen::Result NewGameScreen::draw(Ui& ui,Canvas canvas) {
     else if(page_==Page::category) category(ui,area);
     else if(page_==Page::cheat_disclosure) result=disclose_cheating(ui,area);
     else if(page_==Page::choose_preset) pick_preset(ui,area);
+    else if(page_==Page::choose_profile) pick_profile(ui,area);
     else preset_dialog(ui,area);
     ui.set_palette(PaletteMode::dark);
     return result;
+}
+void NewGameScreen::pick_profile(Ui& ui,SDL_FRect r) {
+    ui.dialog(r,"HUMAN PLAYER PROFILE");
+    auto& seat=draft_.lineup.seats[profile_seat_];
+    const float x=r.x+12,w=r.w-24,y=r.y+40;
+    std::vector<std::string> names{"Guest (no personal statistics)"};
+    for(const auto& p:profiles_) names.push_back(p.name+" (#"+std::to_string(p.id)+")");
+    ui.text(x,y,"Choose profile for "+seat.name);
+    (void)ui.cycle("human-profile-choice",{x,y+22,w,28},names,profile_choice_);
+    if(ui.button("human-profile-select",{x,y+60,w,28},"Use selected profile")) {
+        if(profile_choice_==0) {seat.profile_id=0;page_=Page::main;ui.reset_focus();return;}
+        const auto& p=profiles_.at(profile_choice_-1);
+        if(std::any_of(draft_.lineup.seats.begin(),draft_.lineup.seats.end(),[&](const auto& s){return &s!=&seat&&s.profile_id==p.id;}))
+            status_="Profile already assigned to another seat";
+        else {
+            seat.profile_id=p.id;seat.name=p.name;
+            const auto c=seat.color,t=seat.shape;seat.color=p.color;seat.shape=p.shape;
+            swap_appearance(draft_.lineup,profile_seat_,&SeatSetup::color,c);
+            swap_appearance(draft_.lineup,profile_seat_,&SeatSetup::shape,t);
+            page_=Page::main;ui.reset_focus();return;
+        }
+    }
+    ui.text(x,y+110,"Save the seat's name, color and token:");
+    if(ui.button("human-profile-create",{x,y+130,w,28},"Create new profile",!directory_.empty())) {
+        try {
+            auto next=load_profiles(directory_/"profiles.cfg");std::uint64_t id=1;
+            for(const auto& p:next) {
+                if(p.id==std::numeric_limits<std::uint64_t>::max()) throw std::overflow_error("Profile IDs exhausted");
+                id=std::max(id,p.id+1);
+            }
+            next.push_back({id,seat.name,seat.color,seat.shape});
+            save_profiles(next,directory_/"profiles.cfg");profiles_=std::move(next);seat.profile_id=id;
+            page_=Page::main;ui.reset_focus();return;
+        }catch(const std::exception& e){status_=e.what();}
+    }
+    if(ui.button("human-profile-update",{x,y+164,w,28},"Update linked profile appearance",seat.profile_id!=0&&!directory_.empty())) {
+        try {
+            auto next=load_profiles(directory_/"profiles.cfg");for(auto& p:next) if(p.id==seat.profile_id) {p.color=seat.color;p.shape=seat.shape;}
+            save_profiles(next,directory_/"profiles.cfg");profiles_=std::move(next);status_="Profile updated";
+        }catch(const std::exception& e){status_=e.what();}
+    }
+    ui.text(x,r.y+r.h-62,status_,ui.colors().accent);
+    if(ui.button("human-profile-back",{x,r.y+r.h-34,w,26},"Back")) {page_=Page::main;ui.reset_focus();}
 }
 NewGameScreen::Result NewGameScreen::main(Ui& ui,SDL_FRect r) {
     ui.fill(r,ui.colors().surface);ui.outline(r,ui.colors().accent);
@@ -340,8 +460,20 @@ NewGameScreen::Result NewGameScreen::main(Ui& ui,SDL_FRect r) {
         const float yy=top+head+static_cast<float>(i)*row;
         const auto id="seat-"+std::to_string(i);
         const auto rect=[&](std::size_t c){return SDL_FRect{cols[c]+1,yy,widths[c]-3,24};};
-        (void)ui.entry(id+"-name",rect(0),s.name,24);
-        (void)ui.cycle(id+"-control",rect(1),controls,s.control);
+        auto nr=rect(0);nr.w-=26;
+        if(ui.entry(id+"-name",nr,s.name,24)) {s.profile_id=0;s.automatic_name=false;}
+        if(ui.button(id+"-profile",{nr.x+nr.w+2,nr.y,24,nr.h},s.control==0?(s.profile_id?"P*":"P"):"R",true,
+            s.control==0?"Choose, create or update human profile":"Random unused AI name")) {
+            if(s.control==0) {
+                profile_seat_=i;profile_choice_=0;page_=Page::choose_profile;status_.clear();ui.reset_focus();return Result::none;
+            }
+            s.name=random_ai_name(draft_.lineup,i);s.automatic_name=true;
+        }
+        if(ui.cycle(id+"-control",rect(1),controls,s.control)) {
+            s.profile_id=0;
+            if(s.control==1) {s.name=random_ai_name(draft_.lineup,i);s.automatic_name=true;}
+            else s.automatic_name=false;
+        }
         (void)ui.cycle(id+"-personality",rect(2),personalities,s.personality,s.control==1);
         (void)ui.cycle(id+"-difficulty",rect(3),difficulties,s.difficulty,s.control==1);
         const auto old_color=s.color,old_shape=s.shape;

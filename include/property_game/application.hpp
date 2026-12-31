@@ -99,6 +99,7 @@ public:
     [[nodiscard]] const Preferences& preferences() const noexcept { return preferences_; }
     void set_preferences(Preferences preferences) noexcept;
     void replace_game(GameState game);
+    void substitute_controller(PlayerId id,ControllerKind kind,AiDifficulty difficulty);
     [[nodiscard]] bool ready() const noexcept;
     [[nodiscard]] bool waiting_for_card_ack() const noexcept { return card_ack_; }
     [[nodiscard]] bool acknowledge_card() noexcept;
@@ -108,7 +109,7 @@ public:
     [[nodiscard]] bool submit(const DecisionContext& context, const DecisionAction& action);
     [[nodiscard]] bool submit_bid(const DecisionContext& context, Money amount);
     [[nodiscard]] bool confirm_bankruptcy(const DecisionContext& context,const BankruptcyPreview& preview);
-    void update(std::uint64_t elapsed_ms);
+    void update(std::uint64_t elapsed_ms,bool hold_pre_roll=false);
     // One deliberate press: roll or finish the turn, never a discretionary choice.
     [[nodiscard]] bool advance();
     [[nodiscard]] bool waiting_for_end_ack() const noexcept { return end_ack_.has_value(); }

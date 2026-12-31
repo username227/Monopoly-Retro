@@ -100,6 +100,7 @@ void SaveCodec::validate(const GameState& g) {
     Money circulating = 0;
     if (r.bank_budget) circulating = checked_add(*g.bank_.cash_reserve,g.bank_.parking_escrow);
     std::uint64_t moves = 0;
+    std::set<std::uint64_t> profile_ids;
     for (std::size_t i=0;i<count;++i) {
         const auto& p = g.players_[i];
         require(p.id == static_cast<PlayerId>(i+1) && p.cash >= 0,"Invalid player ID or cash");
@@ -117,6 +118,8 @@ void SaveCodec::validate(const GameState& g) {
                 a.cheat_probability <= 100U && a.colour <= 0xffffffU &&
                 a.luck_candidates >= 1U && a.luck_candidates <= 20U,"Invalid saved player policy");
         const bool ai=p.setup.controller!=ControllerKind::human;
+        if(p.setup.human_profile_id) require(profile_ids.insert(p.setup.human_profile_id).second &&
+            (!ai || p.controller_type_changed || g.victory_.kind!=VictoryKind::none),"Invalid saved human profile");
         require(ai==p.personality.has_value(),"AI personality/controller mismatch");
         require((p.setup.controller==ControllerKind::predefined_ai)==p.setup.personality_id.has_value(),
                 "AI profile ID/controller mismatch");
@@ -562,7 +565,7 @@ void SaveCodec::validate(const GameState& g) {
                 (i == 0 || a.completed_moves >= g.audit_history_[i-1].completed_moves) &&
                 known_optional(a.turn_player) && known_optional(a.affected_player) && !a.field.empty() &&
                 (r.advanced_controls_enabled || a.kind == AuditKind::automatic_intervention ||
-                 a.kind == AuditKind::rule_change || a.kind == AuditKind::cheating),"Invalid embedded audit history");
+                 a.kind == AuditKind::rule_change || a.kind == AuditKind::cheating || a.kind == AuditKind::controller_substitution),"Invalid embedded audit history");
         if (a.kind==AuditKind::cheating) {
             require(r.cheating_enabled && a.affected_player && a.turn_player==a.affected_player,
                 "Invalid cheating audit actor");

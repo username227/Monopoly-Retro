@@ -133,6 +133,35 @@ void GameState::advanced_relocate(PlayerId id, SpaceId space) {
     p.failed_jail_rolls = 0;
     *this = std::move(next);
 }
+void GameState::substitute_controller(PlayerId id, ControllerKind kind, AiDifficulty difficulty) {
+    if (phase_ != TurnPhase::awaiting_roll) throw std::logic_error("Controller substitution requires a safe pre-roll boundary");
+    const auto& seat=player(id);
+    if (!seat.active || (kind!=ControllerKind::human && kind!=ControllerKind::random_ai) ||
+        (seat.setup.controller==ControllerKind::human)==(kind==ControllerKind::human) ||
+        static_cast<unsigned>(difficulty)>static_cast<unsigned>(AiDifficulty::hard))
+        throw std::invalid_argument("Invalid controller substitution");
+    auto next=*this;
+    auto& p=next.mutable_player(id);
+    const auto before=controller_value(p.setup);
+    const auto old=p.advanced;
+    p.setup.controller=kind;p.setup.personality_id.reset();p.setup.profile.reset();
+    p.setup.random_difficulty=difficulty;
+    next.initialize_personality(p);
+    if (kind==ControllerKind::human) p.advanced={};
+    p.advanced.cheats_left=old.cheats_left;
+    if (rules_.advanced_controls_enabled) {
+        p.advanced.luck_direction=old.luck_direction;
+        p.advanced.luck_probability=old.luck_probability;
+        p.advanced.luck_candidates=old.luck_candidates;
+        p.advanced.luck_activations_remaining=old.luck_activations_remaining;
+    }
+    if (rules_.cheating_enabled && std::count_if(next.players_.begin(),next.players_.end(),
+        [](const auto& s){return s.setup.controller==ControllerKind::human;})>1)
+        throw std::logic_error("Cheating requires at most one human seat");
+    if (victory_.kind==VictoryKind::none) p.controller_type_changed=true;
+    next.audit(AuditKind::controller_substitution,id,"controller",before,controller_value(p.setup));
+    *this=std::move(next);
+}
 void GameState::advanced_set_controller(PlayerId id, ControllerKind kind, std::optional<std::string> personality) {
     require_advanced_boundary();
     if (!player(id).active ||
@@ -147,6 +176,7 @@ void GameState::advanced_set_controller(PlayerId id, ControllerKind kind, std::o
     setup.personality_id = std::move(personality);
     const auto after = controller_value(setup);
     if (before == after) return;
+    if ((before=="human")!=(after=="human") && victory_.kind==VictoryKind::none) p.controller_type_changed=true;
     const auto old_settings=p.advanced;
     next.initialize_personality(p);
     auto desired=kind==ControllerKind::human ? AdvancedPlayerSettings{} : p.advanced;

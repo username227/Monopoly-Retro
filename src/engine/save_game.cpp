@@ -114,7 +114,7 @@ template<class E> constexpr auto enum_max() {
     else if constexpr (std::is_same_v<E, VictoryMode>) return VictoryMode::timed;
     else if constexpr (std::is_same_v<E, VictoryReason>) return VictoryReason::time_limit;
     else if constexpr (std::is_same_v<E, LuckDirection>) return LuckDirection::unlucky;
-    else if constexpr (std::is_same_v<E, AuditKind>) return AuditKind::cheating;
+    else if constexpr (std::is_same_v<E, AuditKind>) return AuditKind::controller_substitution;
     else if constexpr (std::is_same_v<E, StalemateKind>) return StalemateKind::cash_and_buildings;
     else {
         static_assert(std::is_same_v<E, SpaceId> || std::is_same_v<E, PlayerId> || std::is_same_v<E, GroupId>);
@@ -297,6 +297,7 @@ SaveBytes SaveCodec::encode(const GameState& game) {
     ar(g.ai_trade_rebuffs_);
     for(auto& rebuff:g.ai_trade_rebuffs_) ar(rebuff.goal);
     ar(g.pending_rent_decision_);
+    for(auto& p:g.players_) ar(p.setup.human_profile_id,p.controller_type_changed);
     SaveBytes out(magic.begin(),magic.end());
     header_number(out,save_format_version);
     header_number(out,static_cast<std::uint64_t>(ar.output.size()));
@@ -398,6 +399,10 @@ GameState SaveCodec::decode(std::span<const std::uint8_t> bytes) {
     if (format>=13) for(auto& rebuff:g.ai_trade_rebuffs_) ar(rebuff.goal);
     else if(format==12) for(auto& rebuff:g.ai_trade_rebuffs_) rebuff.goal=g.ai_trade_goal(rebuff.terms);
     if(format>=14) ar(g.pending_rent_decision_);
+    if(format>=15) for(auto& p:g.players_) ar(p.setup.human_profile_id,p.controller_type_changed);
+    else for(const auto& a:g.audit_history_) if(a.field=="controller" && a.affected_player &&
+        (a.before=="human")!=(a.after=="human"))
+        for(auto& p:g.players_) if(p.id==*a.affected_player) p.controller_type_changed=true;
     if (ar.remaining() != 0) invalid("Trailing data in save payload");
     validate(g);
     return g;

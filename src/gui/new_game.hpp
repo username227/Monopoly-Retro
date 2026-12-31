@@ -24,6 +24,8 @@ void copy_category(property_game::SetupRules& to,const property_game::SetupRules
 struct SeatSetup {
     std::string name;
     std::size_t control{},personality{},difficulty{1},color{},shape{};
+    std::uint64_t profile_id{};
+    bool automatic_name{};
     bool operator==(const SeatSetup&) const=default;
 };
 struct Lineup {
@@ -32,6 +34,15 @@ struct Lineup {
     bool operator==(const Lineup&) const=default;
 };
 Lineup factory_lineup();
+struct HumanProfile {
+    std::uint64_t id{};
+    std::string name;
+    std::size_t color{},shape{};
+    bool operator==(const HumanProfile&) const=default;
+};
+std::vector<HumanProfile> load_profiles(const std::filesystem::path& file);
+void save_profiles(const std::vector<HumanProfile>& profiles,const std::filesystem::path& file);
+std::string random_ai_name(const Lineup& lineup,std::size_t seat);
 struct NewGameDraft {
     Lineup lineup{factory_lineup()};
     property_game::SetupRules rules;
@@ -49,6 +60,7 @@ public:
     Result draw(Ui& ui,Canvas canvas);
     bool cancel_page(Ui& ui);
     [[nodiscard]] const NewGameDraft& draft() const {return draft_;}
+    [[nodiscard]] std::vector<HumanProfile> profiles() const;
     [[nodiscard]] const std::string& status() const {return status_;}
     [[nodiscard]] property_game::GameState create_game();
     void remember();
@@ -64,7 +76,10 @@ private:
     void category(Ui& ui,SDL_FRect area);
     void preset_dialog(Ui& ui,SDL_FRect area);
     void pick_preset(Ui& ui,SDL_FRect area);
-    enum class Page { main, category, save_preset, rename_preset, delete_preset, import_preset, choose_preset, cheat_disclosure };
+    void pick_profile(Ui& ui,SDL_FRect area);
+    std::size_t profile_seat_{},profile_choice_{};
+    std::vector<HumanProfile> profiles_;
+    enum class Page { main, category, save_preset, rename_preset, delete_preset, import_preset, choose_preset, cheat_disclosure, choose_profile };
     std::filesystem::path directory_;
     NewGameDraft draft_;
     property_game::SetupRules local_defaults_, category_rules_;

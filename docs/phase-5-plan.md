@@ -477,7 +477,7 @@ New Game allows selection of an existing profile, creation of a new profile or g
 
 Guest players do not accumulate persistent personal historical statistics.
 
-SQLite is the proposed local storage technology, subject to dependency and integration review.
+Checkpoint 5.11 uses a small versioned local profile file with atomic replacement, consistent with saved lineup and rules storage. No new database dependency is needed for the profile registry; durable historical result storage/aggregation is addressed in 5.14. The profile selector is available beside a human seat name (P/P*); guests have ID zero.
 
 ### **AI player names**
 
@@ -507,6 +507,8 @@ No new financial or gameplay advantage is granted.
 - Record controller substitutions in game history and saved games.
 - Track whether a participant changed controller type during competitive gameplay.
 - Preserve existing restrictions on advanced AI modifications and luck adjustments.
+
+Checkpoint 5.11 records profile IDs and competitive controller-type changes in engine save format v15. Older saves migrate with guest IDs and infer prior controller switches from embedded audit history. Ordinary substitutions can queue until a pre-roll boundary; they retain the remaining attempt and authorized luck budgets. The initial public release will be designated a beta, following the remaining checkpoints and final validation.
 
 Participants who switch between human and AI control are excluded from both human and AI aggregate historical statistics for that game. The individual game record remains available.
 

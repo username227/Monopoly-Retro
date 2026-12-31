@@ -87,13 +87,13 @@ const std::array<Menu,7> menus{{
     {"Game",{{"New Game",{},Command::new_game},{"Continue",{}},{"Load","5.13",Command::load},
         {"Save","5.13",Command::save},{"Save As","5.13",Command::save_as},{"Quit",{}}}},
     {"Rules",{{"Current rules",{}},{"New Game rules",{}},{"Presets",{}},{"Advanced Game Controls","5.4"}}},
-    {"Players",{{"Profiles","5.11"},{"Portfolios",{}},{"AI configuration","5.4"},{"Controller substitution","5.11"}}},
+    {"Players",{{"Profiles",{}},{"Portfolios",{}},{"AI configuration","5.4"},{"Controller substitution",{}}}},
     {"Property",{{"Construction",{}},{"Mortgages",{}},{"Trading",{}},{"Property information",{}}}},
     {"Statistics",{{"Current game","5.14"},{"Historical statistics","5.14"},{"Game history","5.14"}}},
     {"Options",{{"Display",{}},{"Sound",{}},{"Animations",{}},{"Pacing",{}},{"Shortcuts",{}}}},
     {"Help",{{"Rules","5.4"},{"Controls",{},Command::help},{"Cheating mechanics","5.10"},{"About",{}}}}
 }};
-enum class Modal { none,display,sound,animation,pacing,shortcuts,help,about,notice,portfolio,new_game,current_rules,transaction,trade_response };
+enum class Modal { none,display,sound,animation,pacing,shortcuts,help,about,notice,portfolio,new_game,current_rules,transaction,trade_response,profiles,substitution };
 // Trade windows occupy only the white board interior, including at the
 // minimum logical canvas. Keep the editing and reviewing controls aligned.
 struct TradeLayout {
@@ -132,6 +132,12 @@ struct Shell {
     std::optional<Bill> bill;
     std::optional<SpaceId> selected_space;
     std::optional<PlayerId> portfolio_player;
+    struct Substitution {PlayerId id;ControllerKind kind;AiDifficulty difficulty;};
+    std::optional<Substitution> pending_substitution;
+    std::size_t substitute_seat{},substitute_difficulty{1};
+    std::string substitute_status;
+    std::vector<std::string> profile_lines;
+    std::size_t profile_offset{};
     std::vector<std::string> game_log{"New demo game"};
     std::size_t detail_offset{},log_offset{},portfolio_offset{};
     bool log_follow{true};
@@ -205,7 +211,7 @@ struct Shell {
     }
     void clear_presentation(std::string label) {
         message=std::move(label);dice.reset();dice_roller.reset();card_view.reset();rent_evasion_result.reset();card_offset=0;bill.reset();pending_jail_sound.reset();selected_space.reset();portfolio_player.reset();
-        game_log={message};detail_offset=log_offset=portfolio_offset=0;log_follow=true;
+        pending_substitution.reset();game_log={message};detail_offset=log_offset=portfolio_offset=0;log_follow=true;
         selection=action_offset=0;actions.clear();card_text.clear();shown_trade.reset();explained_trade.reset();trade_explanation.clear();bid_context.reset();bid_minimum.reset();bid_space.reset();bid_text.clear();finance_message.clear();bankruptcy_confirmation.reset();close();
     }
     void restart() {
@@ -365,7 +371,17 @@ struct Shell {
         else if(menu==0 && row==5) running=false;
         else if(menu==1&&row==0) show(Modal::current_rules);
         else if(menu==1&&(row==1||row==2)) open_setup();
-        else if(menu==2 && row==1) {
+        else if(menu==2 && row==0) {
+            profile_lines.clear();profile_offset=0;
+            try {
+                for(const auto& p:setup.profiles()) profile_lines.push_back(p.name+" (#"+std::to_string(p.id)+")");
+                if(profile_lines.empty()) profile_lines.push_back("No local profiles. Create one in New Game.");
+                else profile_lines.push_back("Historical statistics will be available in 5.14.");
+            }catch(const std::exception& e){profile_lines.push_back(e.what());}
+            show(Modal::profiles);
+        } else if(menu==2 && row==3) {
+            substitute_seat=0;substitute_difficulty=1;substitute_status.clear();show(Modal::substitution);
+        } else if(menu==2 && row==1) {
             portfolio_player=controller.game().current_player().value_or(controller.game().players().front().id);
             portfolio_offset=0;show(Modal::portfolio);
         } else if(menu==3 && row<3) transaction_request(static_cast<TransactionKind>(row));
@@ -547,6 +563,18 @@ struct Shell {
         if(game_log.size()>=limit) {game_log.erase(game_log.begin());if(log_offset>0) --log_offset;}
         game_log.push_back(std::move(line));
     }
+    void apply_pending_substitution() {
+        if(!pending_substitution||!controller.ready()||controller.waiting_for_end_ack()||
+            controller.open_transaction()||controller.transaction_request()||
+            controller.game().phase()!=TurnPhase::awaiting_roll) return;
+        const auto request=*pending_substitution;pending_substitution.reset();
+        try {
+            controller.substitute_controller(request.id,request.kind,request.difficulty);
+            add_log(controller.game().player(request.id).setup.name+
+                (request.kind==ControllerKind::human?": now human-controlled":": now AI-controlled"));
+            actions.clear();selection=action_offset=0;ui.reset_focus();
+        } catch(const std::exception& e) {add_log(std::string("Substitution not applied: ")+e.what());}
+    }
     void tick(std::uint64_t elapsed) {
         const bool had_actions=!actions.empty();
         const auto previous_token=controller.displayed_token();
@@ -556,7 +584,8 @@ struct Shell {
         }
         if(!rent_evasion_result&&((modal==Modal::none && !open_menu)||controller.game().pending_rent_challenge()||
            controller.game().pending_rent_decision())) {
-            controller.update(elapsed);
+            if(modal==Modal::none&&!open_menu) apply_pending_substitution();
+            controller.update(elapsed,pending_substitution.has_value());
             if(controller.open_transaction()) open_transaction_dialog();
         }
         const auto moving=controller.displayed_token();
@@ -1271,11 +1300,52 @@ struct Shell {
         case Modal::portfolio:title="Player portfolio";break;
         case Modal::current_rules:title="Current game rules";break;
         case Modal::transaction:title="Transaction window";break;
+        case Modal::profiles:title="Human profiles";break;
+        case Modal::substitution:title="Controller substitution";break;
         case Modal::trade_response:return;
         case Modal::new_game:return;
         case Modal::none:return;
         }
         ui.dialog(r,title);
+        if(modal==Modal::profiles) {
+            ui.scroll_panel("profiles-list",{x,y,512,286},retro::wrap_lines(profile_lines,512),profile_offset);
+            if(ui.button("profiles-close",{x,r.y+r.h-40,512,28},"Close")) close();
+            return;
+        }
+        if(modal==Modal::substitution) {
+            std::vector<PlayerId> ids;std::vector<std::string> names;
+            for(const auto& p:controller.game().players()) if(p.active) {
+                ids.push_back(p.id);names.push_back(p.setup.name+(p.setup.controller==ControllerKind::human?" (Human)":" (AI)"));
+            }
+            if(ids.empty()) {close();return;}
+            (void)ui.cycle("substitute-seat",{x,y,512,28},names,substitute_seat);
+            const auto id=ids.at(substitute_seat);
+            const bool to_ai=controller.game().player(id).setup.controller==ControllerKind::human;
+            ui.text(x,y+42,to_ai?"Replace with random AI":"Replace with human control");
+            if(to_ai) (void)ui.cycle("substitute-level",{x,y+66,512,28},{"Easy","Normal","Hard"},substitute_difficulty);
+            ui.text(x,y+112,"Cash, deeds, cards and remaining attempts stay unchanged.");
+            ui.text(x,y+132,"Changes take effect before a roll.");
+            ui.text(x,y+152,"Mixed-control seats are excluded from aggregate history.");
+            if(pending_substitution) ui.text(x,y+180,"A substitution is already queued.");
+            if(ui.button("substitute-apply",{x,y+214,252,28},"Apply / queue",!pending_substitution&&controller.game().phase()!=TurnPhase::finished)) {
+                if(!to_ai && controller.game().rules().cheating_enabled &&
+                    std::any_of(controller.game().players().begin(),controller.game().players().end(),
+                        [](const auto& p){return p.setup.controller==ControllerKind::human;}))
+                    substitute_status="Rent evasion allows only one human player.";
+                else {
+                    pending_substitution=Substitution{id,to_ai?ControllerKind::random_ai:ControllerKind::human,
+                        static_cast<AiDifficulty>(substitute_difficulty)};
+                    close();apply_pending_substitution();
+                    if(pending_substitution) add_log("Controller substitution queued for next pre-roll boundary.");
+                    return;
+                }
+            }
+            if(ui.button("substitute-cancel-request",{x+260,y+214,252,28},"Cancel queued change",pending_substitution.has_value()))
+                pending_substitution.reset();
+            ui.text(x,y+260,substitute_status,ui.colors().accent);
+            if(ui.button("substitute-close",{x,r.y+r.h-40,512,28},"Close")) close();
+            return;
+        }
         if(modal==Modal::transaction) {
             const auto kind=controller.open_transaction();
             if(!kind) {close();return;}
@@ -2365,6 +2435,7 @@ void setup_smoke(Shell& shell) {
     retro::NewGameDraft draft;draft.lineup.board=1;draft.lineup.count=6;
     draft.lineup.seats[1].personality=3;draft.lineup.seats[1].difficulty=0;
     draft.lineup.seats[1].name="Named AI";
+    for(auto& seat:draft.lineup.seats) seat.automatic_name=false;
     std::swap(draft.lineup.seats[0].color,draft.lineup.seats[1].color);
     const auto game=draft.build();
     check(game.players().size()==6&&game.board().profile_id()=="uk-classic","Six-player UK setup");
@@ -2385,6 +2456,13 @@ void setup_smoke(Shell& shell) {
     const auto dir=std::filesystem::temp_directory_path()/("monopoly-setup-"+std::to_string(SDL_GetPerformanceCounter()));
     check(std::filesystem::create_directory(dir),"Setup temp directory");
     struct Cleanup {std::filesystem::path path;~Cleanup(){std::error_code ec;std::filesystem::remove_all(path,ec);}} cleanup{dir};
+    retro::save_profiles({{7,"Alice",2,3},{8,"Bob",1,0}},dir/"profiles.cfg");
+    check(retro::load_profiles(dir/"profiles.cfg")==std::vector<retro::HumanProfile>{{7,"Alice",2,3},{8,"Bob",1,0}},"Profile persistence");
+    auto profiled=draft;profiled.lineup.seats[0].profile_id=7;
+    check(profiled.build().players()[0].setup.human_profile_id==7,"Profile ID not passed to engine");
+    auto random_lineup=retro::factory_lineup();
+    for(std::size_t i=1;i<random_lineup.seats.size();++i) for(std::size_t j=0;j<i;++j)
+        check(random_lineup.seats[i].name!=random_lineup.seats[j].name,"Generated duplicate AI name");
     retro::save_lineup(draft.lineup,dir/"lineup.cfg");
     check(retro::load_lineup(dir/"lineup.cfg")==draft.lineup,"Lineup roundtrip");
     draft.lineup.count=4;retro::save_lineup(draft.lineup,dir/"lineup.cfg");

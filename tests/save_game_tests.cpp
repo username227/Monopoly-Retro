@@ -297,7 +297,7 @@ TEST_CASE("Rechecksummed inconsistent finite bank and duplicate card state are r
 
 // The fixture uses one human and one neutral profile named "profile":
 // two optional flags, name length and bytes, difficulty, preference length and ten group IDs.
-constexpr std::size_t fixture_v11_extension=1U+25U+8U;
+constexpr std::size_t fixture_v11_extension=18U+1U+25U+8U;
 constexpr std::size_t fixture_v10_extension=18U+fixture_v11_extension;
 constexpr std::size_t fixture_v7_v8_extension=fixture_v10_extension+2U+8U+7U+8U+8U+10U*8U+1U+8U;
 
@@ -530,7 +530,7 @@ TEST_CASE("Rechecksummed rent-challenge saves reject expired pending challenge a
 TEST_CASE("Version-eleven saves migrate with empty trade rejection memory","[save][ai][trade]") {
     const auto current=serialize_game(started());
     auto old=current;
-    old.resize(old.size()-9U); // v12 empty rejected-offer vector and v14 decision flag
+    old.resize(old.size()-27U); // v15, v12 empty rejected-offer vector and v14 decision flag
     old[8]=11;
     const auto size=static_cast<std::uint64_t>(old.size()-32U);
     for(unsigned i=0;i<8U;++i) old[16U+i]=static_cast<std::uint8_t>(size>>(8U*i));
@@ -541,11 +541,55 @@ TEST_CASE("Version-eleven saves migrate with empty trade rejection memory","[sav
 
 TEST_CASE("Version-thirteen saves migrate with no human rent decision","[save][cheating]") {
     const auto current=serialize_game(started());
-    auto old=current;REQUIRE(old.back()==0);old.pop_back();old[8]=13;
+    auto old=current;old.resize(old.size()-19U);old[8]=13;
     const auto size=static_cast<std::uint64_t>(old.size()-32U);
     for(unsigned i=0;i<8U;++i) old[16U+i]=static_cast<std::uint8_t>(size>>(8U*i));
     rechecksum(old);
     auto g=deserialize_game(old);
     CHECK_FALSE(g.pending_rent_decision());
     CHECK(serialize_game(g)==current);
+}
+
+TEST_CASE("Ordinary substitution preserves profile identity and the seat's assets","[save][profiles]") {
+    SetupRules r;r.starting_deeds_per_player=1;
+    PlayerSetup human{"Guest profile",ControllerKind::human,{}};
+    human.human_profile_id=42;
+    GameState g(make_us_board(),r,{human,{"AI",ControllerKind::random_ai,{}}},123);
+    g.roll_for_order(a,DiceRoll{5,6});
+    g.roll_for_order(b,DiceRoll{1,2});
+    const auto cash=g.player(a).cash;
+    const auto rng=g.rng_state();
+    g.substitute_controller(a,ControllerKind::random_ai,AiDifficulty::hard);
+    CHECK(g.player(a).setup.human_profile_id==42);
+    CHECK(g.player(a).controller_type_changed);
+    CHECK(g.player(a).cash==cash);
+    CHECK(g.rng_state()==rng);
+    REQUIRE(g.player(a).personality);
+    CHECK(g.player(a).personality->difficulty==AiDifficulty::hard);
+    CHECK(g.audit_history().back().kind==AuditKind::controller_substitution);
+    auto copy=deserialize_game(serialize_game(g));
+    CHECK(copy.player(a).setup.human_profile_id==42);
+    CHECK(copy.player(a).controller_type_changed);
+    copy.substitute_controller(a,ControllerKind::human);
+    CHECK(copy.player(a).controller_type_changed);
+    CHECK_FALSE(copy.player(a).personality);
+    CHECK(copy.player(a).cash==cash);
+    CHECK(serialize_game(deserialize_game(serialize_game(copy)))==serialize_game(copy));
+}
+
+TEST_CASE("Ordinary substitution cannot add a second human in a cheating game","[save][profiles][cheating]") {
+    SetupRules r;r.cheating_enabled=true;r.max_cheat_attempts=1;
+    GameState g(make_us_board(),r,{{"Human",ControllerKind::human,{}},{"AI",ControllerKind::random_ai,{}}},123);
+    g.roll_for_order(a,DiceRoll{5,6});
+    g.roll_for_order(b,DiceRoll{1,2});
+    const auto bytes=serialize_game(g);
+    CHECK_THROWS(g.substitute_controller(b,ControllerKind::human));
+    CHECK(serialize_game(g)==bytes);
+    g.substitute_controller(a,ControllerKind::random_ai);
+    CHECK(g.player(a).advanced.cheats_left==1);
+    g.substitute_controller(b,ControllerKind::human);
+    CHECK(g.player(b).advanced.cheats_left==1);
+    CHECK(g.player(b).controller_type_changed);
+    g.roll_movement(a,DiceRoll{1,2});
+    CHECK_THROWS(g.substitute_controller(a,ControllerKind::human));
 }

@@ -55,7 +55,15 @@ GameState::GameState(BoardDefinition board, SetupRules rules, std::vector<Player
       chest_(make_deck(board_, DeckKind::community_chest, rules_.community_chest_deck, seed ^ UINT64_C(0x7c035f18a4e2d96b))) {
     const auto funding = initial_funding(rules_, players.size());
     validate_starting_distribution(board_, rules_, players.size());
-    for (const auto& setup : players) validate_controller(setup);
+    std::vector<std::uint64_t> profile_ids;
+    for (const auto& setup : players) {
+        validate_controller(setup);
+        if (setup.human_profile_id) {
+            if (setup.controller != ControllerKind::human || std::find(profile_ids.begin(),profile_ids.end(),setup.human_profile_id)!=profile_ids.end())
+                throw std::invalid_argument("Invalid or duplicate human profile");
+            profile_ids.push_back(setup.human_profile_id);
+        }
+    }
     if (rules_.cheating_enabled && std::count_if(players.begin(), players.end(),
         [](const auto& p){ return p.controller == ControllerKind::human; }) > 1)
         throw std::invalid_argument("Cheating requires at most one human seat");
