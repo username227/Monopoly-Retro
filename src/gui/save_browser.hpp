@@ -24,7 +24,7 @@ inline std::filesystem::path named_save_path(const std::filesystem::path& root,s
         if(c<32||c>126) throw std::invalid_argument("Use printable characters for the save name");
         encoded.push_back(hex[c>>4U]);encoded.push_back(hex[c&15U]);
     }
-    return root/"manual"/(encoded+".ptgs");
+    return root/"manual"/(encoded+".mretro");
 }
 inline std::string save_display_name(const std::filesystem::path& p) {
     const auto stem=p.stem().string();
@@ -49,10 +49,10 @@ inline std::vector<SaveEntry> list_saves(const std::filesystem::path& root) {
     if(root.empty()) return result;
     if(std::filesystem::is_directory(root/"manual"))
         for(const auto& entry:std::filesystem::directory_iterator(root/"manual"))
-            if(entry.path().extension()==".ptgs"&&entry.is_regular_file()&&!entry.is_symlink())
+            if(entry.path().extension()==".mretro"&&entry.is_regular_file()&&!entry.is_symlink())
                 add(entry.path(),save_display_name(entry.path()),SaveKind::manual);
-    add(root/"autosave.ptgs","Autosave",SaveKind::automatic);
-    add(root/"quick.ptgs","Quick Save",SaveKind::quick);
+    add(root/"autosave.mretro","Autosave",SaveKind::automatic);
+    add(root/"quick.mretro","Quick Save",SaveKind::quick);
     std::sort(result.begin(),result.end(),[](const auto& a,const auto& b){
         return a.modified!=b.modified?a.modified>b.modified:a.path<b.path;
     });

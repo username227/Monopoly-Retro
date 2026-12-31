@@ -471,7 +471,7 @@ GameState deserialize_game(std::span<const std::uint8_t> bytes) {
 
 std::filesystem::path save_slot_path(const std::filesystem::path& directory, unsigned slot) {
     if (slot == 0 || slot > default_save_slots) throw SaveError("Save slot must be 1 through 10");
-    return directory / ("slot-" + std::to_string(slot) + ".ptgs");
+    return directory / ("slot-" + std::to_string(slot) + ".mretro");
 }
 namespace {
 void write_payload(const SaveBytes& bytes, const std::filesystem::path& file, std::string_view prefix) {
@@ -526,7 +526,7 @@ template<class A> void configuration_fields(A& ar, RuleConfiguration& configurat
 } // namespace
 
 void save_game(const GameState& game, const std::filesystem::path& file) {
-    write_payload(serialize_game(game),file,".ptgs-tmp-");
+    write_payload(serialize_game(game),file,".mretro-tmp-");
 }
 GameState load_game(const std::filesystem::path& file) {
     return load_session(file).game;
@@ -569,7 +569,7 @@ void save_session(const SavedSession& session,const std::filesystem::path& file)
     header_number(bytes,2);header_number(bytes,static_cast<std::uint64_t>(body.size()));
     header_number(bytes,checksum(body));bytes.insert(bytes.end(),body.begin(),body.end());
     if(bytes.size()>maximum_save_bytes) invalid("Session save exceeds file size limit");
-    write_payload(bytes,file,".ptgui-tmp-");
+    write_payload(bytes,file,".mretro-session-tmp-");
 }
 SavedSession load_session(const std::filesystem::path& file) {
     const auto bytes=read_payload(file);

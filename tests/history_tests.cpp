@@ -53,7 +53,7 @@ TEST_CASE("Historical result is immutable across solo play and save branches","[
     CHECK(aggregate.front().games==1);
     CHECK(aggregate_history(history,HistoryCategory::ai_only,"us-classic").empty());
     CHECK(aggregate_history(history,HistoryCategory::human_game,"uk-classic").empty());
-    std::ofstream(dir.path/"999.ptgs")<<"damaged";
+    std::ofstream(dir.path/"999.mretro")<<"damaged";
     CHECK(load_history(dir.path).unreadable==1);
 }
 TEST_CASE("Permissions alone do not contaminate history; modifications and substitution do","[statistics][history]") {

@@ -107,7 +107,7 @@ inline HistoricalGame historical_game(const SavedSession& session) {
 // saves. Deliberately replaying that seed or branching an earlier save does
 // not create an additional competitive result; the first recorded result wins.
 inline std::filesystem::path history_path(const std::filesystem::path& root,std::uint64_t seed) {
-    return root/(std::to_string(seed)+".ptgs");
+    return root/(std::to_string(seed)+".mretro");
 }
 inline bool record_history(const std::filesystem::path& root,const SavedSession& session) {
     if(root.empty()) throw SaveError("History directory unavailable");
@@ -120,7 +120,7 @@ inline bool record_history(const std::filesystem::path& root,const SavedSession&
     const auto staging=root/(".history-"+std::to_string(new_game_seed()));
     if(!std::filesystem::create_directory(staging)) throw SaveError("Cannot reserve history staging directory");
     try {
-        const auto temporary=staging/"result.ptgs";
+        const auto temporary=staging/"result.mretro";
         save_session(session,temporary);
         std::error_code error;
         std::filesystem::create_hard_link(temporary,target,error);
@@ -143,7 +143,7 @@ inline HistoryListing load_history(const std::filesystem::path& root) {
     if(root.empty()||!std::filesystem::exists(root)) return result;
     std::vector<std::filesystem::directory_entry> entries;
     for(const auto& entry:std::filesystem::directory_iterator(root))
-        if(entry.path().extension()==".ptgs"&&entry.is_regular_file()&&!entry.is_symlink()) entries.push_back(entry);
+        if(entry.path().extension()==".mretro"&&entry.is_regular_file()&&!entry.is_symlink()) entries.push_back(entry);
     std::sort(entries.begin(),entries.end(),[](const auto& a,const auto& b) {
         const auto at=a.last_write_time(),bt=b.last_write_time();
         return at!=bt?at>bt:a.path()<b.path();

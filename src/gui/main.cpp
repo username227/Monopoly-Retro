@@ -1964,7 +1964,7 @@ struct Shell {
     // Keep update recovery separate from the active save and autosave.
     std::filesystem::path write_update_recovery() {
         if(save_root.empty()) throw SaveError("Save directory unavailable");
-        const auto backup=save_root/"manual"/("Before update "+std::to_string(new_game_seed())+".ptgs");
+        const auto backup=save_root/"manual"/("Before update "+std::to_string(new_game_seed())+".mretro");
         if(std::filesystem::exists(backup)) throw SaveError("Recovery save already exists; retry update");
         write_current(backup);
         return backup;
@@ -1988,7 +1988,7 @@ struct Shell {
         // latest settled snapshot and coalesce writes to preserve throughput.
         if(controller.fast_mode()&&now-last_auto_time<1000U) return;
         try {
-            write_current(save_root/"autosave.ptgs");
+            write_current(save_root/"autosave.mretro");
             last_auto_move=game.completed_moves();last_auto_time=now;auto_due=false;
             auto_final_written=game.phase()==TurnPhase::finished;
         } catch(const std::exception& e) {
@@ -2059,7 +2059,7 @@ struct Shell {
         if(action==FileAction::load) {open_save_browser(false);return;}
         try {
             if(action==FileAction::quick_load) {
-                load_path(save_root/"quick.ptgs");return;
+                load_path(save_root/"quick.mretro");return;
             }
             const auto entries=retro::list_saves(save_root);
             if(entries.empty()) throw SaveError("No saved games");
@@ -2070,7 +2070,7 @@ struct Shell {
         try {
             write_current(path);
             if(path.parent_path()==save_root/"manual") current_save=path;
-            dirty=false;add_log("Game saved: "+(path==save_root/"quick.ptgs"?std::string("Quick Save"):retro::save_display_name(path)));
+            dirty=false;add_log("Game saved: "+(path==save_root/"quick.mretro"?std::string("Quick Save"):retro::save_display_name(path)));
             const auto next=after_save;after_save.reset();return_from_files();
             if(next) perform_destructive(*next);
         } catch(const std::exception& e) {
@@ -2089,7 +2089,7 @@ struct Shell {
     }
     void begin_save(FileAction action) {
         if(!started||save_root.empty()) {after_save.reset();notice="No active game or save directory";show(Modal::notice);return;}
-        if(action==FileAction::quick_save) {choose_save_path(save_root/"quick.ptgs",false);return;}
+        if(action==FileAction::quick_save) {choose_save_path(save_root/"quick.mretro",false);return;}
         if(action==FileAction::save&&!current_save.empty()) {choose_save_path(current_save,false);return;}
         open_save_browser(true);
     }
@@ -2142,8 +2142,8 @@ struct Shell {
             if(ui.button("unsaved-cancel",{x+2*(third+6),footer,third,24},"Cancel")) cancel_file_dialog();
         } else if(modal==Modal::save_confirm) {
             ui.dialog(r,delete_confirmation?"Delete saved game":"Overwrite saved game");
-            const auto name=confirmed_path==save_root/"quick.ptgs"?std::string("Quick Save"):
-                confirmed_path==save_root/"autosave.ptgs"?std::string("Autosave"):retro::save_display_name(confirmed_path);
+            const auto name=confirmed_path==save_root/"quick.mretro"?std::string("Quick Save"):
+                confirmed_path==save_root/"autosave.mretro"?std::string("Autosave"):retro::save_display_name(confirmed_path);
             retro::fit_text(ui,{x,y,w,48},(delete_confirmation?"Permanently delete ":"Replace existing save ")+name+"?",ui.colors().ink);
             if(ui.button("file-confirm-no",{x,footer,half,24},"Cancel")) cancel_file_confirmation();
             if(ui.button("file-confirm-yes",{x+half+6,footer,half,24},delete_confirmation?"Delete":"Overwrite")) confirm_file_operation();
@@ -3881,8 +3881,8 @@ void reliability_smoke(Shell& shell) {
     check(shell.recovery_mode&&shell.controller.paused()&&shell.modal==Modal::notice,"Overflow did not enter recovery");
     shell.tick(10000);shell.fast_batch();shell.draw();
     check(serialize_game(shell.controller.game())==before,"Overflow mutated game");
-    shell.write_current(shell.save_root/"recovery.ptgs");
-    check(serialize_game(load_session(shell.save_root/"recovery.ptgs").game)==before,"Recovery save not restorable");
+    shell.write_current(shell.save_root/"recovery.mretro");
+    check(serialize_game(load_session(shell.save_root/"recovery.mretro").game)==before,"Recovery save not restorable");
 
     // A temporarily obstructed history directory must not permanently lose a result.
     GameState ended(make_us_board(),{},{{"A",ControllerKind::human,{}},{"B",ControllerKind::human,{}}},43);
@@ -4069,7 +4069,7 @@ void save_management_smoke(Shell& shell) {
     check(shell.modal==Modal::save_confirm,"Overwrite not confirmed");
     shell.command(Command::cancel);check(shell.modal==Modal::none,"Overwrite cancel did not return");
     shell.command(Command::quick_save);
-    check(std::filesystem::exists(root/"quick.ptgs"),"Quick save missing");
+    check(std::filesystem::exists(root/"quick.mretro"),"Quick save missing");
     shell.command(Command::quick_save);check(shell.modal==Modal::save_confirm,"Quick overwrite unconfirmed");
     shell.confirm_file_operation();
     shell.dirty=true;shell.command(Command::new_game);
@@ -4100,7 +4100,7 @@ void save_management_smoke(Shell& shell) {
     game.roll_movement(a,DiceRoll{1,2});game.purchase_landing(a,game.preview_purchase(a));
     shell.controller.replace_game(std::move(game));shell.clear_presentation("Autosave test");shell.reset_save_tracking();
     shell.last_auto_move=0;shell.maybe_autosave();
-    check(std::filesystem::exists(root/"autosave.ptgs"),"Completed turn not autosaved");
+    check(std::filesystem::exists(root/"autosave.mretro"),"Completed turn not autosaved");
     check(serialize_game(load_session(path).game)==bytes,"Autosave overwrote manual save");
     shell.started=false;shell.dirty=false;shell.show(Modal::startup);shell.draw();
     shell.request_file(FileAction::continue_game);

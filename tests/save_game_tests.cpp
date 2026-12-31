@@ -39,7 +39,7 @@ void pass(GameState& g,PlayerId player,DiceRoll roll) {
     g.resolve_no_action_landing(player);
 }
 struct TempDirectory {
-    std::filesystem::path path = std::filesystem::temp_directory_path() / ("ptgs-test-" + std::to_string(new_game_seed()));
+    std::filesystem::path path = std::filesystem::temp_directory_path() / ("mretro-test-" + std::to_string(new_game_seed()));
     TempDirectory() { REQUIRE(std::filesystem::create_directory(path)); }
     ~TempDirectory() { std::error_code ec; std::filesystem::remove_all(path,ec); }
 };
@@ -230,7 +230,7 @@ TEST_CASE("File APIs atomically replace a slot and allow named saves","[save]") 
     CHECK_THROWS_AS(save_slot_path(dir.path,11),SaveError);
     auto g=started();save_game(g,slot);same(g,load_game(slot));
     pass(g,a,{9,11});save_game(g,slot);same(g,load_game(slot));
-    const auto named=dir.path/"named game.ptgs";save_game(g,named);same(g,load_game(named));
+    const auto named=dir.path/"named game.mretro";save_game(g,named);same(g,load_game(named));
     const auto target=dir.path/"existing-directory";
     REQUIRE(std::filesystem::create_directory(target));
     std::ofstream(target/"untouched").put('x');
@@ -238,7 +238,7 @@ TEST_CASE("File APIs atomically replace a slot and allow named saves","[save]") 
     CHECK(std::filesystem::exists(target/"untouched"));
     same(g,load_game(slot));
     CHECK(std::none_of(std::filesystem::directory_iterator(dir.path),std::filesystem::directory_iterator{},
-        [](const auto& entry){return entry.path().filename().string().starts_with(".ptgs-tmp-");}));
+        [](const auto& entry){return entry.path().filename().string().starts_with(".mretro-tmp-");}));
 }
 TEST_CASE("Corrupt truncated oversized incompatible and structurally invalid saves reject without replacing game","[save]") {
     auto g=started();
@@ -631,7 +631,7 @@ TEST_CASE("GUI session saves preserve native engine bytes and independent presen
     SessionPresentation p;
     std::swap(p.colors[0],p.colors[1]);std::swap(p.shapes[0],p.shapes[2]);
     p.elapsed_ms=987654;
-    const auto path=dir.path/"session.ptgs";
+    const auto path=dir.path/"session.mretro";
     save_session({g,p},path);
     auto restored=load_session(path);
     CHECK(restored.presentation==p);
@@ -640,8 +640,8 @@ TEST_CASE("GUI session saves preserve native engine bytes and independent presen
     g.purchase_landing(a,g.preview_purchase(a));
     restored.game.purchase_landing(a,restored.game.preview_purchase(a));
     same(g,restored.game);
-    save_game(g,dir.path/"legacy.ptgs");
-    const auto legacy=load_session(dir.path/"legacy.ptgs");
+    save_game(g,dir.path/"legacy.mretro");
+    const auto legacy=load_session(dir.path/"legacy.mretro");
     same(g,legacy.game);
     CHECK(legacy.presentation==SessionPresentation{});
     auto invalid=p;invalid.colors[0]=invalid.colors[1];
@@ -658,8 +658,8 @@ TEST_CASE("Solo session persists the acknowledged competitive result and large b
     g.resign(a,true);
     REQUIRE(g.solo_playing());
     SessionPresentation p;p.victory_acknowledged=true;p.elapsed_ms=123456;
-    save_session({g,p},dir.path/"solo.ptgs");
-    const auto restored=load_session(dir.path/"solo.ptgs");
+    save_session({g,p},dir.path/"solo.mretro");
+    const auto restored=load_session(dir.path/"solo.mretro");
     same(g,restored.game);
     CHECK(restored.presentation==p);
     CHECK(restored.game.solo_playing());
