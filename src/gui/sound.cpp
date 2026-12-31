@@ -59,6 +59,53 @@ void dice_rattle(std::vector<float>& out,float level) {
     }
 }
 
+// A mechanical cash register: drawer latch and sliding mechanism followed
+// by a struck metal bell. The bell's inharmonic modes decay independently
+// while the drawer settles, rather than playing a sequence of notes.
+void cash_register(std::vector<float>& out,float level) {
+    constexpr unsigned duration_ms=365;
+    out.assign(static_cast<unsigned>(rate)*duration_ms/1000U,0.0F);
+    struct Click {unsigned offset;float strength,pitch;};
+    constexpr std::array clicks{
+        Click{0,1.0F,440},Click{18,0.45F,710},Click{42,0.32F,570},
+        Click{67,0.75F,345},Click{101,0.24F,590}
+    };
+    for(const auto& click:clicks) {
+        const auto start=static_cast<unsigned>(rate)*click.offset/1000U;
+        std::uint32_t seed=0xbca921U+click.offset;
+        float previous=0;
+        for(unsigned i=0;i<static_cast<unsigned>(rate)*45U/1000U;++i) {
+            const float t=static_cast<float>(i)/static_cast<float>(rate);
+            seed=seed*1664525U+1013904223U;
+            const float noise=static_cast<float>((seed>>16U)&65535U)/32768.0F-1.0F;
+            const float transient=(noise-previous)*0.30F*std::exp(-t*175.0F);
+            previous=noise;
+            const float clack=std::exp(-t*115.0F)*(0.45F*std::cos(tau*click.pitch*t)
+                +0.23F*std::cos(tau*click.pitch*2.37F*t));
+            out[start+i]+=click.strength*std::min(1.0F,t*6500.0F)*(transient+clack);
+        }
+    }
+    struct BellMode {float hz,amplitude,damping;};
+    constexpr std::array bell{
+        BellMode{1560,0.52F,12},BellMode{2360,0.28F,19},
+        BellMode{3410,0.22F,32},BellMode{4870,0.11F,55},BellMode{6380,0.05F,76}
+    };
+    const auto strike=static_cast<unsigned>(rate)*56U/1000U;
+    for(std::size_t i=strike;i<out.size();++i) {
+        const float t=static_cast<float>(i-strike)/static_cast<float>(rate);
+        float ring=0;
+        for(const auto& mode:bell)
+            ring+=mode.amplitude*std::cos(tau*mode.hz*t)*std::exp(-t*mode.damping);
+        out[i]+=0.95F*std::min(1.0F,t*8500.0F)*ring;
+    }
+    float peak=0;
+    for(const auto sample:out) peak=std::max(peak,std::abs(sample));
+    const float gain=peak>0?level*2.0F/peak:0.0F;
+    constexpr auto fade=static_cast<unsigned>(rate)*45U/1000U;
+    for(std::size_t i=0;i<out.size();++i)
+        out[i]*=gain*std::min(1.0F,static_cast<float>(out.size()-1U-i)/static_cast<float>(fade));
+}
+
 // Steel against steel: one abrupt heavy slam, bar/frame vibration, and
 // a much shorter latch bounce. Wide, inharmonic modes with independent
 // damping and phase avoid the pitched electronic "descending beep" sound.
@@ -145,7 +192,7 @@ void Effects::play(Cue cue,const property_game::app::Preferences& settings,bool 
     switch(cue) {
     case Cue::dice: dice_rattle(samples,level);break;
     case Cue::step: part(740,520,25);break;
-    case Cue::go: part(660,660,65);part(880,880,65);part(1320,1320,145);break;
+    case Cue::go: cash_register(samples,level);break;
     case Cue::purchase: part(220,650,60,true);part(1350,1250,105);break;
     case Cue::receive: part(900,1250,110);break;
     case Cue::pay: part(650,280,125);break;
