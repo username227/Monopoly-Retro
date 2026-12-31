@@ -97,12 +97,36 @@ std::optional<BoardArt> board_art(const property_game::SpaceDefinition& space) {
     return {};
 }
 SDL_Color card_color(property_game::DeckKind deck) {
-    return deck==property_game::DeckKind::chance?SDL_Color{247,157,56,255}:SDL_Color{249,218,69,255};
+    return deck==property_game::DeckKind::chance?SDL_Color{224,130,37,255}:SDL_Color{229,193,40,255};
+}
+float deed_band_size(SDL_FRect cell,bool side) {
+    return side?std::clamp(cell.h*0.60F,18.0F,27.0F):std::clamp(cell.h*0.18F,13.0F,19.0F);
+}
+SDL_FRect deed_art_rect(const BoardLayout& layout,std::size_t position) {
+    const bool side=(position>10&&position<20)||(position>30&&position<40);
+    const auto r=layout.cells.at(position);
+    // One common square size, bounded by both band orientations. Keep
+    // the approved band thickness and leave the rest of the cell alone.
+    const auto horizontal=layout.cells[1],vertical=layout.cells[11];
+    const float size=std::min({deed_band_size(horizontal,false)-2,
+        deed_band_size(vertical,true)-2,vertical.h-6,horizontal.w-6});
+    const float band=deed_band_size(r,side);
+    return side?SDL_FRect{r.x+2+(band-size)/2,r.y+(r.h-size)/2,size,size}:
+        SDL_FRect{r.x+(r.w-size)/2,r.y+2+(band-size)/2,size,size};
+}
+CornerLayout corner_layout(SDL_FRect r) {
+    constexpr float token_h=29,label_h=14;
+    const float art_h=std::min(38.0F,r.h-token_h-label_h-8);
+    return {{r.x+3,r.y+3,r.w-6,art_h},
+        {r.x+3,r.y+4+art_h,r.w-6,r.h-art_h-token_h-7},
+        {r.x+3,r.y+r.h-token_h-2,r.w-6,token_h}};
 }
 JailLayout jail_layout(SDL_FRect r) {
     const float half=r.w/2;
     const SDL_FRect jail{r.x+2,r.y+2,half-3,r.h-4},visiting{r.x+half+1,r.y+2,half-3,r.h-4};
-    constexpr float label_h=18,art_h=19;
+    constexpr float label_h=18;
+    // Preserve at least 29 logical pixels for upright tokens.
+    const float art_h=std::clamp(jail.h-label_h-29-4,19.0F,30.0F);
     return {jail,visiting,
         {jail.x+2,jail.y+1,jail.w-4,label_h},
         {visiting.x+2,visiting.y+1,visiting.w-4,label_h},

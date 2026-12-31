@@ -20,7 +20,11 @@ inline constexpr Palette dark_palette{background,panel,border,ink,muted,accent,f
     background,{43,79,121,255}};
 inline constexpr Palette center_palette{{255,255,255,255},{242,244,246,255},{169,181,192,255},
     {0,0,0,255},{65,69,74,255},{12,94,80,255},{173,118,16,255},{0,0,0,255},{182,210,237,255}};
-enum class PaletteMode { dark, light_center };
+inline constexpr Palette chance_palette{{247,157,56,255},{255,187,105,255},{120,67,19,255},
+    {20,15,10,255},{92,54,25,255},{96,48,10,255},{40,25,10,255},{20,15,10,255},{255,217,161,255}};
+inline constexpr Palette chest_palette{{249,218,69,255},{255,237,132,255},{115,88,13,255},
+    {20,15,10,255},{87,67,22,255},{95,68,7,255},{40,29,7,255},{20,15,10,255},{255,244,187,255}};
+enum class PaletteMode { dark, light_center, chance_card, chest_card };
 
 
 void require(bool ok);
@@ -41,7 +45,15 @@ public:
     void interactive(bool value) { interactive_=value; }
     void clear();
     void set_palette(PaletteMode mode) { palette_mode_=mode; }
-    [[nodiscard]] const Palette& colors() const { return palette_mode_==PaletteMode::light_center?center_palette:dark_palette; }
+    [[nodiscard]] const Palette& colors() const {
+        switch(palette_mode_) {
+        case PaletteMode::light_center:return center_palette;
+        case PaletteMode::chance_card:return chance_palette;
+        case PaletteMode::chest_card:return chest_palette;
+        case PaletteMode::dark:return dark_palette;
+        }
+        return dark_palette;
+    }
     void fill(SDL_FRect rect, SDL_Color color);
     void outline(SDL_FRect rect, SDL_Color color);
     void outline(SDL_FRect rect) { outline(rect,colors().border); }

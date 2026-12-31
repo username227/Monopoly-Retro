@@ -2335,13 +2335,13 @@ struct Shell {
     void draw_card_acknowledgment() {
         if(!controller.waiting_for_card_ack()||!card_view) return;
         const auto card=retro::card_layout(retro::board_layout(canvas).interior);
-        ui.set_palette(retro::PaletteMode::light_center);
+        ui.set_palette(card_view->deck==DeckKind::chance?retro::PaletteMode::chance_card:retro::PaletteMode::chest_card);
         ui.fill(card.dialog,ui.colors().surface);ui.outline(card.dialog,ui.colors().accent);
         const auto header=retro::card_color(card_view->deck);
         ui.fill(card.header,header);
         retro::fit_text(ui,card.header,card_view->deck==DeckKind::chance?"CHANCE":"COMMUNITY CHEST",{14,24,29,255},true);
         retro::fit_text(ui,card.player,card_view->player,ui.colors().ink,true);
-        ui.fill(card.art,{252,248,232,255});ui.outline(card.art,ui.colors().border);
+        ui.fill(card.art,ui.colors().surface);
         const SDL_FRect picture{card.art.x+7,card.art.y+7,card.art.w-14,card.art.h-14};
         retro::draw_board_art(ui,picture,card_view->deck==DeckKind::chance?retro::BoardArt::chance:retro::BoardArt::chest);
         ui.scroll_panel("drawn-card",card.body,retro::wrap_lines({card_view->text},card.body.w),card_offset);
@@ -2769,6 +2769,24 @@ void board_smoke(Shell& shell) {
             inside(card.art,card.dialog)&&inside(card.body,card.dialog)&&inside(card.acknowledge,card.dialog)&&
             card.art.x+card.art.w<card.body.x&&card.body.y+card.body.h<card.acknowledge.y&&card.body.w>=160,
             "Card artwork, text or acknowledgment no longer fit");
+        for(const auto position:{0U,20U,30U}) {
+            const auto cell=layout.cells[position];
+            const auto corner=retro::corner_layout(cell);
+            check(inside(corner.art,cell)&&inside(corner.label,cell)&&inside(corner.tokens,cell)&&
+                corner.art.y+corner.art.h<corner.label.y&&corner.label.y+corner.label.h<corner.tokens.y&&
+                corner.art.h>=24&&retro::board_token_slots(corner.tokens,6).size()==6,
+                "Enlarged corner artwork overlaps label or tokens");
+        }
+        const auto icon=retro::deed_art_rect(layout,5);
+        for(const auto position:{5U,12U,15U,25U,28U,35U}) {
+            const bool vertical=(position>10&&position<20)||(position>30&&position<40);
+            const auto cell=layout.cells[position];
+            const float band=retro::deed_band_size(cell,vertical);
+            const SDL_FRect band_rect=vertical?SDL_FRect{cell.x+2,cell.y+2,band,cell.h-4}:
+                SDL_FRect{cell.x+2,cell.y+2,cell.w-4,band};
+            const auto other=retro::deed_art_rect(layout,position);
+            check(inside(other,band_rect)&&other.w==icon.w&&other.h==icon.h,"Deed artwork sizes differ by orientation");
+        }
         for(const auto region: {SDL_FRect{horizontal.x+3,horizontal.y+horizontal.h-31,horizontal.w-6,29},
             SDL_FRect{side.x+side.w-33,side.y+2,31,side.h-4},split.jailed_tokens,split.visiting_tokens}) {
             for(std::size_t count=1;count<=6;++count) {
@@ -3346,12 +3364,20 @@ void card_log_smoke(Shell& shell) {
             std::unique_ptr<SDL_Surface,decltype(&SDL_DestroySurface)> pixels(
                 SDL_RenderReadPixels(shell.renderer,nullptr),SDL_DestroySurface);
             require(pixels!=nullptr);
-            const int x=static_cast<int>((card.header.x+4)*static_cast<float>(pixels->w)/static_cast<float>(shell.canvas.width));
-            const int y=static_cast<int>((card.header.y+4)*static_cast<float>(pixels->h)/static_cast<float>(shell.canvas.height));
-            Uint8 red{},green{},blue{},alpha{};
-            require(SDL_ReadSurfacePixel(pixels.get(),x,y,&red,&green,&blue,&alpha));
-            const auto target=kind==DeckKind::chance?SDL_Color{247,157,56,255}:SDL_Color{249,218,69,255};
-            check(red==target.r&&green==target.g&&blue==target.b,"Drawn card deck color incorrect");
+            const auto sample=[&](float sx,float sy,SDL_Color expected_color) {
+                const int x=static_cast<int>(sx*static_cast<float>(pixels->w)/static_cast<float>(shell.canvas.width));
+                const int y=static_cast<int>(sy*static_cast<float>(pixels->h)/static_cast<float>(shell.canvas.height));
+                Uint8 red{},green{},blue{},alpha{};
+                require(SDL_ReadSurfacePixel(pixels.get(),x,y,&red,&green,&blue,&alpha));
+                check(red==expected_color.r&&green==expected_color.g&&blue==expected_color.b,"Drawn card color incorrect");
+            };
+            const auto header=kind==DeckKind::chance?SDL_Color{224,130,37,255}:SDL_Color{229,193,40,255};
+            const auto surface=kind==DeckKind::chance?SDL_Color{247,157,56,255}:SDL_Color{249,218,69,255};
+            const auto control=kind==DeckKind::chance?SDL_Color{255,187,105,255}:SDL_Color{255,237,132,255};
+            sample(card.header.x+4,card.header.y+4,header);
+            sample(card.art.x+3,card.art.y+3,surface);
+            sample(card.body.x+card.body.w-5,card.body.y+card.body.h-5,control);
+            sample(card.acknowledge.x+card.acknowledge.w-5,card.acknowledge.y+5,control);
         }
         const auto bytes=serialize_game(shell.controller.game());
         shell.tick(10000);shell.draw();check(count()==1,"Card log duplicated");

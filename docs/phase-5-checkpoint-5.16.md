@@ -27,3 +27,14 @@ vertical jail labels in actual gameplay on USA and UK boards; examine crowded
 spaces, built properties, both card types and long card text, minimum-size
 windows, fullscreen and dialog readability. Adjust the visual proportions if
 necessary before the comprehensive 5.17 acceptance gate.
+
+## Visual review adjustments
+
+Corner artwork now takes a larger, explicitly reserved area above the label,
+while the original 29-unit token strip remains untouched. Jail artwork grows
+only within space left after reserving room for the label and tokens. Railroad
+and utility art uses one shared size bounded by the narrower of the two band
+orientations, instead of sizing each icon independently. Card surfaces, art
+regions, text areas and acknowledgment controls now use coordinated orange or
+yellow palettes with dark text and contrasting borders. Added layout and
+rendered-color regression checks; manual visual review remains required.

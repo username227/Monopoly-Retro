@@ -391,25 +391,30 @@ std::optional<SpaceId> draw_board(Ui& ui,const BoardLayout& layout,const GameSta
             draw_board_art(ui,jail.art,BoardArt::jail);
             tokens(ui,jail.jailed_tokens,game,space.id,true,moving,appearance);
             tokens(ui,jail.visiting_tokens,game,space.id,false,moving,appearance);
+        } else if(corner) {
+            const auto regions=corner_layout(r);
+            if(const auto art=board_art(space)) draw_board_art(ui,regions.art,*art);
+            fit_text(ui,regions.label,space.name,text_color,true);
+            tokens(ui,regions.tokens,game,space.id,{},moving,appearance);
         } else if(side) {
-            const float band=space.deed?std::clamp(r.h*0.60F,18.0F,27.0F):0.0F;
+            const float band=space.deed?deed_band_size(r,true):0.0F;
             if(space.deed) ui.fill({r.x+2,r.y+2,band,r.h-4},group_color(space.deed->group));
             if(property&&!property->development_costs.empty()) buildings(ui,{r.x+3,r.y+3,band-2,r.h-6},game,*property);
             const auto art=board_art(space);
             const float icon_width=art&&!space.deed?20.0F:0.0F;
-            if(art) draw_board_art(ui,{r.x+3,r.y+3,space.deed?band-2:icon_width-3,r.h-6},*art);
+            if(art) draw_board_art(ui,space.deed?deed_art_rect(layout,pos):SDL_FRect{r.x+3,r.y+3,icon_width-3,r.h-6},*art);
             const float token_width=31;
             fit_text(ui,{r.x+4+band+icon_width,r.y+2,r.w-token_width-band-icon_width-8,r.h-4},space.name,text_color);
             tokens(ui,{r.x+r.w-token_width-2,r.y+2,token_width,r.h-4},game,space.id,{},moving,appearance);
         } else {
-            const float band=space.deed?std::clamp(r.h*0.18F,13.0F,19.0F):0.0F;
+            const float band=space.deed?deed_band_size(r,false):0.0F;
             if(space.deed) ui.fill({r.x+2,r.y+2,r.w-4,band},group_color(space.deed->group));
             if(property&&!property->development_costs.empty()) buildings(ui,{r.x+3,r.y+3,r.w-6,band-2},game,*property);
             const float reserved=property?13.0F:0.0F;
             constexpr float token_strip=29.0F;
             const auto art=board_art(space);
             const float art_height=art&&!space.deed?std::clamp(r.h*0.20F,13.0F,21.0F):0.0F;
-            if(art) draw_board_art(ui,{r.x+3,r.y+3,r.w-6,space.deed?band-2:art_height},*art);
+            if(art) draw_board_art(ui,space.deed?deed_art_rect(layout,pos):SDL_FRect{r.x+3,r.y+3,r.w-6,art_height},*art);
             fit_text(ui,{r.x+3,r.y+2+band+art_height,r.w-6,r.h-band-art_height-reserved-token_strip-7},space.name,text_color,true);
             if(property)
                 fit_text(ui,{r.x+3,r.y+r.h-token_strip-15,r.w-6,11},money(game,space.deed->price),text_color,true);
