@@ -1277,15 +1277,21 @@ struct Shell {
             const auto actor=ctx->actor;
             const auto target=property?game.auction()->space:std::find_if(game.building_auction()->remaining.begin(),game.building_auction()->remaining.end(),[&](const auto& d){return d.player==actor;})->space;
             line(x,y,w,game.board().by_id(target).name,true);
-            const auto leader=property?game.auction()->leader:game.building_auction()->leader?std::optional<PlayerId>{game.building_auction()->leader->player}:std::nullopt;
+            PlayerId leader{};
+            bool has_leader=false;
+            if(property) {
+                if(const auto& current=game.auction()->leader;current) {leader=*current;has_leader=true;}
+            } else if(const auto& current=game.building_auction()->leader;current) {
+                leader=current->player;has_leader=true;
+            }
             const auto high=property?game.auction()->high_bid:game.building_auction()->high_bid;
-            line(x,y+20,half,leader?"High bid: "+money(high):"No bids yet");
-            line(right,y+20,half,leader?"Leader: "+game.player(*leader).setup.name:"Leader: none");
+            line(x,y+20,half,has_leader?"High bid: "+money(high):"No bids yet");
+            line(right,y+20,half,has_leader?"Leader: "+game.player(leader).setup.name:"Leader: none");
             line(x,y+40,half,"Bidder: "+game.player(actor).setup.name,true);
             line(right,y+40,half,"Cash: "+money(game.player(actor).cash));
             line(x,y+60,w,bid_minimum?"Minimum legal bid: "+money(*bid_minimum):"No higher bid possible");
             std::vector<std::string> participants;
-            if(property) for(auto id:game.auction()->remaining) participants.push_back(game.player(id).setup.name+(leader==id?" (leading)":""));
+            if(property) for(auto id:game.auction()->remaining) participants.push_back(game.player(id).setup.name+(has_leader&&leader==id?" (leading)":""));
             else for(const auto& d:game.building_auction()->remaining) participants.push_back(game.player(d.player).setup.name+" - "+game.board().by_id(d.space).name);
             std::string active="Still bidding: ";
             for(std::size_t i=0;i<participants.size();++i) {if(i) active+=", ";active+=participants[i];}
