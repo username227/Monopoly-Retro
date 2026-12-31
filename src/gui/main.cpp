@@ -1071,10 +1071,10 @@ struct Shell {
             const float t=static_cast<float>(bill->elapsed)/700.0F;
             const float from=panel.y+18+(position(bill->payment.payer)+0.5F)*row;
             const float to=panel.y+18+(position(bill->payment.recipient)+0.5F)*row;
-            const float y=from+(to-from)*t-9;
-            const bool alongside_go=go_bill&&std::abs(y+9-(panel.y+18+(position(go_bill->credit.player)+0.5F)*row))<20;
+            const float bill_y=from+(to-from)*t-9;
+            const bool alongside_go=go_bill&&std::abs(bill_y+9-(panel.y+18+(position(go_bill->credit.player)+0.5F)*row))<20;
             const float width_bill=std::min(66.0F,alongside_go?(panel.w-12)*0.43F:panel.w-12);
-            const SDL_FRect note{alongside_go?panel.x+6:panel.x+panel.w-width_bill-6,y,width_bill,18};
+            const SDL_FRect note{alongside_go?panel.x+6:panel.x+panel.w-width_bill-6,bill_y,width_bill,18};
             ui.fill(note,{196,224,176,255});ui.outline(note,{32,104,54,255});
             retro::fit_text(ui,note,game.board().currency()+std::to_string(bill->payment.amount),{26,70,36,255},true);
         }
