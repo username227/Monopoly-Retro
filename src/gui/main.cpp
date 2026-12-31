@@ -3,6 +3,7 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 #include "retro_ui.hpp"
+#include "app_icon.hpp"
 #include "preferences.hpp"
 #include "board_view.hpp"
 #include "new_game.hpp"
@@ -3797,6 +3798,8 @@ void setup_smoke(Shell& shell) {
 }
 
 int run(bool smoke) {
+    (void)SDL_SetAppMetadata("Monopoly Retro",nullptr,"io.github.username227.MonopolyRetro");
+    (void)SDL_SetHint(SDL_HINT_APP_ID,"io.github.username227.MonopolyRetro");
     require(SDL_Init(SDL_INIT_VIDEO));
     struct Quit {~Quit(){SDL_Quit();}} quit;
     std::filesystem::path path;
@@ -3809,6 +3812,16 @@ int run(bool smoke) {
         SDL_CreateWindow("Monopoly",settings.width,settings.height,smoke?SDL_WINDOW_HIDDEN:
             SDL_WINDOW_RESIZABLE|SDL_WINDOW_HIGH_PIXEL_DENSITY),SDL_DestroyWindow);
     require(window!=nullptr);
+    {
+        // SDL_SetWindowIcon copies the pixels during this call; no external
+        // asset path or SDL_image dependency is needed at runtime.
+        auto pixels=retro::app_icon_pixels;
+        std::unique_ptr<SDL_Surface,decltype(&SDL_DestroySurface)> icon(
+            SDL_CreateSurfaceFrom(retro::app_icon_size,retro::app_icon_size,
+                SDL_PIXELFORMAT_RGBA32,pixels.data(),retro::app_icon_size*4),SDL_DestroySurface);
+        if(smoke) require(icon!=nullptr);
+        if(icon) (void)SDL_SetWindowIcon(window.get(),icon.get());
+    }
     require(SDL_SetWindowMinimumSize(window.get(),1024,768));
     if(!smoke && settings.positioned) {
         int count=0;

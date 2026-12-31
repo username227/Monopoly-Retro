@@ -106,6 +106,15 @@ if(PROPERTY_GAME_BUILD_GUI)
     target_link_libraries(monopoly-gui PRIVATE property_game::application SDL3::SDL3)
     property_game_warnings(monopoly-gui)
     install(TARGETS monopoly-gui RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+    if(UNIX AND NOT APPLE)
+        install(FILES assets/io.github.username227.MonopolyRetro.desktop
+            DESTINATION "${CMAKE_INSTALL_DATADIR}/applications")
+        foreach(icon_size IN ITEMS 16 24 32 48 64 128 256 512)
+            install(FILES "assets/icons/monopoly-retro-${icon_size}.png"
+                DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/${icon_size}x${icon_size}/apps"
+                RENAME io.github.username227.MonopolyRetro.png)
+        endforeach()
+    endif()
 endif()
 
 if(BUILD_TESTING)
