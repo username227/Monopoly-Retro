@@ -120,6 +120,7 @@ struct Shell {
     int render_width{},render_height{},render_scale{};
     std::string message{"New demo game"}, notice, binding_status, card_text;
     std::optional<DiceRoll> dice;
+    std::optional<PlayerId> dice_roller;
     retro::Effects effects;
     std::optional<PlayerId> pending_jail_sound;
     struct CardView {DeckKind deck;std::string player,text;};
@@ -201,7 +202,7 @@ struct Shell {
         else {open_menu.reset();menu_key=false;ui.reset_focus();}
     }
     void clear_presentation(std::string label) {
-        message=std::move(label);dice.reset();card_view.reset();card_offset=0;bill.reset();pending_jail_sound.reset();selected_space.reset();portfolio_player.reset();
+        message=std::move(label);dice.reset();dice_roller.reset();card_view.reset();card_offset=0;bill.reset();pending_jail_sound.reset();selected_space.reset();portfolio_player.reset();
         game_log={message};detail_offset=log_offset=portfolio_offset=0;log_follow=true;
         selection=action_offset=0;actions.clear();card_text.clear();shown_trade.reset();explained_trade.reset();trade_explanation.clear();bid_context.reset();bid_minimum.reset();bid_space.reset();bid_text.clear();finance_message.clear();bankruptcy_confirmation.reset();close();
     }
@@ -601,7 +602,7 @@ struct Shell {
             if(event->action==D::attempt_rent_cheat)
                 entry+=(event->rent_payment||controller.game().pending_debt())?" - caught, full rent due":" - rent evaded";
             if(event->bid_amount) entry+=" "+controller.game().board().currency()+std::to_string(*event->bid_amount);
-            if(event->dice) {dice=event->dice;card_text.clear();entry+=" ("+std::to_string(event->dice->first)+" + "+std::to_string(event->dice->second)+")";}
+            if(event->dice) {dice=event->dice;dice_roller=event->actor;card_text.clear();entry+=" ("+std::to_string(event->dice->first)+" + "+std::to_string(event->dice->second)+")";}
             if(event->card) {
                 card_text=event->card->deck==DeckKind::chance?"Chance: ":"Community Chest: ";
                 if(event->card->card) {
@@ -696,6 +697,19 @@ struct Shell {
         if(!had_actions&&!actions.empty()&&modal==Modal::none&&!open_menu)
             ui.set_focus(binary_choice()?"decision-no":actions.size()==1?"confirm":"actions");
     }
+    [[nodiscard]] std::optional<SDL_Color> dice_edge() const {
+        const auto& game=controller.game();
+        std::optional<PlayerId> actor;
+        if(controller.animated_dice()&&dice_roller) actor=dice_roller;
+        else if(const auto moving=controller.displayed_token()) actor=moving->player;
+        else if(controller.end_ack_actor()) actor=controller.end_ack_actor();
+        else if(game.phase()!=TurnPhase::finished) actor=game.current_player()?game.current_player():game.next_order_player();
+        if(!actor) return {};
+        const auto& players=game.players();
+        const auto it=std::find_if(players.begin(),players.end(),[&](const auto& p){return p.id==*actor;});
+        if(it==players.end()) return {};
+        return retro::player_color(static_cast<std::size_t>(it-players.begin()),appearance);
+    }
     void draw_main() {
         const auto layout=retro::board_layout(canvas);
         ui.set_palette(retro::PaletteMode::light_center);
@@ -709,8 +723,9 @@ struct Shell {
         const float gap=8;
         const float dice_left=x+(width-2*die-gap)/2;
         const auto shown=controller.animated_dice()?controller.animated_dice():dice;
-        retro::draw_die(ui,{dice_left,y+14,die,die},shown?shown->first:0);
-        retro::draw_die(ui,{dice_left+die+gap,y+14,die,die},shown?shown->second:0);
+        const auto edge=dice_edge();
+        retro::draw_die(ui,{dice_left,y+14,die,die},shown?shown->first:0,edge);
+        retro::draw_die(ui,{dice_left+die+gap,y+14,die,die},shown?shown->second:0,edge);
         retro::fit_text(ui,{x,y+16+die,width,13},
             std::to_string(game.completed_moves())+" moves",colors.muted,true);
         const auto context=decision_context(game);
@@ -1610,6 +1625,33 @@ void center_palette_smoke(Shell& shell) {
     expect_pixel(surface.get(),static_cast<float>(shell.canvas.width)-12,12,
         retro::panel,"Menu bar must remain dark");
     check(&shell.ui.colors()==&retro::dark_palette,"Light palette leaked beyond board interior");
+    const float die=std::min({54.0F,(layout.center.w-8)*0.39F,layout.center.h*0.15F});
+    const float dice_left=layout.center.x+4+(layout.center.w-8-2*die-8)/2;
+    const float dice_top=layout.center.y+18;
+    const auto check_dice=[&](SDL_Color color) {
+        auto pixels=capture();
+        for(const float left:{dice_left,dice_left+die+8}) {
+            expect_pixel(pixels.get(),left+die*0.03F,dice_top+die*0.5F,color,"Dice edge must match current player's color");
+            expect_pixel(pixels.get(),left+die*0.12F,dice_top+die*0.5F,SDL_Color{255,255,255,255},"Dice face must remain white");
+        }
+    };
+    check_dice(retro::player_color(0,shell.appearance));
+    std::swap(shell.appearance.colors[0],shell.appearance.colors[1]);
+    shell.draw(nullptr,false);
+    check_dice(retro::player_color(0,shell.appearance));
+    // Starting-order changes immediately in the engine, but the animation
+    // should stay the color of the actual roller until it ends.
+    const auto previous_preferences=shell.controller.preferences();
+    auto animated_preferences=previous_preferences;
+    animated_preferences.dice_animation=true;animated_preferences.sound=false;
+    shell.controller.set_preferences(animated_preferences);
+    check(shell.controller.submit(*decision_context(shell.controller.game()),shell.actions.front()),"First order roll");
+    shell.tick(0);shell.draw(nullptr,false);
+    check_dice(retro::player_color(0,shell.appearance));
+    shell.controller.skip_delay();shell.draw(nullptr,false);
+    check_dice(retro::player_color(1,shell.appearance));
+    shell.controller.set_preferences(previous_preferences);
+    shell.restart();shell.tick(0);
 
     shell.show(Modal::portfolio);
     shell.portfolio_player=static_cast<PlayerId>(1);

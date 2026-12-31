@@ -257,8 +257,15 @@ void token(Ui& ui,SDL_FRect r,std::size_t seat,bool jailed,const Appearance& app
     shape(ui,body,silhouette,mix(color,background,0.65F));
     shape(ui,{body.x,body.y,body.w-bevel,body.h-bevel},silhouette,color,true);
 }
-void draw_die(Ui& ui,SDL_FRect r,std::uint32_t value) {
-    ui.fill(r,white);ui.outline(r,ui.colors().border);
+void draw_die(Ui& ui,SDL_FRect r,std::uint32_t value,std::optional<SDL_Color> edge) {
+    if(edge) {
+        // Keep the original square and pip spacing; the edge occupies only
+        // six percent of each side, inside the existing die footprint.
+        const float thickness=std::min(r.w,r.h)*0.06F;
+        ui.fill(r,*edge);ui.fill(inset(r,thickness),white);
+    } else {
+        ui.fill(r,white);ui.outline(r,ui.colors().border);
+    }
     if(value==0||value>6) {fit_text(ui,inset(r,3),value?std::to_string(value):"-",background,true);return;}
     const float dot=std::max(2.0F,r.w/8);
     const auto pip=[&](float x,float y){ui.fill({r.x+x*r.w-dot/2,r.y+y*r.h-dot/2,dot,dot},background);};

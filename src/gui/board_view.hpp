@@ -21,7 +21,7 @@ SDL_Color group_color(property_game::GroupId group);
 // Pack upright board tokens within the reserved region, including shared spaces.
 std::vector<SDL_FRect> board_token_slots(SDL_FRect area,std::size_t count);
 void token(Ui& ui,SDL_FRect rect,std::size_t seat,bool jailed=false,const Appearance& appearance={});
-void draw_die(Ui& ui,SDL_FRect rect,std::uint32_t value);
+void draw_die(Ui& ui,SDL_FRect rect,std::uint32_t value,std::optional<SDL_Color> edge={});
 std::vector<std::string> deed_details(const property_game::GameState& game,property_game::SpaceId id);
 std::vector<std::string> portfolio_details(const property_game::GameState& game,property_game::PlayerId id);
 struct HoldingSummary {std::size_t deeds{},mortgaged{},houses{},hotels{};};
