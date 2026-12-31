@@ -477,7 +477,7 @@ New Game allows selection of an existing profile, creation of a new profile or g
 
 Guest players do not accumulate persistent personal historical statistics.
 
-Checkpoint 5.11 uses a small versioned local profile file with atomic replacement, consistent with saved lineup and rules storage. No new database dependency is needed for the profile registry; durable historical result storage/aggregation is addressed in 5.14. The profile selector is available beside a human seat name (P/P*); guests have ID zero.
+Checkpoint 5.11 uses a small versioned local profile file with atomic replacement, consistent with saved lineup and rules storage. No new database dependency is needed for the profile registry; durable historical result storage/aggregation is addressed in 5.14. The profile selector is available beside a human seat name (Guest/Saved); guests have ID zero. The current profile is preselected and linked names cannot be accidentally edited into guest names. The manager is also accessible from Players > Profiles, supports create, rename, preference editing and confirmed deletion, and requires explicit selection to link a profile in New Game. Registry v2 preserves a monotonic identifier high-water mark through deletion (including empty registries), so an old saved game cannot be attributed to a newly created profile by reusing an ID. Deleted profiles are excluded from future aggregate attribution; immutable individual game records retain their original IDs.
 
 ### **AI player names**
 

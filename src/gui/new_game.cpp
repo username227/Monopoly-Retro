@@ -244,27 +244,62 @@ void validate_profiles(const std::vector<HumanProfile>& profiles) {
         throw std::runtime_error("Invalid human profile");
 }
 }
-std::vector<HumanProfile> load_profiles(const std::filesystem::path& file) {
-    if(!std::filesystem::exists(file)) return {};
+namespace {
+struct ProfileRegistry {
+    std::vector<HumanProfile> entries;
+    std::uint64_t highest{};
+};
+ProfileRegistry read_registry(const std::filesystem::path& file) {
+    ProfileRegistry registry;
+    if(!std::filesystem::exists(file)) return registry;
     std::ifstream in(file);std::string version;
-    if(!(in>>version)||version!="profiles-1") throw std::runtime_error("Invalid profiles file");
-    std::vector<HumanProfile> profiles;
+    if(!(in>>version)||(version!="profiles-1"&&version!="profiles-2")) throw std::runtime_error("Invalid profiles file");
+    if(version=="profiles-2"&&!(in>>registry.highest)) throw std::runtime_error("Invalid profile counter");
     while(in>>std::ws && in.peek()!=std::char_traits<char>::eof()) {
         HumanProfile p;
         if(!(in>>p.id>>std::quoted(p.name)>>p.color>>p.shape)) throw std::runtime_error("Invalid profile row");
-        profiles.push_back(std::move(p));
+        if(version=="profiles-2"&&p.id>registry.highest) throw std::runtime_error("Invalid profile counter");
+        registry.highest=std::max(registry.highest,p.id);
+        registry.entries.push_back(std::move(p));
     }
-    validate_profiles(profiles);return profiles;
+    validate_profiles(registry.entries);return registry;
 }
-void save_profiles(const std::vector<HumanProfile>& profiles,const std::filesystem::path& file) {
-    validate_profiles(profiles);
-    std::filesystem::create_directories(file.parent_path());
+void write_registry(const ProfileRegistry& registry,const std::filesystem::path& file) {
+    validate_profiles(registry.entries);
+    if(!file.parent_path().empty()) std::filesystem::create_directories(file.parent_path());
     auto temp=file;temp+=".tmp";
-    {std::ofstream out(temp,std::ios::trunc);out<<"profiles-1\n";
-    for(const auto& p:profiles) out<<p.id<<' '<<std::quoted(p.name)<<' '<<p.color<<' '<<p.shape<<'\n';
+    {std::ofstream out(temp,std::ios::trunc);out<<"profiles-2 "<<registry.highest<<'\n';
+    for(const auto& p:registry.entries) out<<p.id<<' '<<std::quoted(p.name)<<' '<<p.color<<' '<<p.shape<<'\n';
     out.close();if(!out) throw std::runtime_error("Could not save profiles");}
     std::error_code ec;std::filesystem::rename(temp,file,ec);
     if(ec) {std::filesystem::remove(temp);throw std::runtime_error("Could not replace profiles: "+ec.message());}
+}
+}
+std::vector<HumanProfile> load_profiles(const std::filesystem::path& file) {
+    return read_registry(file).entries;
+}
+void save_profiles(const std::vector<HumanProfile>& profiles,const std::filesystem::path& file) {
+    auto registry=read_registry(file);registry.entries=profiles;
+    for(const auto& p:profiles) registry.highest=std::max(registry.highest,p.id);
+    write_registry(registry,file);
+}
+HumanProfile create_profile(const std::filesystem::path& file,HumanProfile profile) {
+    auto registry=read_registry(file);
+    if(registry.highest==std::numeric_limits<std::uint64_t>::max()) throw std::overflow_error("Profile IDs exhausted");
+    profile.id=++registry.highest;
+    registry.entries.push_back(profile);write_registry(registry,file);return profile;
+}
+void update_profile(const std::filesystem::path& file,const HumanProfile& profile) {
+    auto registry=read_registry(file);
+    const auto it=std::find_if(registry.entries.begin(),registry.entries.end(),[&](const auto& p){return p.id==profile.id;});
+    if(it==registry.entries.end()) throw std::runtime_error("Profile no longer exists");
+    *it=profile;write_registry(registry,file);
+}
+void delete_profile(const std::filesystem::path& file,std::uint64_t id) {
+    auto registry=read_registry(file);
+    if(std::erase_if(registry.entries,[&](const auto& p){return p.id==id;})!=1)
+        throw std::runtime_error("Profile no longer exists");
+    write_registry(registry,file);
 }
 std::vector<HumanProfile> NewGameScreen::profiles() const {
     return directory_.empty()?profiles_:load_profiles(directory_/"profiles.cfg");
@@ -284,7 +319,7 @@ void NewGameScreen::refresh_presets() {
     std::sort(presets_.begin(),presets_.end(),[](const auto& a,const auto& b){return a.name<b.name;});
 }
 void NewGameScreen::open() {
-    page_=Page::main;status_.clear();preset_index_=0;pending_game_.reset();
+    page_=Page::main;status_.clear();preset_index_=0;pending_game_.reset();profile_manager_=profile_editing_=profile_deleting_=false;
     if(!directory_.empty()) {
         try {
             if(std::filesystem::exists(directory_/"local-default.rules"))
@@ -297,12 +332,29 @@ void NewGameScreen::open() {
     }
     draft_={remembered_,local_defaults_};reset_loaded_custom();
     try {profiles_=profiles();}catch(const std::exception& e){profiles_.clear();status_=e.what();}
+    refresh_profile_links();
     for(std::size_t i=0;i<draft_.lineup.seats.size();++i) {
         auto& s=draft_.lineup.seats[i];
-        if(s.profile_id && std::none_of(profiles_.begin(),profiles_.end(),[&](const auto& p){return p.id==s.profile_id;}))
-            s.profile_id=0;
         if(s.control==1&&(s.automatic_name||s.name=="Computer "+std::to_string(i))) {s.name=random_ai_name(draft_.lineup,i);s.automatic_name=true;}
     }
+}
+void NewGameScreen::refresh_profile_links() {
+    for(auto* lineup:{&draft_.lineup,&remembered_}) for(auto& seat:lineup->seats) if(seat.profile_id) {
+        const auto it=std::find_if(profiles_.begin(),profiles_.end(),[&](const auto& p){return p.id==seat.profile_id;});
+        if(it==profiles_.end()) seat.profile_id=0;
+        else seat.name=it->name;
+    }
+}
+void NewGameScreen::open_profiles() {
+    profile_manager_=true;profile_editing_=profile_deleting_=false;
+    page_=Page::choose_profile;profile_choice_=profile_offset_=0;status_.clear();
+    try {profiles_=profiles();}catch(const std::exception& e){profiles_.clear();status_=e.what();}
+}
+void NewGameScreen::begin_profile_selection(std::size_t seat) {
+    profile_manager_=profile_editing_=profile_deleting_=false;
+    profile_seat_=seat;profile_choice_=profile_offset_=0;page_=Page::choose_profile;status_.clear();
+    const auto id=draft_.lineup.seats[seat].profile_id;
+    for(std::size_t i=0;i<profiles_.size();++i) if(profiles_[i].id==id) profile_choice_=i+1;
 }
 void NewGameScreen::reset_loaded_custom() {
     loaded_custom_={draft_.rules.chance_deck.custom_cards,draft_.rules.community_chest_deck.custom_cards};
@@ -375,6 +427,12 @@ NewGameScreen::Result NewGameScreen::disclose_cheating(Ui& ui,SDL_FRect r) {
 
 bool NewGameScreen::cancel_page(Ui& ui) {
     if(page_==Page::main) return false;
+    if(page_==Page::choose_profile) {
+        if(profile_editing_||profile_deleting_) {
+            profile_editing_=profile_deleting_=false;status_.clear();ui.reset_focus();return true;
+        }
+        if(profile_manager_) {page_=Page::main;profile_manager_=false;return false;}
+    }
     if(page_==Page::cheat_disclosure) pending_game_.reset();
     page_=Page::main;status_.clear();ui.reset_focus();return true;
 }
@@ -390,53 +448,105 @@ NewGameScreen::Result NewGameScreen::draw(Ui& ui,Canvas canvas) {
     else if(page_==Page::category) category(ui,area);
     else if(page_==Page::cheat_disclosure) result=disclose_cheating(ui,area);
     else if(page_==Page::choose_preset) pick_preset(ui,area);
-    else if(page_==Page::choose_profile) pick_profile(ui,area);
+    else if(page_==Page::choose_profile) result=pick_profile(ui,area);
     else preset_dialog(ui,area);
     ui.set_palette(PaletteMode::dark);
     return result;
 }
-void NewGameScreen::pick_profile(Ui& ui,SDL_FRect r) {
-    ui.dialog(r,"HUMAN PLAYER PROFILE");
-    auto& seat=draft_.lineup.seats[profile_seat_];
-    const float x=r.x+12,w=r.w-24,y=r.y+40;
-    std::vector<std::string> names{"Guest (no personal statistics)"};
-    for(const auto& p:profiles_) names.push_back(p.name+" (#"+std::to_string(p.id)+")");
-    ui.text(x,y,"Choose profile for "+seat.name);
-    (void)ui.cycle("human-profile-choice",{x,y+22,w,28},names,profile_choice_);
-    if(ui.button("human-profile-select",{x,y+60,w,28},"Use selected profile")) {
-        if(profile_choice_==0) {seat.profile_id=0;page_=Page::main;ui.reset_focus();return;}
-        const auto& p=profiles_.at(profile_choice_-1);
-        if(std::any_of(draft_.lineup.seats.begin(),draft_.lineup.seats.end(),[&](const auto& s){return &s!=&seat&&s.profile_id==p.id;}))
-            status_="Profile already assigned to another seat";
-        else {
-            seat.profile_id=p.id;seat.name=p.name;
-            const auto c=seat.color,t=seat.shape;seat.color=p.color;seat.shape=p.shape;
-            swap_appearance(draft_.lineup,profile_seat_,&SeatSetup::color,c);
-            swap_appearance(draft_.lineup,profile_seat_,&SeatSetup::shape,t);
-            page_=Page::main;ui.reset_focus();return;
+NewGameScreen::Result NewGameScreen::pick_profile(Ui& ui,SDL_FRect r) {
+    ui.dialog(r,profile_manager_?"HUMAN PROFILES":"PLAYER PROFILE");
+    auto* seat=profile_manager_?nullptr:&draft_.lineup.seats[profile_seat_];
+    const float x=r.x+12,w=r.w-24,y=r.y+36,bottom=r.y+r.h-34;
+    const float half=(w-8)/2,third=(w-16)/3;
+    const auto finish=[&]() {
+        page_=Page::main;status_.clear();ui.reset_focus();
+        return profile_manager_?Result::cancel:Result::none;
+    };
+    const auto apply=[&](const HumanProfile& p) {
+        if(!seat) return;
+        for(std::size_t i=0;i<draft_.lineup.seats.size();++i) {
+            if(i==profile_seat_||draft_.lineup.seats[i].profile_id!=p.id) continue;
+            if(i<draft_.lineup.count) throw std::runtime_error("Profile already assigned to another player");
+            draft_.lineup.seats[i].profile_id=0;
         }
-    }
-    ui.text(x,y+110,"Save the seat's name, color and token:");
-    if(ui.button("human-profile-create",{x,y+130,w,28},"Create new profile",!directory_.empty())) {
-        try {
-            auto next=load_profiles(directory_/"profiles.cfg");std::uint64_t id=1;
-            for(const auto& p:next) {
-                if(p.id==std::numeric_limits<std::uint64_t>::max()) throw std::overflow_error("Profile IDs exhausted");
-                id=std::max(id,p.id+1);
+        seat->profile_id=p.id;seat->name=p.name;seat->automatic_name=false;
+        const auto c=seat->color,t=seat->shape;seat->color=p.color;seat->shape=p.shape;
+        swap_appearance(draft_.lineup,profile_seat_,&SeatSetup::color,c);
+        swap_appearance(draft_.lineup,profile_seat_,&SeatSetup::shape,t);
+    };
+    if(profile_editing_||profile_deleting_) {
+        if(profile_deleting_) {
+            ui.text(x,y,"Delete saved profile: "+profile_edit_.name,ui.colors().accent);
+            ui.text(x,y+32,"This removes the local profile permanently.");
+            ui.text(x,y+52,"Existing game records keep their original identity.");
+            ui.text(x,y+72,"Assigned seats become guests. This cannot be undone.");
+        } else {
+            ui.text(x,y,profile_edit_.id?"Edit saved profile":"Create saved profile",ui.colors().accent);
+            ui.text(x,y+34,"Name:");
+            (void)ui.entry("profile-edit-name",{x+88,y+26,w-88,28},profile_edit_.name,24);
+            ui.text(x,y+72,"Color:");
+            (void)ui.cycle("profile-edit-color",{x+88,y+64,w-88,28},colors,profile_edit_.color);
+            ui.text(x,y+110,"Token:");
+            (void)ui.cycle("profile-edit-shape",{x+88,y+102,w-88,28},shapes,profile_edit_.shape);
+            if(seat&&profile_edit_.id&&seat->profile_id==profile_edit_.id&&
+                ui.button("profile-copy-appearance",{x,y+144,w,28},"Use current seat color and token")) {
+                profile_edit_.color=seat->color;profile_edit_.shape=seat->shape;
             }
-            next.push_back({id,seat.name,seat.color,seat.shape});
-            save_profiles(next,directory_/"profiles.cfg");profiles_=std::move(next);seat.profile_id=id;
-            page_=Page::main;ui.reset_focus();return;
-        }catch(const std::exception& e){status_=e.what();}
+        }
+        if(ui.button("profile-edit-confirm",{x,bottom,half,26},profile_deleting_?"Delete permanently":"Save profile",!directory_.empty())) {
+            try {
+                const auto file=directory_/"profiles.cfg";
+                if(profile_deleting_) {
+                    delete_profile(file,profile_edit_.id);profiles_=profiles();refresh_profile_links();
+                    profile_choice_=0;status_="Profile deleted";
+                } else {
+                    if(profile_edit_.id) update_profile(file,profile_edit_);
+                    else profile_edit_=create_profile(file,profile_edit_);
+                    profiles_=profiles();refresh_profile_links();
+                    for(std::size_t i=0;i<profiles_.size();++i) if(profiles_[i].id==profile_edit_.id) profile_choice_=i+1;
+                    status_="Profile saved";
+                }
+                profile_editing_=profile_deleting_=false;ui.reset_focus();return Result::none;
+            }catch(const std::exception& e){status_=e.what();}
+        }
+        if(ui.button("profile-edit-cancel",{x+half+8,bottom,half,26},"Cancel")) {
+            profile_editing_=profile_deleting_=false;status_.clear();ui.reset_focus();return Result::none;
+        }
+        retro::fit_text(ui,{x,bottom-30,w,22},status_,ui.colors().accent);
+        return Result::none;
     }
-    if(ui.button("human-profile-update",{x,y+164,w,28},"Update linked profile appearance",seat.profile_id!=0&&!directory_.empty())) {
+    if(seat) ui.text(x,y,"Player "+std::to_string(profile_seat_+1)+" currently: "+seat->name+
+        (seat->profile_id?" (saved profile)":" (guest)"),ui.colors().accent);
+    else ui.text(x,y,"Select a profile to edit or delete.",ui.colors().accent);
+    std::vector<std::string> names{seat?"Guest - no personal statistics":"No profile selected"};
+    for(const auto& p:profiles_) {
+        std::string label=p.name+" (#"+std::to_string(p.id)+") - "+colors[p.color]+", "+shapes[p.shape];
+        if(seat&&p.id==seat->profile_id) label+=" [current]";
+        names.push_back(std::move(label));
+    }
+    (void)ui.list("human-profile-choice",{x,y+22,w,std::max(70.0F,r.h-208)},names,profile_choice_,profile_offset_);
+    const HumanProfile* selected=profile_choice_?&profiles_.at(profile_choice_-1):nullptr;
+    const float actions=bottom-72;
+    if(ui.button("human-profile-create",{x,actions,third,28},"Create",!directory_.empty())) {
+        profile_edit_=seat?HumanProfile{0,seat->name,seat->color,seat->shape}:HumanProfile{};
+        profile_editing_=true;status_.clear();ui.reset_focus();return Result::none;
+    }
+    if(ui.button("human-profile-update",{x+third+8,actions,third,28},"Edit / rename",selected&&!directory_.empty())) {
+        profile_edit_=*selected;profile_editing_=true;status_.clear();ui.reset_focus();return Result::none;
+    }
+    if(ui.button("human-profile-delete",{x+2*(third+8),actions,third,28},"Delete",selected&&!directory_.empty())) {
+        profile_edit_=*selected;profile_deleting_=true;status_.clear();ui.reset_focus();return Result::none;
+    }
+    retro::fit_text(ui,{x,bottom-34,w,22},status_,ui.colors().accent);
+    if(seat&&ui.button("human-profile-select",{x,bottom,half,26},selected?"Use "+selected->name:"Use guest")) {
         try {
-            auto next=load_profiles(directory_/"profiles.cfg");for(auto& p:next) if(p.id==seat.profile_id) {p.color=seat.color;p.shape=seat.shape;}
-            save_profiles(next,directory_/"profiles.cfg");profiles_=std::move(next);status_="Profile updated";
+            if(selected) apply(*selected);
+            else seat->profile_id=0;
+            return finish();
         }catch(const std::exception& e){status_=e.what();}
     }
-    ui.text(x,r.y+r.h-62,status_,ui.colors().accent);
-    if(ui.button("human-profile-back",{x,r.y+r.h-34,w,26},"Back")) {page_=Page::main;ui.reset_focus();}
+    if(ui.button("human-profile-back",{seat?x+half+8:x,bottom,seat?half:w,26},profile_manager_?"Close":"Back")) return finish();
+    return Result::none;
 }
 NewGameScreen::Result NewGameScreen::main(Ui& ui,SDL_FRect r) {
     ui.fill(r,ui.colors().surface);ui.outline(r,ui.colors().accent);
@@ -460,12 +570,16 @@ NewGameScreen::Result NewGameScreen::main(Ui& ui,SDL_FRect r) {
         const float yy=top+head+static_cast<float>(i)*row;
         const auto id="seat-"+std::to_string(i);
         const auto rect=[&](std::size_t c){return SDL_FRect{cols[c]+1,yy,widths[c]-3,24};};
-        auto nr=rect(0);nr.w-=26;
-        if(ui.entry(id+"-name",nr,s.name,24)) {s.profile_id=0;s.automatic_name=false;}
-        if(ui.button(id+"-profile",{nr.x+nr.w+2,nr.y,24,nr.h},s.control==0?(s.profile_id?"P*":"P"):"R",true,
-            s.control==0?"Choose, create or update human profile":"Random unused AI name")) {
+        auto nr=rect(0);const float badge=s.control==0?58.0F:24.0F;nr.w-=badge+2;
+        if(s.control==0&&s.profile_id) {
+            if(ui.button(id+"-name",nr,s.name,true,"Saved profile: "+s.name+"; click to choose or edit")) {
+                begin_profile_selection(i);ui.reset_focus();return Result::none;
+            }
+        } else if(ui.entry(id+"-name",nr,s.name,24)) s.automatic_name=false;
+        if(ui.button(id+"-profile",{nr.x+nr.w+2,nr.y,badge,nr.h},s.control==0?(s.profile_id?"Saved":"Guest"):"R",true,
+            s.control==0?"Select, create, rename or delete a saved player profile":"Random unused AI name")) {
             if(s.control==0) {
-                profile_seat_=i;profile_choice_=0;page_=Page::choose_profile;status_.clear();ui.reset_focus();return Result::none;
+                begin_profile_selection(i);ui.reset_focus();return Result::none;
             }
             s.name=random_ai_name(draft_.lineup,i);s.automatic_name=true;
         }

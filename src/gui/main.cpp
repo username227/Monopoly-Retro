@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <array>
 #include <filesystem>
+#include <fstream>
 #include <cmath>
 #include <charconv>
 #include <optional>
@@ -136,8 +137,6 @@ struct Shell {
     std::optional<Substitution> pending_substitution;
     std::size_t substitute_seat{},substitute_difficulty{1};
     std::string substitute_status;
-    std::vector<std::string> profile_lines;
-    std::size_t profile_offset{};
     std::vector<std::string> game_log{"New demo game"};
     std::size_t detail_offset{},log_offset{},portfolio_offset{};
     bool log_follow{true};
@@ -350,7 +349,7 @@ struct Shell {
     void command(Command c) {
         switch(c) {
         case Command::advance: if(modal==Modal::none&&!open_menu) dispatch(true);break;
-        case Command::cancel: if(modal==Modal::new_game) cancel_setup();else if(modal==Modal::trade_response&&counter_draft) show_trade_response();else close();break;
+        case Command::cancel: if(modal==Modal::new_game) cancel_setup();else if(modal==Modal::profiles) {if(!setup.cancel_page(ui)) close();}else if(modal==Modal::trade_response&&counter_draft) show_trade_response();else close();break;
         case Command::menu:
             if(modal==Modal::none) {menu_key=!menu_key;open_menu=menu_key?std::optional<std::size_t>{0}:std::nullopt;menu_row=0;ui.reset_focus();if(open_menu) ui.set_focus("menu-item0");}
             break;
@@ -372,12 +371,7 @@ struct Shell {
         else if(menu==1&&row==0) show(Modal::current_rules);
         else if(menu==1&&(row==1||row==2)) open_setup();
         else if(menu==2 && row==0) {
-            profile_lines.clear();profile_offset=0;
-            try {
-                for(const auto& p:setup.profiles()) profile_lines.push_back(p.name+" (#"+std::to_string(p.id)+")");
-                if(profile_lines.empty()) profile_lines.push_back("No local profiles. Create one in New Game.");
-                else profile_lines.push_back("Historical statistics will be available in 5.14.");
-            }catch(const std::exception& e){profile_lines.push_back(e.what());}
+            setup.open_profiles();
             show(Modal::profiles);
         } else if(menu==2 && row==3) {
             substitute_seat=0;substitute_difficulty=1;substitute_status.clear();show(Modal::substitution);
@@ -1280,6 +1274,10 @@ struct Shell {
             }
             return;
         }
+        if(modal==Modal::profiles) {
+            if(setup.draw(ui,canvas)==retro::NewGameScreen::Result::cancel) close();
+            return;
+        }
         if(modal==Modal::trade_response||(modal==Modal::transaction&&controller.open_transaction()==TransactionKind::trade)) {
             draw_trade();return;
         }
@@ -1300,18 +1298,13 @@ struct Shell {
         case Modal::portfolio:title="Player portfolio";break;
         case Modal::current_rules:title="Current game rules";break;
         case Modal::transaction:title="Transaction window";break;
-        case Modal::profiles:title="Human profiles";break;
+        case Modal::profiles:return;
         case Modal::substitution:title="Controller substitution";break;
         case Modal::trade_response:return;
         case Modal::new_game:return;
         case Modal::none:return;
         }
         ui.dialog(r,title);
-        if(modal==Modal::profiles) {
-            ui.scroll_panel("profiles-list",{x,y,512,286},retro::wrap_lines(profile_lines,512),profile_offset);
-            if(ui.button("profiles-close",{x,r.y+r.h-40,512,28},"Close")) close();
-            return;
-        }
         if(modal==Modal::substitution) {
             std::vector<PlayerId> ids;std::vector<std::string> names;
             for(const auto& p:controller.game().players()) if(p.active) {
@@ -2458,6 +2451,19 @@ void setup_smoke(Shell& shell) {
     struct Cleanup {std::filesystem::path path;~Cleanup(){std::error_code ec;std::filesystem::remove_all(path,ec);}} cleanup{dir};
     retro::save_profiles({{7,"Alice",2,3},{8,"Bob",1,0}},dir/"profiles.cfg");
     check(retro::load_profiles(dir/"profiles.cfg")==std::vector<retro::HumanProfile>{{7,"Alice",2,3},{8,"Bob",1,0}},"Profile persistence");
+    const auto profile_file=dir/"registry-test.cfg";
+    {std::ofstream old(profile_file);old<<"profiles-1\n9 \"Legacy\" 1 2\n";}
+    auto legacy=retro::load_profiles(profile_file);
+    check(legacy==std::vector<retro::HumanProfile>{{9,"Legacy",1,2}},"Version-one profile migration");
+    auto updated=legacy.front();updated.name="Renamed";updated.color=4;
+    retro::update_profile(profile_file,updated);
+    check(retro::load_profiles(profile_file)==std::vector<retro::HumanProfile>{updated},"Profile edit changed identity");
+    retro::delete_profile(profile_file,9);
+    check(retro::load_profiles(profile_file).empty(),"Profile deletion failed");
+    const auto created=retro::create_profile(profile_file,{0,"Replacement",2,3});
+    check(created.id==10,"Deleted profile ID was reused");
+    retro::delete_profile(profile_file,10);
+    check(retro::create_profile(profile_file,{0,"Next",0,0}).id==11,"Empty registry reused profile ID");
     auto profiled=draft;profiled.lineup.seats[0].profile_id=7;
     check(profiled.build().players()[0].setup.human_profile_id==7,"Profile ID not passed to engine");
     auto random_lineup=retro::factory_lineup();
@@ -2486,6 +2492,54 @@ void setup_smoke(Shell& shell) {
         SDL_Event event{};event.type=SDL_EVENT_MOUSE_BUTTON_DOWN;event.button.button=SDL_BUTTON_LEFT;event.button.x=x;event.button.y=y;
         return frame(&event);
     };
+    // Profile workflow: visible current association, explicit use, rename,
+    // deletion confirmation/cancel, and guest fallback on reopening.
+    {
+        const auto profile_dir=dir/"profile-ui";
+        std::filesystem::create_directories(profile_dir);
+        auto lineup=draft.lineup;lineup.seats[0].name="Alice Profile";lineup.seats[0].profile_id=7;
+        retro::save_lineup(lineup,profile_dir/"lineup.cfg");
+        retro::save_profiles({{7,"Alice Profile",2,3},{8,"Bob Profile",1,0}},profile_dir/"profiles.cfg");
+        retro::NewGameScreen manager(profile_dir);manager.open();
+        const auto pframe=[&](const SDL_Event* event=nullptr) {
+            ui.begin(event);ui.clear();auto result=manager.draw(ui,canvas);ui.end();return result;
+        };
+        const auto pclick=[&](float x,float y) {
+            SDL_Event event{};event.type=SDL_EVENT_MOUSE_BUTTON_DOWN;event.button.button=SDL_BUTTON_LEFT;
+            event.button.x=x;event.button.y=y;return pframe(&event);
+        };
+        const float name_button=left+w*0.29F-25,row_y=top+30+31+18+10;
+        const float footer=top+area_h-34,actions=footer-72;
+        const float list_y=top+36+22+9;
+        (void)pframe();(void)pclick(name_button,row_y);(void)pframe();
+        (void)pclick(left+25,footer+12); // current profile selected by default
+        check(manager.draft().lineup.seats[0].profile_id==7,"Current profile was not preselected");
+        (void)pframe();(void)pclick(name_button,row_y);(void)pframe();
+        (void)pclick(left+20,list_y+44); // Bob
+        (void)pclick(left+25,footer+12);
+        check(manager.draft().lineup.seats[0].profile_id==8&&manager.draft().lineup.seats[0].name=="Bob Profile","Profile selection mismatch");
+        check(manager.draft().build().players()[0].setup.human_profile_id==8,"Selected ID not used by game");
+        (void)pframe();(void)pclick(name_button,row_y);(void)pframe();
+        (void)pclick(left+w/2,actions+12);(void)pframe(); // edit selected
+        (void)pclick(left+100,top+36+39);
+        SDL_Event select_all{};select_all.type=SDL_EVENT_KEY_DOWN;select_all.key.key=SDLK_A;select_all.key.mod=SDL_KMOD_CTRL;
+        (void)pframe(&select_all);
+        SDL_Event new_name{};new_name.type=SDL_EVENT_TEXT_INPUT;new_name.text.text="Robert Profile";(void)pframe(&new_name);
+        (void)pclick(left+25,footer+12);(void)pframe();
+        check(manager.draft().lineup.seats[0].profile_id==8&&manager.draft().lineup.seats[0].name=="Robert Profile","Renaming detached profile");
+        manager.remember(); // persist the linked ID before deleting it
+        (void)pclick(left+w*0.83F,actions+12);(void)pframe();
+        (void)pclick(left+w*0.75F,footer+12);(void)pframe(); // cancel deletion
+        check(retro::load_profiles(profile_dir/"profiles.cfg").size()==2,"Cancel deleted profile");
+        (void)pclick(left+w*0.83F,actions+12);(void)pframe();
+        (void)pclick(left+25,footer+12);(void)pframe();
+        check(manager.draft().lineup.seats[0].profile_id==0,"Deleted profile still linked");
+        check(retro::load_profiles(profile_dir/"profiles.cfg").size()==1,"Confirmed deletion not persisted");
+        manager.open(); // remembered file still has the deleted ID
+        check(manager.draft().lineup.seats[0].profile_id==0,"Deleted profile was restored on reopening");
+        manager.open_profiles();(void)pframe();
+        check(pclick(left+w/2,footer+12)==retro::NewGameScreen::Result::cancel,"Standalone profile manager did not close");
+    }
     const float edit_y=top+area_h-122,bottom=top+area_h-32;
     const auto open_cards=[&] {(void)frame();(void)click(left+3*(w-12)/4+15,preset_y+33+10);(void)frame();};
     const auto edition_row=[&](bool chest){(void)click(left+20,top+33+(chest?44:0)+10);};

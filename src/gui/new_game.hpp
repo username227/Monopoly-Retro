@@ -42,6 +42,9 @@ struct HumanProfile {
 };
 std::vector<HumanProfile> load_profiles(const std::filesystem::path& file);
 void save_profiles(const std::vector<HumanProfile>& profiles,const std::filesystem::path& file);
+HumanProfile create_profile(const std::filesystem::path& file,HumanProfile profile);
+void update_profile(const std::filesystem::path& file,const HumanProfile& profile);
+void delete_profile(const std::filesystem::path& file,std::uint64_t id);
 std::string random_ai_name(const Lineup& lineup,std::size_t seat);
 struct NewGameDraft {
     Lineup lineup{factory_lineup()};
@@ -57,6 +60,7 @@ public:
     enum class Result { none,start,cancel };
     explicit NewGameScreen(std::filesystem::path directory={});
     void open();
+    void open_profiles();
     Result draw(Ui& ui,Canvas canvas);
     bool cancel_page(Ui& ui);
     [[nodiscard]] const NewGameDraft& draft() const {return draft_;}
@@ -76,8 +80,12 @@ private:
     void category(Ui& ui,SDL_FRect area);
     void preset_dialog(Ui& ui,SDL_FRect area);
     void pick_preset(Ui& ui,SDL_FRect area);
-    void pick_profile(Ui& ui,SDL_FRect area);
-    std::size_t profile_seat_{},profile_choice_{};
+    Result pick_profile(Ui& ui,SDL_FRect area);
+    void begin_profile_selection(std::size_t seat);
+    void refresh_profile_links();
+    std::size_t profile_seat_{},profile_choice_{},profile_offset_{};
+    bool profile_manager_{},profile_editing_{},profile_deleting_{};
+    HumanProfile profile_edit_;
     std::vector<HumanProfile> profiles_;
     enum class Page { main, category, save_preset, rename_preset, delete_preset, import_preset, choose_preset, cheat_disclosure, choose_profile };
     std::filesystem::path directory_;
