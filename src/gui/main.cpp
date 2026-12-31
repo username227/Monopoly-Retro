@@ -109,7 +109,7 @@ const std::array<Menu,7> menus{{
 #ifdef _WIN32
         ,{"Check for Updates...",{}},{"Toggle automatic updates",{}}
 #endif
-    }}}
+    }}
 }};
 enum class Modal { startup,save_browser,save_confirm,unsaved,none,display,sound,animation,pacing,shortcuts,help,about,notice,portfolio,new_game,current_rules,edit_rules,transaction,trade_response,profiles,substitution,victory,current_statistics,historical_statistics,game_history,advanced,ai_configuration,cheating_help,resign };
 enum class FileAction { new_game,quit,load,quick_load,continue_game,save,save_as,quick_save };
@@ -1854,9 +1854,7 @@ struct Shell {
             save_required?"Save and install":"Install")) {clean_download();return true;}
         try {
             if(save_required) {
-                auto backup=save_root/"manual"/("Before update "+std::to_string(new_game_seed())+".ptgs");
-                if(std::filesystem::exists(backup)) throw SaveError("Recovery save already exists; retry update");
-                write_current(backup);
+                write_update_recovery();
                 add_log("Recovery game saved before update.");
             }
             std::string error;
@@ -1885,6 +1883,14 @@ struct Shell {
         if(!started||!safe_file_boundary()) throw SaveError("Wait for the current action to finish");
         std::filesystem::create_directories(path.parent_path());
         save_session(session_snapshot(),path);
+    }
+    // Keep update recovery separate from the active save and autosave.
+    std::filesystem::path write_update_recovery() {
+        if(save_root.empty()) throw SaveError("Save directory unavailable");
+        const auto backup=save_root/"manual"/("Before update "+std::to_string(new_game_seed())+".ptgs");
+        if(std::filesystem::exists(backup)) throw SaveError("Recovery save already exists; retry update");
+        write_current(backup);
+        return backup;
     }
     void toggle_autosave() {
         settings.autosave=!settings.autosave;auto_failed=false;
@@ -3884,6 +3890,21 @@ void save_management_smoke(Shell& shell) {
     const auto saved=load_session(path);
     check(serialize_game(saved.game)==bytes&&saved.presentation.elapsed_ms==123456&&
         saved.presentation.colors[0]==2&&saved.presentation.shapes[0]==1,"Save lost game or presentation state");
+    shell.dirty=true;
+    const auto recovery=shell.write_update_recovery();
+    check(recovery!=path&&std::filesystem::exists(recovery)&&shell.dirty&&shell.current_save==path,
+        "Update recovery changed active save tracking");
+    const auto recovered=load_session(recovery);
+    check(serialize_game(recovered.game)==bytes&&recovered.presentation.elapsed_ms==123456&&
+        recovered.presentation.colors[0]==2&&recovered.presentation.shapes[0]==1&&
+        serialize_game(load_session(path).game)==bytes,"Update recovery lost state or overwrote manual save");
+    shell.save_root.clear();
+    bool rejected=false;
+    try {shell.write_update_recovery();} catch(const SaveError&) {rejected=true;}
+    shell.save_root=root;
+    check(rejected&&shell.dirty&&serialize_game(shell.controller.game())==bytes,
+        "Update recovery failure did not preserve live game");
+    shell.dirty=false;
     shell.command(Command::save);
     check(shell.modal==Modal::save_confirm,"Overwrite not confirmed");
     shell.command(Command::cancel);check(shell.modal==Modal::none,"Overwrite cancel did not return");
