@@ -46,9 +46,13 @@ HumanProfile create_profile(const std::filesystem::path& file,HumanProfile profi
 void update_profile(const std::filesystem::path& file,const HumanProfile& profile);
 void delete_profile(const std::filesystem::path& file,std::uint64_t id);
 std::string random_ai_name(const Lineup& lineup,std::size_t seat);
+// Empty entries inherit the selected rules/personality. Overrides are per game,
+// never saved into the ordinary lineup or rule presets.
+using InitialOverrides = std::array<std::string,11>;
 struct NewGameDraft {
     Lineup lineup{factory_lineup()};
     property_game::SetupRules rules;
+    std::array<InitialOverrides,6> initial_overrides{};
     [[nodiscard]] property_game::GameState build() const;
     [[nodiscard]] Appearance appearance() const;
 };
@@ -78,6 +82,7 @@ private:
     Result main(Ui& ui,SDL_FRect area);
     Result disclose_cheating(Ui& ui,SDL_FRect area);
     void category(Ui& ui,SDL_FRect area);
+    void initial_controls(Ui& ui,SDL_FRect area);
     void preset_dialog(Ui& ui,SDL_FRect area);
     void pick_preset(Ui& ui,SDL_FRect area);
     Result pick_profile(Ui& ui,SDL_FRect area);
@@ -87,7 +92,7 @@ private:
     bool profile_manager_{},profile_editing_{},profile_deleting_{};
     HumanProfile profile_edit_;
     std::vector<HumanProfile> profiles_;
-    enum class Page { main, category, save_preset, rename_preset, delete_preset, import_preset, choose_preset, cheat_disclosure, choose_profile };
+    enum class Page { main, category, save_preset, rename_preset, delete_preset, import_preset, choose_preset, cheat_disclosure, choose_profile, initial_controls };
     std::filesystem::path directory_;
     NewGameDraft draft_;
     property_game::SetupRules local_defaults_, category_rules_;
@@ -97,6 +102,8 @@ private:
     Lineup remembered_{factory_lineup()};
     std::vector<property_game::RuleConfiguration> presets_;
     std::vector<std::size_t> category_fields_;
+    std::array<InitialOverrides,6> category_overrides_,initial_edit_;
+    std::size_t initial_seat_{},initial_field_{},initial_offset_{};
     RuleCategory category_{};
     Page page_{Page::main};
     std::size_t preset_index_{},preset_choice_{},preset_offset_{},field_index_{},field_offset_{},cheat_help_offset_{};

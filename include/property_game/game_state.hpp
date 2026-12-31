@@ -584,7 +584,7 @@ private:
     std::optional<StalemateNotice> pending_stalemate_;
     std::uint64_t last_stalemate_id_{};
     RuleChangePreview stage_rule_changes(const SetupRules& desired);
-    void require_advanced_boundary(bool allow_finished = false) const;
+    void require_advanced_boundary(bool allow_finished = false, bool allow_initial = false) const;
     void audit(AuditKind kind, std::optional<PlayerId> id, std::string field,
                std::string before, std::string after);
     void diagnose(std::string message);

@@ -211,6 +211,46 @@ GameState NewGameDraft::build() const {
         players.push_back(std::move(p));
     }
     GameState game(std::move(board),rules,std::move(players));
+    if(rules.advanced_controls_enabled) {
+        // Process reductions before increases so a finite bank can fund overrides.
+        for(const bool decrease:{true,false}) for(std::size_t i=0;i<lineup.count;++i) {
+            const auto& v=initial_overrides[i][0];
+            if(v.empty()) continue;
+            const auto id=game.players()[i].id;
+            const auto cash=number<Money>(v);
+            if(decrease?cash<game.player(id).cash:cash>game.player(id).cash) game.advanced_set_cash(id,cash);
+        }
+        for(std::size_t i=0;i<lineup.count;++i) {
+            const auto id=game.players()[i].id;
+            const auto& v=initial_overrides[i];
+            if(!v[1].empty()) game.advanced_relocate(id,game.board().at_position(number<std::size_t>(v[1])).id);
+            if(!v[2].empty()) {
+                const auto pos=v[2].find('+');
+                if(pos==std::string::npos) throw std::invalid_argument("Next throw must be two dice separated by +");
+                game.advanced_set_next_throw(id,DiceRoll{number<std::uint32_t>(std::string_view(v[2]).substr(0,pos)),
+                    number<std::uint32_t>(std::string_view(v[2]).substr(pos+1))});
+            }
+            if(!v[3].empty()) {
+                int luck{};const auto res=std::from_chars(v[3].data(),v[3].data()+v[3].size(),luck);
+                if(res.ec!=std::errc{}||res.ptr!=v[3].data()+v[3].size()) throw std::invalid_argument("Luck must be -100 to 100");
+                game.advanced_set_luck(id,luck);
+            }
+            auto policy=game.player(id).advanced;
+            const auto boolean=[](std::string_view value) {
+                const auto n=number<unsigned>(value);
+                if(n>1) throw std::invalid_argument("Boolean settings must be 0 or 1");
+                return n!=0;
+            };
+            if(!v[4].empty()) policy.never_sell=boolean(v[4]);
+            if(!v[5].empty()) policy.sell_willingness=number<std::uint32_t>(v[5]);
+            if(!v[6].empty()) policy.observant=number<std::uint32_t>(v[6]);
+            if(!v[7].empty()) policy.cheat_probability=number<std::uint32_t>(v[7]);
+            if(!v[8].empty()) policy.cheats_left=number<std::uint64_t>(v[8]);
+            if(!v[9].empty()) policy.stupid=boolean(v[9]);
+            if(!v[10].empty()) policy.unmortgage=boolean(v[10]);
+            if(policy!=game.player(id).advanced) game.advanced_set_player_settings(id,policy);
+        }
+    }
     game.enable_transaction_windows();
     return game;
 }
@@ -379,7 +419,7 @@ void NewGameScreen::save_defaults(const SetupRules& rules) {
     local_defaults_=rules;
 }
 void NewGameScreen::select_category(C category) {
-    category_=category;category_rules_=draft_.rules;category_custom_=loaded_custom_;category_fields_.clear();
+    category_=category;category_overrides_=draft_.initial_overrides;category_rules_=draft_.rules;category_custom_=loaded_custom_;category_fields_.clear();
     for(std::size_t i=0;i<rule_fields().size();++i) if(rule_fields()[i].category==category) category_fields_.push_back(i);
     field_index_=field_offset_=0;refresh_value();page_=Page::category;status_.clear();
 }
@@ -427,6 +467,7 @@ NewGameScreen::Result NewGameScreen::disclose_cheating(Ui& ui,SDL_FRect r) {
 
 bool NewGameScreen::cancel_page(Ui& ui) {
     if(page_==Page::main) return false;
+    if(page_==Page::initial_controls) {page_=Page::category;status_.clear();ui.reset_focus();return true;}
     if(page_==Page::choose_profile) {
         if(profile_editing_||profile_deleting_) {
             profile_editing_=profile_deleting_=false;status_.clear();ui.reset_focus();return true;
@@ -446,6 +487,7 @@ NewGameScreen::Result NewGameScreen::draw(Ui& ui,Canvas canvas) {
     auto result=Result::none;
     if(page_==Page::main) result=main(ui,area);
     else if(page_==Page::category) category(ui,area);
+    else if(page_==Page::initial_controls) initial_controls(ui,area);
     else if(page_==Page::cheat_disclosure) result=disclose_cheating(ui,area);
     else if(page_==Page::choose_preset) pick_preset(ui,area);
     else if(page_==Page::choose_profile) result=pick_profile(ui,area);
@@ -622,7 +664,7 @@ NewGameScreen::Result NewGameScreen::main(Ui& ui,SDL_FRect r) {
         const SDL_FRect b{x+static_cast<float>(i%4)*(bw+4),category_y+static_cast<float>(i/4)*33,bw,30};
         if(ui.button("category-"+std::to_string(i),b,"",true,i<7?categories[i]:"Restore every category to factory rules")) {
             if(i<7) {select_category(static_cast<C>(i));ui.reset_focus();return Result::none;}
-            draft_.rules={};reset_loaded_custom();preset_index_=1;status_="Factory rules restored";
+            draft_.rules={};draft_.initial_overrides={};reset_loaded_custom();preset_index_=1;status_="Factory rules restored";
         }
         fit_text(ui,{b.x+2,b.y+2,b.w-4,12},short_labels[i],ui.colors().ink,true);
         fit_text(ui,{b.x+2,b.y+15,b.w-4,12},second[i],ui.colors().ink,true);
@@ -652,6 +694,42 @@ NewGameScreen::Result NewGameScreen::main(Ui& ui,SDL_FRect r) {
     fit_text(ui,{x,category_y+67,w,std::max(13.0F,bottom-category_y-70)},summary,ui.colors().focus);
     return Result::none;
 }
+void NewGameScreen::initial_controls(Ui& ui,SDL_FRect r) {
+    ui.dialog(r,"INITIAL ADVANCED PLAYER SETTINGS");
+    const float x=r.x+12,w=r.w-24,y=r.y+32,bottom=r.y+r.h-32;
+    std::vector<std::string> names;
+    for(std::size_t i=0;i<draft_.lineup.count;++i) names.push_back(draft_.lineup.seats[i].name);
+    (void)ui.cycle("initial-seat",{x,y,w,26},names,initial_seat_);
+    static const std::array<std::string,11> fields{"Starting cash (after deed deal)","Starting space (0-39)","First movement throw (e.g. 3+4)",
+        "Luck (-100 to 100)","Never sell (0/1)","Sell willingness (0-100)","Observant (0-99)","Cheat probability (0-100)",
+        "Remaining cheat attempts","Stupid policy (0/1)","Auto-unmortgage (0/1)"};
+    auto& values=initial_edit_[initial_seat_];
+    std::vector<std::string> labels;
+    for(std::size_t i=0;i<fields.size();++i) labels.push_back(fields[i]+" : "+(values[i].empty()?"Default":values[i]));
+    const float edit_y=bottom-100;
+    (void)ui.list("initial-fields",{x,y+34,w,edit_y-y-42},labels,initial_field_,initial_offset_);
+    ui.text(x,edit_y,fields[initial_field_],ui.colors().accent);
+    if(initial_field_==1) {
+        const auto board=draft_.lineup.board==0?make_us_board():make_uk_board();
+        std::vector<std::string> spaces{"Default (GO)"};
+        for(const auto& space:board.spaces()) spaces.push_back(space.name);
+        std::size_t choice=values[1].empty()?0:number<std::size_t>(values[1])+1;
+        if(ui.cycle("initial-location",{x,edit_y+18,w,26},spaces,choice))
+            values[1]=choice?std::to_string(choice-1):"";
+    } else (void)ui.entry("initial-value",{x,edit_y+18,w,26},values[initial_field_],24);
+    fit_text(ui,{x,edit_y+48,w,42},status_.empty()?"Blank = default. Changes apply only to this new game and are audited.":status_,ui.colors().focus);
+    const float third=(w-8)/3;
+    if(ui.button("initial-ok",{x,bottom,third,24},"OK")) {
+        try {
+            auto candidate=draft_;copy_category(candidate.rules,category_rules_,C::advanced);
+            candidate.initial_overrides=initial_edit_;
+            (void)candidate.build();
+            category_overrides_=initial_edit_;page_=Page::category;status_="Player settings staged";ui.reset_focus();
+        } catch(const std::exception& e) {status_=e.what();}
+    }
+    if(ui.button("initial-clear",{x+third+4,bottom,third,24},"Reset player")) {values={};status_.clear();}
+    if(ui.button("initial-cancel",{x+2*(third+4),bottom,third,24},"Cancel")) {page_=Page::category;status_.clear();ui.reset_focus();}
+}
 void NewGameScreen::category(Ui& ui,SDL_FRect r) {
     ui.dialog(r,categories[static_cast<std::size_t>(category_)]);
     const float x=r.x+12,y=r.y+31,w=r.w-24;
@@ -661,9 +739,12 @@ void NewGameScreen::category(Ui& ui,SDL_FRect r) {
         const auto& f=rule_fields()[i];rows.push_back(f.label+" : "+f.get(category_rules_));
     }
     const auto old=field_index_;
-    if(ui.list("rule-list",{x,y,w,edit_y-y-8},rows,field_index_,field_offset_)) {
+    if(ui.list("rule-list",{x,y,w,category_==C::advanced?64.0F:edit_y-y-8},rows,field_index_,field_offset_)) {
         const auto next=field_index_;field_index_=old;
         if(apply_field()) {field_index_=next;refresh_value();}
+    }
+    if(category_==C::advanced && ui.button("configure-initial-seats",{x,y+76,w,28},"Configure individual players",category_rules_.advanced_controls_enabled)) {
+        if(apply_field()) {initial_edit_=category_overrides_;initial_seat_=initial_field_=initial_offset_=0;page_=Page::initial_controls;status_.clear();ui.reset_focus();return;}
     }
     const auto& f=rule_fields()[category_fields_[field_index_]];
     fit_text(ui,{x,edit_y,w,15},f.label,ui.colors().accent);
@@ -694,6 +775,7 @@ void NewGameScreen::category(Ui& ui,SDL_FRect r) {
             auto candidate=draft_.rules;copy_category(candidate,category_rules_,category_);validate_rule_values(candidate);
             draft_.rules=std::move(candidate);
             if(category_==C::cards) loaded_custom_=category_custom_;
+            if(category_==C::advanced) draft_.initial_overrides=category_rules_.advanced_controls_enabled?category_overrides_:std::array<InitialOverrides,6>{};
             page_=Page::main;ui.reset_focus();status_="Rules updated";
         }catch(const std::exception& e){status_=e.what();}
     }
@@ -701,6 +783,7 @@ void NewGameScreen::category(Ui& ui,SDL_FRect r) {
     if(ui.button("rule-restore",{x+2*(bw+4),button_y,bw,24},"Restore Defaults")) {
         copy_category(category_rules_,SetupRules{},category_);
         if(category_==C::cards) category_custom_={};
+        if(category_==C::advanced) category_overrides_={};
         refresh_value();status_="Factory defaults for this category restored";
     }
     if(ui.button("rule-save-default",{x+3*(bw+4),button_y,bw,24},"Save as Default")) {

@@ -31,3 +31,22 @@ manual acceptance is not claimed. Checkpoint 5.16 addresses final visual
 implementation (including card colors/illustrations and jail split); 5.17 runs
 comprehensive acceptance against the final interface, including extended
 simulations and beta readiness.
+
+## Follow-up corrections
+
+Advanced authorization at New Game now opens an initial per-player settings editor
+for cash after the initial deed deal, starting location, first movement dice,
+signed luck and supported AI/cheating policies. Empty values retain defaults;
+these are individual game overrides, not persistent lineup/preset attributes.
+Edits precede order selection, are audited, and are preserved in native saves.
+Finite-bank setup overrides redistribute existing funds rather than silently
+changing the configured budget. Reserved no-op luck quota/candidate settings are
+not exposed in either GUI editor.
+
+Construction lists include owned complete street sets under standard rules;
+nonstandard incomplete-group construction and existing buildings remain
+accessible. Mortgage deeds are ordered by color group, followed by railroads
+and utilities, with board order within each group. B/M/T activate the respective
+financial windows when legal; earlier decision-specific shortcuts take priority.
+The Controls reference uses the board interior, aligned key/description rows,
+and spaced navigation, gameplay and configurable-shortcut sections.

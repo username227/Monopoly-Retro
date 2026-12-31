@@ -338,8 +338,24 @@ struct Shell {
     }
     void reset_financial_deeds(PlayerId actor) {
         financial_deeds.clear();
-        for(const auto& space:controller.game().board().spaces())
-            if(space.deed&&controller.game().property(space.id).owner==actor) financial_deeds.push_back(space.id);
+        const auto& game=controller.game();
+        const bool construction=controller.open_transaction()==TransactionKind::construction;
+        for(const auto& space:game.board().spaces()) {
+            if(!space.deed||game.property(space.id).owner!=actor) continue;
+            if(construction) {
+                if(space.kind!=SpaceKind::street) continue;
+                const bool complete=std::all_of(game.board().spaces().begin(),game.board().spaces().end(),[&](const auto& peer) {
+                    return !peer.deed||peer.deed->group!=space.deed->group||game.property(peer.id).owner==actor;
+                });
+                // A nonstandard construction rule or existing buildings must remain usable.
+                if(!complete&&game.rules().require_complete_group&&game.property(space.id).development_costs.empty()) continue;
+            }
+            financial_deeds.push_back(space.id);
+        }
+        std::stable_sort(financial_deeds.begin(),financial_deeds.end(),[&](SpaceId left,SpaceId right) {
+            const auto group=[&](SpaceId id){return game.board().by_id(id).deed->group;};
+            return group(left)<group(right);
+        });
         transaction_selection=transaction_offset=0;financial_status.clear();
     }
     static char property_key(std::size_t index) {
@@ -611,6 +627,20 @@ struct Shell {
                     const auto kind=action.kind;
                     (void)submit_kind(kind);
                     return true;
+                }
+            }
+        }
+        if(!ui.editing()&&(e.mod&(SDL_KMOD_CTRL|SDL_KMOD_ALT|SDL_KMOD_GUI))==0) {
+            const auto& game=controller.game();
+            const auto financier=game.financing_player();
+            const bool purchase_financing=game.phase()==TurnPhase::awaiting_landing&&financier&&
+                game.player(*financier).setup.controller==ControllerKind::human;
+            if(e.key==SDLK_T&&incoming_trade()&&controller.ready()&&!controller.paused()) {show_trade_response();return true;}
+            if(e.key==SDLK_B||e.key==SDLK_M||e.key==SDLK_T) {
+                const auto kind=e.key==SDLK_B?TransactionKind::construction:e.key==SDLK_M?TransactionKind::mortgage:TransactionKind::trade;
+                if((!purchase_financing||kind==TransactionKind::mortgage)&&
+                   !controller.transaction_request()&&!controller.transaction_actors(kind).empty()) {
+                    transaction_request(kind);return true;
                 }
             }
         }
@@ -973,11 +1003,11 @@ struct Shell {
                     retro::fit_text(ui,{rect.x+2,rect.y+rect.h/2,rect.w-4,rect.h/2},second,color,true);
                 }
             };
-            financial_button("build-window",{x,tx_y,third,20},"Buy/Sell","Houses",TransactionKind::construction,!financing);
-            financial_button("mortgage-window",{x+third+3,tx_y,third,20},"Mortgage/","Unmortgage",TransactionKind::mortgage,true);
+            financial_button("build-window",{x,tx_y,third,20},"(B)uy/Sell","Houses",TransactionKind::construction,!financing);
+            financial_button("mortgage-window",{x+third+3,tx_y,third,20},"(M)ortgage/","Unmortgage",TransactionKind::mortgage,true);
             if(incoming_trade()) {
-                if(ui.button("trade-review-main",{x+2*(third+3),tx_y,third,20},"Review",controller.ready()&&!controller.paused())) show_trade_response();
-            } else financial_button("trade-window",{x+2*(third+3),tx_y,third,20},"Trade","",TransactionKind::trade,!financing);
+                if(ui.button("trade-review-main",{x+2*(third+3),tx_y,third,20},"Review (T)",controller.ready()&&!controller.paused())) show_trade_response();
+            } else financial_button("trade-window",{x+2*(third+3),tx_y,third,20},"(T)rade","",TransactionKind::trade,!financing);
         }
         const float header=tx_y+25;
         ui.text(x,header,"GAME LOG",colors.accent);
@@ -1879,7 +1909,7 @@ struct Shell {
             "Cash","Relocate (no landing effect)","Next throw (e.g. 3+4)","Luck (-100 to 100)",
             "AI difficulty","Controller / personality","Never sell (0/1)","Sell willingness (%)",
             "Observant (%)","Cheat probability (%)","Remaining cheat attempts","Stupid policy (0/1)",
-            "Auto-unmortgage (0/1)","Luck candidates (1-20)","Luck uses (or unlimited)",
+            "Auto-unmortgage (0/1)",
             "Eliminate player","Request first stalemate intervention","Export diagnostic log"};
         return fields;
     }
@@ -1916,8 +1946,6 @@ struct Shell {
         case 10: advanced_value=std::to_string(a.cheats_left);break;
         case 11: advanced_value=std::to_string(a.stupid);break;
         case 12: advanced_value=std::to_string(a.unmortgage);break;
-        case 13: advanced_value=std::to_string(a.luck_candidates);break;
-        case 14: advanced_value=a.luck_activations_remaining?std::to_string(*a.luck_activations_remaining):"unlimited";break;
         default: break;
         }
     }
@@ -1970,12 +1998,12 @@ struct Shell {
                 if(advanced_choice>=2) edit.personality=profiles.at(advanced_choice-2);
                 break;
             }
-            case 15: edit.action=AdvancedAction::eliminate;edit.confirmed=advanced_confirm;
+            case 13: edit.action=AdvancedAction::eliminate;edit.confirmed=advanced_confirm;
                 if(!advanced_confirm) {advanced_confirm=true;advanced_status="Confirm permanent elimination of this player.";return;}break;
-            case 16: edit.action=AdvancedAction::first_stalemate;
+            case 14: edit.action=AdvancedAction::first_stalemate;
                 if(!advanced_confirm) {advanced_confirm=true;advanced_status="Confirm request for the intervention.";return;}
                 break;
-            case 17: {
+            case 15: {
                 if(controller.game().diagnostic_events().empty()) throw std::logic_error("No diagnostic events recorded.");
                 std::filesystem::create_directories(save_root);
                 auto path=save_root/("diagnostic-"+std::to_string(controller.game().initial_seed())+".log");
@@ -1995,11 +2023,6 @@ struct Shell {
                 case 10: edit.settings.cheats_left=static_cast<std::uint64_t>(n(0,std::numeric_limits<Money>::max()));break;
                 case 11: edit.settings.stupid=n(0,1)!=0;break;
                 case 12: edit.settings.unmortgage=n(0,1)!=0;break;
-                case 13: edit.settings.luck_candidates=u(1,20);break;
-                case 14:
-                    if(advanced_value=="unlimited") edit.settings.luck_activations_remaining.reset();
-                    else edit.settings.luck_activations_remaining=static_cast<std::uint64_t>(n(0,std::numeric_limits<Money>::max()));
-                    break;
                 default: throw std::logic_error("Unknown advanced field");
                 }
             }
@@ -2022,9 +2045,9 @@ struct Shell {
             (void)ui.cycle("advanced-space",{x,y+81,512,28},spaces,advanced_choice);
         } else if(advanced_field==4) (void)ui.cycle("advanced-level",{x,y+81,512,28},{"Easy","Normal","Hard"},advanced_choice);
         else if(advanced_field==5) (void)ui.cycle("advanced-controller",{x,y+81,512,28},{"Human","Random AI","Easy","Normal","Hard","Stupid"},advanced_choice);
-        else if(advanced_field<15) (void)ui.entry("advanced-value",{x,y+81,512,28},advanced_value,32);
+        else if(advanced_field<13) (void)ui.entry("advanced-value",{x,y+81,512,28},advanced_value,32);
         if(advanced_field==2) ui.text(x,y+121,"Blank clears the queued throw.");
-        else if(advanced_field==17) ui.text(x,y+121,"Exports recorded diagnostics into the save directory.");
+        else if(advanced_field==15) ui.text(x,y+121,"Exports recorded diagnostics into the save directory.");
         ui.text(x,y+151,"Changes are audited and may affect historical eligibility.");
         ui.text(x,y+171,"Remaining cheat attempts cannot be replenished.");
         ui.scroll_panel("advanced-status",{x,y+196,512,61},retro::wrap_lines({advanced_status},512),help_offset);
@@ -2059,7 +2082,7 @@ struct Shell {
         }
         const float w=static_cast<float>(canvas.width),h=static_cast<float>(canvas.height);
         const auto area=retro::board_layout(canvas).interior;
-        const SDL_FRect r=modal==Modal::portfolio?
+        const SDL_FRect r=(modal==Modal::portfolio||modal==Modal::help)?
             SDL_FRect{area.x+6,area.y+6,area.w-12,area.h-12}:SDL_FRect{(w-552)/2,(h-390)/2,552,390};
         const float x=r.x+20,y=r.y+48;
         std::string title;
@@ -2201,7 +2224,7 @@ struct Shell {
                 (void)ui.list("transaction-actions",{x,y+103,512,136},items,transaction_selection,transaction_offset,&activate,&legal);
                 if((ui.button("transaction-apply",{x,y+242,220,26},"Apply selected",financial_mode.has_value()&&!items.empty())||activate)&&!items.empty())
                     apply_financial(transaction_selection);
-                const auto status=financial_status.empty()?(financial_mode?(items.empty()?"No owned properties":"Press property key or choose a row"):"Select an operation first"):financial_status;
+                const auto status=financial_status.empty()?(financial_mode?(items.empty()?(construction?"No eligible property sets":"No owned properties"):"Press property key or choose a row"):"Select an operation first"):financial_status;
                 retro::fit_text(ui,{x+226,y+239,286,32},status,ui.colors().ink);
             }
         } else if(modal==Modal::current_rules) {
@@ -2278,12 +2301,28 @@ struct Shell {
             }
             ui.text(x,y+245,binding_status,retro::accent,62);
         } else if(modal==Modal::help) {
-            std::vector<std::string> hints{"Keyboard and mouse controls","Tab / Shift+Tab: move focus","Enter: activate focused control","Up / Down: select list item","Mouse: select and click controls","Menu: Alt or move pointer to top edge","Escape: close active menu/dialog; otherwise leave fullscreen","Jail: R roll, P pay fine, C use release card","Historical income tax: F fixed, P percentage",""};
+            std::vector<std::string> hints;
+            const auto row=[&](std::string key,std::string description) {
+                if(key.size()<20) key.resize(20,' ');
+                hints.push_back(key+description);
+            };
+            hints.push_back("NAVIGATION");
+            hints.push_back("");
+            row("Tab / Shift+Tab","Move focus");row("Enter","Activate focused control");
+            row("Up / Down","Select list item");row("Mouse","Select and click controls");
+            row("Alt / top edge","Reveal menu");row("Escape","Close dialog/menu first; otherwise leave fullscreen");
+            hints.push_back("");hints.push_back("GAMEPLAY");hints.push_back("");
+            row("B / M / T","Buy or sell houses / mortgage / trade");
+            row("Y / N","Accept or decline a presented decision");
+            row("Jail: R / P / C","Roll doubles / pay fine / use release card");
+            row("Tax: F / P","Fixed amount / percentage");
+            row("Auction: B / P","Minimum bid / pass");
+            row("Property: A-Z,1,2","Apply selected transaction to the assigned deed");
+            hints.push_back("");hints.push_back("CONFIGURABLE SHORTCUTS");hints.push_back("");
             for(std::size_t i=0;i<retro::command_count;++i)
-                hints.push_back(retro::chord_name(settings.shortcuts[i])+" : "+std::string(retro::command_name(static_cast<Command>(i))));
-            const auto explanation=retro::rent_evasion_help(controller.game().rules().max_cheat_attempts);
-            hints.insert(hints.end(),explanation.begin(),explanation.end());
-            ui.scroll_panel("help-text",{x,y,512,263},retro::wrap_lines(hints,512),help_offset);
+                row(retro::chord_name(settings.shortcuts[i]),std::string(retro::command_name(static_cast<Command>(i))));
+            const SDL_FRect body{r.x+14,r.y+32,r.w-28,r.h-82};
+            ui.scroll_panel("help-text",body,retro::wrap_lines(hints,body.w),help_offset);
         } else if(modal==Modal::about) {
             ui.text(x,y,"MONOPOLY - independent C++ game");
             ui.text(x,y+24,"SDL3 retro interface toolkit");
@@ -2884,7 +2923,8 @@ void financial_smoke(Shell& shell) {
     finish();(void)game.roll_movement(b,DiceRoll{1,2});game.purchase_landing(b,game.preview_purchase(b));finish();
     game.advanced_set_cash(a,50);(void)game.roll_movement(a,DiceRoll{1,2});
     shell.close();shell.controller.replace_game(game);shell.tick(0);
-    shell.transaction_request(TransactionKind::mortgage);shell.draw();
+    SDL_KeyboardEvent mortgage_key{};mortgage_key.key=SDLK_M;
+    check(shell.keyboard(mortgage_key),"M did not open mortgage window");shell.draw();
     check(shell.modal==Modal::transaction&&shell.financial_mode==D::debt_mortgage,"Purchase financing not opened");
     check(shell.financial_deeds==std::vector<SpaceId>{rail},"Financing shortcut assignment");
     SDL_KeyboardEvent key{};key.key=SDLK_A;
@@ -2921,7 +2961,8 @@ void financial_smoke(Shell& shell) {
     construction.advanced_relocate(b,construction.board().at_position(17).id);
     (void)construction.roll_movement(b,DiceRoll{1,2});construction.resolve_no_action_landing(b);end();
     shell.close();shell.controller.replace_game(construction);shell.tick(0);
-    shell.transaction_request(TransactionKind::construction);shell.draw();
+    SDL_KeyboardEvent build_key{};build_key.key=SDLK_B;
+    check(shell.keyboard(build_key),"B did not open construction window");shell.draw();
     check(!shell.financial_mode&&shell.financial_deeds==std::vector<SpaceId>{first,second},"Separate construction operation required");
     SDL_Event click{};click.type=SDL_EVENT_MOUSE_BUTTON_DOWN;click.button.button=SDL_BUTTON_LEFT;
     click.button.x=(static_cast<float>(shell.canvas.width)-552)/2+40;
@@ -2970,7 +3011,8 @@ void trade_smoke(Shell& shell) {
     game.mortgage(a,at(3));
     shell.close();shell.shown_trade.reset();shell.controller.replace_game(game);
     shell.settings.gameplay={Speed::very_fast,false,false};shell.controller.set_preferences(shell.settings.gameplay);
-    shell.tick(0);shell.transaction_request(TransactionKind::trade);shell.draw();
+    shell.tick(0);SDL_KeyboardEvent trade_key{};trade_key.key=SDLK_T;
+    check(shell.keyboard(trade_key),"T did not open trade window");shell.draw();
     check(shell.modal==Modal::transaction,"Trade editor not opened");
     const auto state=serialize_game(shell.controller.game());
     const TradeLayout layout(shell.canvas);
@@ -3375,6 +3417,35 @@ void live_rules_smoke(Shell& shell) {
     check(serialize_game(shell.controller.game())==held,"Game progressed while rule editor was open");
     shell.close();shell.controller.set_fast_mode(false);shell.restart();
 }
+void financial_listing_smoke(Shell& shell) {
+    for(const bool complete_required:{true,false}) {
+        SetupRules rules;rules.starting_deeds_per_player=14;rules.require_complete_group=complete_required;
+        GameState game(make_us_board(),rules,{{"A",ControllerKind::human,{}},{"B",ControllerKind::human,{}}},42);
+        const auto a=game.players()[0].id,b=game.players()[1].id;
+        game.enable_transaction_windows();
+        game.roll_for_order(a,DiceRoll{5,6});game.roll_for_order(b,DiceRoll{1,2});
+        shell.controller.replace_game(std::move(game));shell.clear_presentation("Financial listing");
+        shell.tick(0);shell.transaction_request(TransactionKind::mortgage);
+        check(shell.financial_deeds.size()==14,"Mortgage list omitted an owned deed");
+        const auto& board=shell.controller.game().board();
+        check(std::is_sorted(shell.financial_deeds.begin(),shell.financial_deeds.end(),[&](SpaceId x,SpaceId y) {
+            return board.by_id(x).deed->group<board.by_id(y).deed->group;
+        }),"Mortgage deeds not grouped by color, railroad and utility");
+        shell.close();shell.transaction_request(TransactionKind::construction);
+        std::size_t expected=0;
+        for(const auto& space:board.spaces()) {
+            if(space.kind!=SpaceKind::street||shell.controller.game().property(space.id).owner!=a) continue;
+            const bool complete=std::none_of(board.spaces().begin(),board.spaces().end(),[&](const auto& peer) {
+                return peer.deed&&peer.deed->group==space.deed->group&&shell.controller.game().property(peer.id).owner!=a;
+            });
+            if(complete||!complete_required) ++expected;
+        }
+        check(shell.financial_deeds.size()==expected,"Construction list includes incomplete sets or excludes legal streets");
+        shell.draw();shell.close();
+    }
+    shell.restart();
+}
+
 void integration_smoke(Shell& shell) {
     SetupRules rules;rules.advanced_controls_enabled=true;
     GameState game(make_us_board(),rules,{{"Human",ControllerKind::human,{}},{"AI",ControllerKind::predefined_ai,"normal"}},42);
@@ -3387,7 +3458,7 @@ void integration_smoke(Shell& shell) {
     const auto original=serialize_game(shell.controller.game());
     shell.advanced_value="-1";shell.apply_advanced_field();
     check(serialize_game(shell.controller.game())==original,"Invalid advanced edit changed game");
-    shell.advanced_field=15;shell.refresh_advanced_value();shell.apply_advanced_field();
+    shell.advanced_field=13;shell.refresh_advanced_value();shell.apply_advanced_field();
     check(shell.advanced_confirm&&serialize_game(shell.controller.game())==original,"Elimination not confirmed");
     shell.command(Command::cancel);
     check(serialize_game(shell.controller.game())==original,"Cancel changed game");
@@ -3479,6 +3550,18 @@ void setup_smoke(Shell& shell) {
     check(game.players()[1].setup.name=="Named AI"&&game.players()[1].personality->difficulty==AiDifficulty::easy,
         "AI difficulty must be independent of name/personality");
     check(draft.appearance().colors[0]==1,"Selected appearance");
+    auto initial=draft;initial.rules.advanced_controls_enabled=true;
+    initial.initial_overrides[0][0]="2300";initial.initial_overrides[0][1]="5";
+    initial.initial_overrides[0][2]="2+3";initial.initial_overrides[0][3]="-50";
+    initial.initial_overrides[1][4]="1";
+    const auto customized=initial.build();
+    check(customized.players()[0].cash==2300&&signed_luck(customized.players()[0].advanced)==-50&&
+        customized.players()[0].next_throw==DiceRoll{2,3}&&customized.players()[1].advanced.never_sell,
+        "Initial advanced settings not applied");
+    check(serialize_game(deserialize_game(serialize_game(customized)))==serialize_game(customized),"Initial advanced save not readable");
+    initial.rules.advanced_controls_enabled=false;
+    check(initial.build().players()[0].cash==1500&&signed_luck(initial.build().players()[0].advanced)==0,
+        "Unauthorized initial overrides took effect");
     auto invalid=draft;invalid.rules.bank_budget=1;
     bool rejected=false;try {(void)invalid.build();}catch(const std::exception&){rejected=true;}
     check(rejected,"Invalid funding accepted");
@@ -3762,6 +3845,7 @@ int run(bool smoke) {
         fast_mode_smoke(shell);
         live_rules_smoke(shell);
         integration_smoke(shell);
+        financial_listing_smoke(shell);
         save_management_smoke(shell);
         statistics_smoke(shell);
         std::cout<<"SDL3 foundation smoke OK\n";return 0;

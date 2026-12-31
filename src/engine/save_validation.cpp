@@ -401,6 +401,15 @@ void SaveCodec::validate(const GameState& g) {
                 ++owned;
                 if (r.starting_deeds_paid) expected=checked_subtract(expected,square.deed->price);
             }
+            // Replay explicitly audited initial cash overrides, including saves during order selection.
+            for(const auto& entry:g.audit_history_) {
+                if(entry.kind!=AuditKind::advanced_edit || entry.field!="cash" || entry.affected_player!=player.id ||
+                    entry.turn_player || entry.completed_moves!=0) continue;
+                const auto before=parse_unsigned(entry.before),after=parse_unsigned(entry.after);
+                require(before && after && *before==static_cast<std::uint64_t>(expected) &&
+                    *after<=static_cast<std::uint64_t>(std::numeric_limits<Money>::max()),"Invalid initial cash audit");
+                expected=static_cast<Money>(*after);
+            }
             require(owned==r.starting_deeds_per_player && expected==player.cash,"Invalid initial deed allocation");
         }
     }

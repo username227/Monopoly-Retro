@@ -63,10 +63,11 @@ bool blank(const std::string& s) {
 }
 }
 
-void GameState::require_advanced_boundary(bool allow_finished) const {
+void GameState::require_advanced_boundary(bool allow_finished, bool allow_initial) const {
     if (!rules_.advanced_controls_enabled)
         throw std::logic_error("Advanced Game Controls were not enabled at setup");
-    if (phase_ != TurnPhase::awaiting_roll && !(allow_finished && phase_ == TurnPhase::finished))
+    if (phase_ != TurnPhase::awaiting_roll && !(allow_finished && phase_ == TurnPhase::finished) &&
+        !(allow_initial && phase_ == TurnPhase::awaiting_start_order && order_rolls_.empty() && order_candidates_.size()==players_.size()))
         throw std::logic_error("Advanced controls require a safe pre-roll boundary");
 }
 
@@ -100,12 +101,17 @@ DiagnosticWriteResult GameState::append_diagnostics(const std::filesystem::path&
 }
 
 void GameState::advanced_set_cash(PlayerId id, Money cash) {
-    require_advanced_boundary();
+    require_advanced_boundary(false,true);
     if (cash < 0 || !player(id).active) throw std::invalid_argument("Invalid cash adjustment");
     auto next = *this;
     auto& p = next.mutable_player(id);
     if (p.cash == cash) return;
-    if (next.rules_.bank_budget) {
+    if (next.phase_==TurnPhase::awaiting_start_order && next.bank_.cash_reserve) {
+        // Initial cash overrides redistribute the configured finite supply.
+        const auto reserve=checked_subtract(*next.bank_.cash_reserve,checked_subtract(cash,p.cash));
+        if(reserve<0) throw std::logic_error("Insufficient bank supply for starting cash");
+        next.bank_.cash_reserve=reserve;
+    } else if (next.rules_.bank_budget) {
         // An explicit cash edit is a budget adjustment, not an ordinary bank payout.
         const auto old = *next.rules_.bank_budget;
         const auto budget = checked_add(old, checked_subtract(cash, p.cash));
@@ -117,7 +123,7 @@ void GameState::advanced_set_cash(PlayerId id, Money cash) {
     *this = std::move(next);
 }
 void GameState::advanced_relocate(PlayerId id, SpaceId space) {
-    require_advanced_boundary();
+    require_advanced_boundary(false,true);
     (void)board_.by_id(space);
     auto next = *this;
     auto& p = next.mutable_player(id);
@@ -207,7 +213,7 @@ void GameState::advanced_set_ai_difficulty(PlayerId id,AiDifficulty difficulty) 
     *this=std::move(next);
 }
 void GameState::advanced_set_next_throw(PlayerId id, std::optional<DiceRoll> roll) {
-    require_advanced_boundary();
+    require_advanced_boundary(false,true);
     if (!player(id).active) throw std::invalid_argument("Inactive player");
     if (roll) validate_roll(*roll, rules_.dice_sides);
     auto next = *this;
@@ -218,7 +224,7 @@ void GameState::advanced_set_next_throw(PlayerId id, std::optional<DiceRoll> rol
     *this = std::move(next);
 }
 void GameState::advanced_set_luck(PlayerId id, int luck) {
-    require_advanced_boundary();
+    require_advanced_boundary(false,true);
     if (luck < -100 || luck > 100 || !player(id).active)
         throw std::invalid_argument("Luck must be between -100 and 100 for an active player");
     auto next = *this;
@@ -231,7 +237,7 @@ void GameState::advanced_set_luck(PlayerId id, int luck) {
     *this = std::move(next);
 }
 void GameState::advanced_set_player_settings(PlayerId id, const AdvancedPlayerSettings& settings) {
-    require_advanced_boundary();
+    require_advanced_boundary(false,true);
     if (!player(id).active || settings.sell_willingness > 100 || settings.luck_probability > 100 ||
         settings.observant > 99 ||
         (rules_.cheating_enabled && settings.cheats_left > player(id).advanced.cheats_left) || settings.cheat_probability > 100 || settings.colour > 0xffffffU ||

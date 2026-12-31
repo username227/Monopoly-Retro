@@ -167,7 +167,7 @@ The USA/UK selection is remembered. AI-specific fields are disabled for human pl
 | Cards & Decks           | Card editions and deck behavior                                         |
 | Game Length & Victory   | Standard, short and timed games; anti-stalemate controls                |
 | Special Rules           | Speed Die, cheating and other optional mechanics                        |
-| Advanced Game Controls  | Explicit setup-only authorization                                       |
+| Advanced Game Controls  | Explicit setup-only authorization and initial per-player overrides |
 
 All existing engine-supported options must be represented.
 
