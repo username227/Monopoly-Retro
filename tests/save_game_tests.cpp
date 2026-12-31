@@ -297,7 +297,7 @@ TEST_CASE("Rechecksummed inconsistent finite bank and duplicate card state are r
 
 // The fixture uses one human and one neutral profile named "profile":
 // two optional flags, name length and bytes, difficulty, preference length and ten group IDs.
-constexpr std::size_t fixture_v11_extension=18U+1U+25U+8U;
+constexpr std::size_t fixture_v11_extension=1U+18U+1U+25U+8U;
 constexpr std::size_t fixture_v10_extension=18U+fixture_v11_extension;
 constexpr std::size_t fixture_v7_v8_extension=fixture_v10_extension+2U+8U+7U+8U+8U+10U*8U+1U+8U;
 
@@ -530,7 +530,7 @@ TEST_CASE("Rechecksummed rent-challenge saves reject expired pending challenge a
 TEST_CASE("Version-eleven saves migrate with empty trade rejection memory","[save][ai][trade]") {
     const auto current=serialize_game(started());
     auto old=current;
-    old.resize(old.size()-27U); // v15, v12 empty rejected-offer vector and v14 decision flag
+    old.resize(old.size()-28U); // v15, v12 empty rejected-offer vector and v14 decision flag
     old[8]=11;
     const auto size=static_cast<std::uint64_t>(old.size()-32U);
     for(unsigned i=0;i<8U;++i) old[16U+i]=static_cast<std::uint8_t>(size>>(8U*i));
@@ -541,7 +541,7 @@ TEST_CASE("Version-eleven saves migrate with empty trade rejection memory","[sav
 
 TEST_CASE("Version-thirteen saves migrate with no human rent decision","[save][cheating]") {
     const auto current=serialize_game(started());
-    auto old=current;old.resize(old.size()-19U);old[8]=13;
+    auto old=current;old.resize(old.size()-20U);old[8]=13;
     const auto size=static_cast<std::uint64_t>(old.size()-32U);
     for(unsigned i=0;i<8U;++i) old[16U+i]=static_cast<std::uint8_t>(size>>(8U*i));
     rechecksum(old);
@@ -592,4 +592,16 @@ TEST_CASE("Ordinary substitution cannot add a second human in a cheating game","
     CHECK(g.player(b).controller_type_changed);
     g.roll_movement(a,DiceRoll{1,2});
     CHECK_THROWS(g.substitute_controller(a,ControllerKind::human));
+}
+
+TEST_CASE("Version 15 unfinished saves migrate without manufacturing a competitive result","[save][victory]") {
+    auto bytes=serialize_game(started());
+    REQUIRE(bytes.back()==0U);
+    bytes.pop_back();bytes[8]=15U;
+    const auto size=static_cast<std::uint64_t>(bytes.size()-32U);
+    for(unsigned i=0;i<8U;++i) bytes[16U+i]=static_cast<std::uint8_t>(size>>(i*8U));
+    rechecksum(bytes);
+    const auto g=deserialize_game(bytes);
+    CHECK_FALSE(g.competitive_result());
+    CHECK(g.phase()==TurnPhase::awaiting_roll);
 }

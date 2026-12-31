@@ -572,6 +572,8 @@ This is a substantial engine extension.
 
 The original competitive result is finalized before entering solo mode. Subsequent wealth accumulation must not modify competitive historical statistics.
 
+Checkpoint 5.12 freezes the first settled competitive outcome, financial and square statistics, controller/personality identity and audit boundary in save format v16. Pre-v16 completed games are migrated with an explicitly inexact snapshot, since post-victory activity may already have occurred. The normal victory dialog offers continuation only for a last-survivor game, with no advanced-controls permission required. Game > End solo play is available at a safe pre-roll boundary. Save-file engine support is included here; GUI Save/Load and duplicate-proof historical recording remain 5.13 and 5.14 respectively.
+
 ## **5.13 — Save management and application persistence**
 
 Provide a complete graphical save-management interface.

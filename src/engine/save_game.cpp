@@ -91,6 +91,13 @@ template<class A> void visit(A& a, BankruptcyPreview& v) { a(v.debt, v.liquidati
 template<class A> void visit(A& a, BankruptcyContext& v) { a(v.auction_queue, v.mortgage_recipient, v.inherited_mortgages, v.redeem_after_payment, v.advanced_elimination); }
 template<class A> void visit(A& a, SpeedRollState& v) { a(v.player,v.dice,v.face,v.express_pending,v.extra_roll); }
 template<class A> void visit(A& a, VictoryState& v) { a(v.kind, v.winner); }
+template<class A> void visit(A& a, CompetitiveSeatResult& v) {
+    a(v.player,v.name,v.human_profile_id,v.controller,v.controller_type_changed,v.active,v.cash,v.net_worth,v.finance,
+        v.finance.go_bonus_received,v.finance.snake_eyes_received,v.finance.parking_fixed_received,v.finance.parking_jackpot_received,v.personality_id,v.personality);
+}
+template<class A> void visit(A& a, CompetitiveResult& v) {
+    a(v.outcome.kind,v.outcome.winner,v.outcome.reason,v.outcome.shared_winners,v.completed_moves,v.elapsed_ms,v.audit_entries,v.exact,v.seats,v.squares);
+}
 template<class A> void visit(A& a, BankState& v) { a(v.cash_reserve, v.parking_escrow, v.houses_available, v.hotels_available); }
 
 template<class E> constexpr auto enum_max() {
@@ -298,6 +305,7 @@ SaveBytes SaveCodec::encode(const GameState& game) {
     for(auto& rebuff:g.ai_trade_rebuffs_) ar(rebuff.goal);
     ar(g.pending_rent_decision_);
     for(auto& p:g.players_) ar(p.setup.human_profile_id,p.controller_type_changed);
+    ar(g.competitive_result_);
     SaveBytes out(magic.begin(),magic.end());
     header_number(out,save_format_version);
     header_number(out,static_cast<std::uint64_t>(ar.output.size()));
@@ -403,6 +411,8 @@ GameState SaveCodec::decode(std::span<const std::uint8_t> bytes) {
     else for(const auto& a:g.audit_history_) if(a.field=="controller" && a.affected_player &&
         (a.before=="human")!=(a.after=="human"))
         for(auto& p:g.players_) if(p.id==*a.affected_player) p.controller_type_changed=true;
+    if(format>=16) ar(g.competitive_result_);
+    else if(g.victory_.kind!=VictoryKind::none) g.capture_competitive_result(false);
     if (ar.remaining() != 0) invalid("Trailing data in save payload");
     validate(g);
     return g;

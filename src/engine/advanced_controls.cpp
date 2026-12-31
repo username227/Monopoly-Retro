@@ -156,7 +156,7 @@ void GameState::substitute_controller(PlayerId id, ControllerKind kind, AiDiffic
         p.advanced.luck_activations_remaining=old.luck_activations_remaining;
     }
     if (rules_.cheating_enabled && std::count_if(next.players_.begin(),next.players_.end(),
-        [](const auto& s){return s.setup.controller==ControllerKind::human;})>1)
+        [](const auto& s){return s.active && s.setup.controller==ControllerKind::human;})>1)
         throw std::logic_error("Cheating requires at most one human seat");
     if (victory_.kind==VictoryKind::none) p.controller_type_changed=true;
     next.audit(AuditKind::controller_substitution,id,"controller",before,controller_value(p.setup));
@@ -182,7 +182,7 @@ void GameState::advanced_set_controller(PlayerId id, ControllerKind kind, std::o
     auto desired=kind==ControllerKind::human ? AdvancedPlayerSettings{} : p.advanced;
     if (rules_.cheating_enabled) {
         if (std::count_if(next.players_.begin(), next.players_.end(),
-            [](const auto& seat){ return seat.setup.controller == ControllerKind::human; }) > 1)
+            [](const auto& seat){ return seat.active && seat.setup.controller == ControllerKind::human; }) > 1)
             throw std::logic_error("Cheating requires at most one human seat");
         desired.cheats_left=old_settings.cheats_left; // never replenish on controller switches
     }
@@ -371,6 +371,7 @@ void GameState::finish_boundary_elimination() {
         const auto active = std::count_if(players_.begin(), players_.end(), [](const auto& p) { return p.active; });
         if (active == 1) {
             victory_ = {VictoryKind::winner, current_player_};
+            capture_competitive_result();
             if (!rules_.continue_with_sole_survivor) {
                 timer_.paused = false;
                 current_player_.reset(); consecutive_doubles_ = 0; phase_ = TurnPhase::finished; return;

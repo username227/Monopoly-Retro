@@ -193,6 +193,7 @@ void GameState::advance_after_move(bool extra_roll) {
     const auto active = std::count_if(players_.begin(), players_.end(), [](const auto& p) { return p.active; });
     if (active == 0) {
         victory_ = {VictoryKind::draw, std::nullopt};
+        capture_competitive_result();
         timer_.paused = false;
         current_player_.reset();
         phase_ = TurnPhase::finished;
@@ -203,6 +204,7 @@ void GameState::advance_after_move(bool extra_roll) {
         const auto survivor = std::find_if(players_.begin(), players_.end(), [](const auto& p) { return p.active; });
         if (victory_.kind == VictoryKind::none) {
             victory_ = {VictoryKind::winner, survivor->id};
+            capture_competitive_result();
         }
         if (!rules_.continue_with_sole_survivor) {
             timer_.paused = false;

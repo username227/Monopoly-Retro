@@ -164,6 +164,14 @@ void Controller::substitute_controller(PlayerId id,ControllerKind kind,AiDifficu
         throw std::logic_error("Wait for the current action to finish");
     game_.substitute_controller(id,kind,difficulty);
 }
+void Controller::continue_solo() {
+    if(!ready()||end_ack_||transaction_open_||transaction_request_) throw std::logic_error("Wait for the current action to finish");
+    game_.continue_solo();paused_=pause_requested_=false;
+}
+void Controller::end_solo() {
+    if(!ready()||end_ack_||transaction_open_||transaction_request_) throw std::logic_error("Wait for the current action to finish");
+    game_.end_solo();paused_=pause_requested_=false;
+}
 bool Controller::ready() const noexcept { return !card_ack_ && events_.empty() && delay_ms_ == 0; }
 bool Controller::acknowledge_card() noexcept {
     if(!card_ack_ || !events_.empty()) return false;

@@ -100,6 +100,8 @@ public:
     void set_preferences(Preferences preferences) noexcept;
     void replace_game(GameState game);
     void substitute_controller(PlayerId id,ControllerKind kind,AiDifficulty difficulty);
+    void continue_solo();
+    void end_solo();
     [[nodiscard]] bool ready() const noexcept;
     [[nodiscard]] bool waiting_for_card_ack() const noexcept { return card_ack_; }
     [[nodiscard]] bool acknowledge_card() noexcept;

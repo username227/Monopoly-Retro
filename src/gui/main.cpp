@@ -86,7 +86,7 @@ struct MenuItem { std::string_view label; std::string_view later; std::optional<
 struct Menu { std::string_view label; std::vector<MenuItem> items; };
 const std::array<Menu,7> menus{{
     {"Game",{{"New Game",{},Command::new_game},{"Continue",{}},{"Load","5.13",Command::load},
-        {"Save","5.13",Command::save},{"Save As","5.13",Command::save_as},{"Quit",{}}}},
+        {"Save","5.13",Command::save},{"Save As","5.13",Command::save_as},{"Quit",{}},{"End solo play",{}}}},
     {"Rules",{{"Current rules",{}},{"New Game rules",{}},{"Presets",{}},{"Advanced Game Controls","5.4"}}},
     {"Players",{{"Profiles",{}},{"Portfolios",{}},{"AI configuration","5.4"},{"Controller substitution",{}}}},
     {"Property",{{"Construction",{}},{"Mortgages",{}},{"Trading",{}},{"Property information",{}}}},
@@ -94,7 +94,7 @@ const std::array<Menu,7> menus{{
     {"Options",{{"Display",{}},{"Sound",{}},{"Animations",{}},{"Pacing",{}},{"Shortcuts",{}}}},
     {"Help",{{"Rules","5.4"},{"Controls",{},Command::help},{"Cheating mechanics","5.10"},{"About",{}}}}
 }};
-enum class Modal { none,display,sound,animation,pacing,shortcuts,help,about,notice,portfolio,new_game,current_rules,transaction,trade_response,profiles,substitution };
+enum class Modal { none,display,sound,animation,pacing,shortcuts,help,about,notice,portfolio,new_game,current_rules,transaction,trade_response,profiles,substitution,victory };
 // Trade windows occupy only the white board interior, including at the
 // minimum logical canvas. Keep the editing and reviewing controls aligned.
 struct TradeLayout {
@@ -165,6 +165,7 @@ struct Shell {
     std::size_t bankruptcy_offset{};
 
     Modal modal{Modal::none};
+    bool victory_acknowledged{};
     std::vector<DecisionAction> actions;
     Shell(SDL_Window* w,SDL_Renderer* r,Settings s,std::filesystem::path directory={}):
         window(w),renderer(r),ui(r),settings(std::move(s)),controller(demo_game(),settings.gameplay,TurnFlow::interactive),setup(std::move(directory)) {}
@@ -209,7 +210,7 @@ struct Shell {
         else {open_menu.reset();menu_key=false;ui.reset_focus();}
     }
     void clear_presentation(std::string label) {
-        message=std::move(label);dice.reset();dice_roller.reset();card_view.reset();rent_evasion_result.reset();card_offset=0;bill.reset();pending_jail_sound.reset();selected_space.reset();portfolio_player.reset();
+        victory_acknowledged=false;message=std::move(label);dice.reset();dice_roller.reset();card_view.reset();rent_evasion_result.reset();card_offset=0;bill.reset();pending_jail_sound.reset();selected_space.reset();portfolio_player.reset();
         pending_substitution.reset();game_log={message};detail_offset=log_offset=portfolio_offset=0;log_follow=true;
         selection=action_offset=0;actions.clear();card_text.clear();shown_trade.reset();explained_trade.reset();trade_explanation.clear();bid_context.reset();bid_minimum.reset();bid_space.reset();bid_text.clear();finance_message.clear();bankruptcy_confirmation.reset();close();
     }
@@ -349,7 +350,7 @@ struct Shell {
     void command(Command c) {
         switch(c) {
         case Command::advance: if(modal==Modal::none&&!open_menu) dispatch(true);break;
-        case Command::cancel: if(modal==Modal::new_game) cancel_setup();else if(modal==Modal::profiles) {if(!setup.cancel_page(ui)) close();}else if(modal==Modal::trade_response&&counter_draft) show_trade_response();else close();break;
+        case Command::cancel: if(modal==Modal::victory) {if(victory_acknowledged) close();}else if(modal==Modal::new_game) cancel_setup();else if(modal==Modal::profiles) {if(!setup.cancel_page(ui)) close();}else if(modal==Modal::trade_response&&counter_draft) show_trade_response();else close();break;
         case Command::menu:
             if(modal==Modal::none) {menu_key=!menu_key;open_menu=menu_key?std::optional<std::size_t>{0}:std::nullopt;menu_row=0;ui.reset_focus();if(open_menu) ui.set_focus("menu-item0");}
             break;
@@ -368,6 +369,7 @@ struct Shell {
         if(!item.later.empty()) {notice=std::string(item.label)+" is planned for checkpoint "+std::string(item.later)+".";show(Modal::notice);}
         else if(item.command) command(*item.command);
         else if(menu==0 && row==5) running=false;
+        else if(menu==0 && row==6) {if(controller.game().solo_playing()&&controller.ready()&&controller.game().can_continue_solo()) show(Modal::victory);else {notice="End solo play at the next pre-roll boundary.";show(Modal::notice);}}
         else if(menu==1&&row==0) show(Modal::current_rules);
         else if(menu==1&&(row==1||row==2)) open_setup();
         else if(menu==2 && row==0) {
@@ -578,8 +580,9 @@ struct Shell {
         }
         if(!rent_evasion_result&&((modal==Modal::none && !open_menu)||controller.game().pending_rent_challenge()||
            controller.game().pending_rent_decision())) {
-            if(modal==Modal::none&&!open_menu) apply_pending_substitution();
-            controller.update(elapsed,pending_substitution.has_value());
+            const bool result_pending=controller.game().competitive_result().has_value()&&!victory_acknowledged;
+            if(modal==Modal::none&&!open_menu&&!result_pending) apply_pending_substitution();
+            controller.update(elapsed,pending_substitution.has_value()||result_pending);
             if(controller.open_transaction()) open_transaction_dialog();
         }
         const auto moving=controller.displayed_token();
@@ -620,7 +623,6 @@ struct Shell {
                     play(retro::Cue::gavel);
             }
             if(event->action==D::bankruptcy) play(retro::Cue::finish);
-            if(!event->before.finished&&event->after.finished) play(retro::Cue::finish,true);
             bool received=false,paid=false;
             for(const auto& after:event->after.players) {
                 const auto old=std::find_if(event->before.players.begin(),event->before.players.end(),[&](const auto& p){return p.id==after.id;});
@@ -733,6 +735,12 @@ struct Shell {
             }
             selection=action_offset=0;
         }
+        const auto& game=controller.game();
+        if(!victory_acknowledged&&game.competitive_result()&&controller.ready()&&!controller.waiting_for_end_ack()&&
+           !controller.open_transaction()&&!controller.transaction_request()&&modal==Modal::none&&!open_menu&&!rent_evasion_result&&
+           (game.phase()==TurnPhase::finished||(game.solo_playing()&&game.phase()==TurnPhase::awaiting_roll))) {
+            play(retro::Cue::finish,true);show(Modal::victory);
+        }
         refresh_bid();
         if(!debt_screen()) bankruptcy_confirmation.reset();
         if(modal==Modal::transaction&&!controller.open_transaction()) close();
@@ -767,7 +775,7 @@ struct Shell {
         const auto& game=controller.game();
         const auto r=layout.center;
         const float x=r.x+4,y=r.y+4,width=r.w-8;
-        ui.outline(r);ui.text(x,y,"TURN",colors.accent);
+        ui.outline(r);ui.text(x,y,game.solo_playing()?"SOLO PLAY":"TURN",colors.accent);
         const float die=std::min({54.0F,width*0.39F,r.h*0.15F});
         const float gap=8;
         const float dice_left=x+(width-2*die-gap)/2;
@@ -931,7 +939,7 @@ struct Shell {
             label+=item.label;
             if(!item.later.empty()) label+=" ["+std::string(item.later)+"]";
             if(ui.button("menu-item"+std::to_string(row),{left+2,32+static_cast<float>(row)*27,width-4,26},
-                label,true,item.later.empty()?"":"Available in a later checkpoint")) {menu_action(m,row);break;}
+                label,!(m==0&&row==6)|| (controller.game().solo_playing()&&controller.ready()&&controller.game().can_continue_solo()),item.later.empty()?"":"Available in a later checkpoint")) {menu_action(m,row);break;}
         }
     }
     static Money trade_cash(const std::string& value) {
@@ -1262,8 +1270,53 @@ struct Shell {
         }
         if(ui.button("funding-close",{l.right,l.footer,l.half,24},"Close")) close();
     }
+    void answer_victory(bool keep_playing) {
+        try {
+            if(keep_playing) controller.continue_solo();
+            else if(controller.game().solo_playing()) controller.end_solo();
+            victory_acknowledged=true;close();
+            add_log(keep_playing?"Solo play: competitive result preserved":"Game ended");
+        } catch(const std::exception& e) {add_log(e.what());}
+    }
+    void draw_victory() {
+        const auto& game=controller.game();
+        if(!game.competitive_result()) {close();return;}
+        const auto& result=*game.competitive_result();
+        const auto& outcome=result.outcome;
+        const auto area=retro::board_layout(canvas).interior;
+        const SDL_FRect r{area.x+8,area.y+8,area.w-16,area.h-16};
+        const float x=r.x+14,y=r.y+42,width=r.w-28;
+        const auto& colors=ui.colors();
+        ui.dialog(r,outcome.kind==VictoryKind::winner?"VICTORY!":outcome.kind==VictoryKind::shared?"SHARED VICTORY":"GAME RESULT");
+        const auto money=[&](Money value){return game.board().currency()+std::to_string(value);};
+        float line=y;
+        const std::string reason=outcome.reason==VictoryReason::time_limit?"Time limit reached":
+            outcome.reason==VictoryReason::first_bankruptcy?"First bankruptcy":"Competitive game concluded";
+        retro::fit_text(ui,{x,line,width,18},reason,colors.ink);line+=24;
+        for(const auto& seat:result.seats) {
+            if(outcome.winner!=seat.player&&std::find(outcome.shared_winners.begin(),outcome.shared_winners.end(),seat.player)==outcome.shared_winners.end()) continue;
+            if(outcome.kind==VictoryKind::shared) {
+                retro::fit_text(ui,{x,line,width,18},seat.name+": "+money(seat.cash)+" cash / "+money(seat.net_worth)+" net",colors.ink);line+=20;
+            } else {
+                retro::fit_text(ui,{x,line,width,18},seat.name,colors.accent);line+=24;
+                ui.text(x,line,"Final cash",colors.ink);line+=18;
+                retro::fit_text(ui,{x,line,width,20},money(seat.cash),colors.ink);line+=28;
+                ui.text(x,line,"Net worth",colors.ink);line+=18;
+                retro::fit_text(ui,{x,line,width,20},money(seat.net_worth),colors.ink);line+=26;
+            }
+        }
+        if(outcome.kind==VictoryKind::draw) {ui.text(x,line,"No winner.",colors.ink);line+=22;}
+        retro::fit_text(ui,{x,line,width,18},"Competitive moves: "+std::to_string(result.completed_moves),colors.ink);
+        const float footer=r.y+r.h-36,half=(width-8)/2;
+        if(game.can_continue_solo()) {
+            retro::fit_text(ui,{x,footer-25,width,18},"Solo play does not change the competitive result.",colors.ink);
+            if(ui.button("victory-continue",{x,footer,half,26},"Continue Playing")) {answer_victory(true);return;}
+            if(ui.button("victory-end",{x+half+8,footer,half,26},"End Game")) answer_victory(false);
+        } else if(ui.button("victory-end",{x,footer,width,26},"End Game")) answer_victory(false);
+    }
     void draw_modal() {
         if(modal==Modal::none) return;
+        if(modal==Modal::victory) {draw_victory();return;}
         if(modal==Modal::new_game) {
             const auto result=setup.draw(ui,canvas);
             if(result==retro::NewGameScreen::Result::cancel) cancel_setup();
@@ -1301,6 +1354,7 @@ struct Shell {
         case Modal::profiles:return;
         case Modal::substitution:title="Controller substitution";break;
         case Modal::trade_response:return;
+        case Modal::victory:return;
         case Modal::new_game:return;
         case Modal::none:return;
         }
@@ -1323,7 +1377,7 @@ struct Shell {
             if(ui.button("substitute-apply",{x,y+214,252,28},"Apply / queue",!pending_substitution&&controller.game().phase()!=TurnPhase::finished)) {
                 if(!to_ai && controller.game().rules().cheating_enabled &&
                     std::any_of(controller.game().players().begin(),controller.game().players().end(),
-                        [](const auto& p){return p.setup.controller==ControllerKind::human;}))
+                        [](const auto& p){return p.active&&p.setup.controller==ControllerKind::human;}))
                     substitute_status="Rent evasion allows only one human player.";
                 else {
                     pending_substitution=Substitution{id,to_ai?ControllerKind::random_ai:ControllerKind::human,
@@ -2421,6 +2475,29 @@ void card_log_smoke(Shell& shell) {
     shell.restart();
 }
 
+void victory_smoke(Shell& shell) {
+    const auto fixture=[] {
+        GameState g(make_us_board(),{},{{"Loser",ControllerKind::human,{}},{"Winner",ControllerKind::human,{}}},42);
+        g.roll_for_order(static_cast<PlayerId>(1),DiceRoll{5,6});
+        g.roll_for_order(static_cast<PlayerId>(2),DiceRoll{1,2});
+        g.resign(static_cast<PlayerId>(1),true);
+        return g;
+    };
+    shell.controller.replace_game(fixture());shell.clear_presentation("Victory test");
+    shell.tick(0);shell.draw();
+    check(shell.modal==Modal::victory,"Victory dialog not shown");
+    const auto area=retro::board_layout(shell.canvas).interior;
+    SDL_Event click{};click.type=SDL_EVENT_MOUSE_BUTTON_DOWN;click.button.button=SDL_BUTTON_LEFT;
+    click.button.x=area.x+30;click.button.y=area.y+area.h-30;
+    shell.draw(&click);
+    check(shell.controller.game().solo_playing()&&shell.modal==Modal::none,"Continue Playing did not enter solo mode");
+    shell.tick(0);check(shell.modal==Modal::none,"Victory dialog reopened in solo play");
+    shell.menu_action(0,6);shell.draw();
+    check(shell.modal==Modal::victory,"End solo play did not open result");
+    click.button.x=area.x+area.w-30;shell.draw(&click);
+    check(shell.controller.game().phase()==TurnPhase::finished&&shell.modal==Modal::none,"End Game did not finish solo play");
+    shell.restart();
+}
 void setup_smoke(Shell& shell) {
     // Every stable engine rule ID is represented by the setup editor.
     for(const auto& descriptor:rule_catalog()) check(std::any_of(retro::rule_fields().begin(),retro::rule_fields().end(),
@@ -2714,6 +2791,7 @@ int run(bool smoke) {
         auction_debt_smoke(shell);
         card_log_smoke(shell);
         setup_smoke(shell);
+        victory_smoke(shell);
         std::cout<<"SDL3 foundation smoke OK\n";return 0;
     }
     auto last=SDL_GetTicks();

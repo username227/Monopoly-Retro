@@ -309,6 +309,26 @@ struct VictoryState {
     VictoryReason reason{VictoryReason::last_survivor};
     std::vector<PlayerId> shared_winners{};
 };
+// Captured once, at the first settled competitive outcome. The live
+// victory state can later become a draw if the solo player goes bankrupt.
+struct CompetitiveSeatResult {
+    PlayerId player{};
+    std::string name;
+    std::uint64_t human_profile_id{};
+    ControllerKind controller{ControllerKind::human};
+    bool controller_type_changed{},active{};
+    Money cash{},net_worth{};
+    PlayerFinanceStatistics finance;
+    std::optional<std::string> personality_id;
+    std::optional<AiPersonality> personality;
+};
+struct CompetitiveResult {
+    VictoryState outcome;
+    std::uint64_t completed_moves{},elapsed_ms{},audit_entries{};
+    bool exact{true}; // legacy saves may already include solo activity
+    std::vector<CompetitiveSeatResult> seats;
+    std::vector<SquareStatistics> squares;
+};
 struct GameTimer {
     std::uint64_t elapsed_ms{};
     bool paused{};
@@ -443,6 +463,11 @@ public:
     [[nodiscard]] const std::optional<BankruptcyContext>& bankruptcy_context() const noexcept { return bankruptcy_; }
     [[nodiscard]] const std::optional<BankruptcyPreview>& last_bankruptcy() const noexcept { return last_bankruptcy_; }
     [[nodiscard]] const VictoryState& victory() const noexcept { return victory_; }
+    [[nodiscard]] const std::optional<CompetitiveResult>& competitive_result() const noexcept { return competitive_result_; }
+    [[nodiscard]] bool can_continue_solo() const noexcept;
+    [[nodiscard]] bool solo_playing() const noexcept;
+    void continue_solo();
+    void end_solo();
     [[nodiscard]] const GameTimer& timer() const noexcept { return timer_; }
     // The host supplies monotonic elapsed milliseconds; no wall clock or RNG is
     // read by the engine. Paused, setup and finished time does not accrue.
@@ -596,6 +621,8 @@ private:
     std::optional<BankruptcyPreview> last_bankruptcy_;
     std::vector<JailReleaseCard> returned_jail_cards_;
     VictoryState victory_;
+    std::optional<CompetitiveResult> competitive_result_;
+    void capture_competitive_result(bool exact=true);
     GameTimer timer_;
     bool check_alternative_victory();
     [[nodiscard]] CashObligation new_obligation(PlayerId payer, std::optional<PlayerId> recipient,
