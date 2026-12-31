@@ -81,6 +81,7 @@ struct Event {
     std::optional<TravelPath> path;
     std::optional<RentPayment> rent_payment;
     std::optional<DebtSettlement> tax_payment; // actual settlement, never a pre-choice quote
+    std::optional<TradePreview> ai_trade_completed{}; // settled AI-to-AI terms, not a pending offer
 };
 
 [[nodiscard]] std::optional<GoCredit> go_credit(const Event& event) noexcept;

@@ -111,7 +111,7 @@ const std::array<Menu,7> menus{{
 #endif
     }}
 }};
-enum class Modal { startup,save_browser,save_confirm,unsaved,none,display,sound,animation,pacing,shortcuts,help,about,notice,portfolio,new_game,current_rules,edit_rules,transaction,trade_response,profiles,substitution,victory,current_statistics,historical_statistics,game_history,advanced,ai_configuration,cheating_help,resign };
+enum class Modal { startup,save_browser,save_confirm,unsaved,none,display,sound,animation,pacing,shortcuts,help,about,notice,portfolio,new_game,current_rules,edit_rules,transaction,trade_response,trade_receipt,profiles,substitution,victory,current_statistics,historical_statistics,game_history,advanced,ai_configuration,cheating_help,resign };
 enum class FileAction { new_game,quit,load,quick_load,continue_game,save,save_as,quick_save };
 // Trade windows occupy only the white board interior, including at the
 // minimum logical canvas. Keep the editing and reviewing controls aligned.
@@ -211,6 +211,8 @@ struct Shell {
     std::string trade_offer_cash{"0"},trade_request_cash{"0"},trade_status;
     TradeTerms trade_draft{};
     std::optional<TradePreview> trade_preview;
+    struct TradeReceipt {TradePreview preview;std::vector<PropertyView> before;};
+    std::optional<TradeReceipt> trade_receipt;
     std::optional<std::uint64_t> shown_trade;
     std::optional<std::uint64_t> explained_trade;
     std::string trade_explanation;
@@ -260,6 +262,7 @@ struct Shell {
     void set_fullscreen() {set_fullscreen(!fullscreen_active());}
     void show(Modal m) {
         if(modal==Modal::transaction&&m!=Modal::transaction) controller.close_transaction();
+        if(m!=Modal::trade_receipt) trade_receipt.reset();
         modal=m;open_menu.reset();menu_key=false;capture=false;ui.reset_focus();help_offset=0;
     }
     void close() {
@@ -437,6 +440,7 @@ struct Shell {
     void toggle_fast_mode() {
         controller.set_fast_mode(!controller.fast_mode());
         if(controller.fast_mode()) {
+            if(modal==Modal::trade_receipt) close();
             bill.reset();go_bill.reset();pending_jail_sound.reset();
             if(!controller.waiting_for_card_ack()) card_view.reset();
         }
@@ -642,6 +646,9 @@ struct Shell {
             return true;
         }
         if(matches(Command::fullscreen)) {set_fullscreen();return true;}
+        if(modal==Modal::trade_receipt&&(matches(Command::advance)||e.key==SDLK_SPACE||e.key==SDLK_RETURN)) {
+            close();return true;
+        }
         if(modal==Modal::transaction && financial_mode && (e.mod&(SDL_KMOD_CTRL|SDL_KMOD_ALT|SDL_KMOD_GUI))==0) {
             std::optional<std::size_t> index;
             if(e.key>=SDLK_A&&e.key<=SDLK_Z) index=static_cast<std::size_t>(e.key-SDLK_A);
@@ -890,7 +897,30 @@ struct Shell {
                 else {selected_space=event->movement->position;detail_offset=0;}
                 entry+=" -> "+controller.game().board().by_id(event->movement->position).name;
             }
-            if(event->trade_reason&&event->actor) {
+            if(event->ai_trade_completed) {
+                 const auto& preview=*event->ai_trade_completed;
+                 const auto& terms=preview.terms;
+                 const auto& game=controller.game();
+                 const auto summarize=[&](const TradeBundle& bundle) {
+                     std::string result;
+                     const auto append=[&](std::string value){if(!result.empty()) result+=", ";result+=value;};
+                     for(auto id:bundle.deeds) append(game.board().by_id(id).name);
+                     for(const auto& card:bundle.jail_cards) append(card_label(card));
+                     if(bundle.cash>0) append(game.board().currency()+std::to_string(bundle.cash)+" cash");
+                     return result.empty()?std::string("nothing"):result;
+                 };
+                 event_log("Trade completed: "+game.player(terms.proposer).setup.name+" gives "+summarize(terms.offered));
+                 event_log(game.player(terms.recipient).setup.name+" gives "+summarize(terms.requested));
+                 const bool human_observer=std::any_of(game.players().begin(),game.players().end(),
+                     [](const auto& p){return p.setup.controller==ControllerKind::human;});
+                 if(human_observer&&!controller.fast_mode()&&modal==Modal::none) {
+                     reset_trade_draft();
+                     trade_receipt=TradeReceipt{preview,event->before.properties};
+                     show(Modal::trade_receipt);
+                     ui.set_focus("trade-receipt-continue");
+                 }
+             }
+             if(event->trade_reason&&event->actor) {
                 const auto& player=controller.game().player(*event->actor);
                 const bool terse=player.personality&&player.personality->difficulty==AiDifficulty::hard;
                 std::string reason;
@@ -1312,6 +1342,8 @@ struct Shell {
     void draw_trade() {
         const auto& game=controller.game();
         const bool response=modal==Modal::trade_response;
+        const bool receipt=modal==Modal::trade_receipt;
+        if(receipt&&!trade_receipt) {close();return;}
         if(response&&(!incoming_trade()||shown_trade!=game.pending_trade()->id)) {close();return;}
         const TradeLayout layout(canvas);
         const auto r=layout.rect;
@@ -1324,9 +1356,9 @@ struct Shell {
             retro::fit_text(ui,{box.x+4,box.y+2,box.w-8,box.h-4},label,enabled?colors.ink:colors.muted,true);
             return pressed;
         };
-        ui.dialog(r,read_only?"Incoming trade - round "+std::to_string(game.pending_trade()->round):
+        ui.dialog(r,receipt?"Trade completed":read_only?"Incoming trade - round "+std::to_string(game.pending_trade()->round):
             counter_draft?"Counteroffer - edit the existing terms":"Trade editor");
-        if(!response) {
+        if(!response&&!receipt) {
             const auto actors=controller.transaction_actors(TransactionKind::trade);
             if(actors.empty()) {close();return;}
             transaction_actor=std::min(transaction_actor,actors.size()-1);
@@ -1352,7 +1384,7 @@ struct Shell {
                 trade_preview.reset();
             }
         }
-        const TradePreview* preview=read_only?&game.pending_trade()->preview:
+        const TradePreview* preview=receipt?&trade_receipt->preview:read_only?&game.pending_trade()->preview:
             trade_preview?&*trade_preview:nullptr;
         if(preview) {
             const auto& terms=preview->terms;
@@ -1361,7 +1393,13 @@ struct Shell {
                 std::vector<std::string> lines;
                 for(const auto id:bundle.deeds) {
                     auto name=game.board().by_id(id).name;
-                    if(game.property(id).mortgage_principal) name+=" [M]";
+                    const auto mortgaged=[&] {
+                        if(!receipt) return game.property(id).mortgage_principal.has_value();
+                        const auto& before=trade_receipt->before;
+                        const auto it=std::find_if(before.begin(),before.end(),[&](const auto& p){return p.space==id;});
+                        return it!=before.end()&&it->mortgaged;
+                    };
+                    if(mortgaged()) name+=" [M]";
                     lines.push_back(std::move(name));
                 }
                 for(const auto& card:bundle.jail_cards) lines.push_back(card_label(card));
@@ -1380,17 +1418,22 @@ struct Shell {
                     if(!mortgage.redeemed) lines.push_back("Principal: "+money(mortgage.principal)+"; interest: "+money(mortgage.locked_interest));
                 }
                 for(const auto& change:preview->development) {
-                    const auto& property=game.property(change.space);
+                    auto owner=game.property(change.space).owner;
+                    if(receipt) {
+                        const auto& before=trade_receipt->before;
+                        const auto it=std::find_if(before.begin(),before.end(),[&](const auto& p){return p.space==change.space;});
+                        if(it!=before.end()) owner=it->owner;
+                    }
                     const auto& receives=account.player==terms.proposer?terms.requested.deeds:terms.offered.deeds;
                     const auto& gives=account.player==terms.proposer?terms.offered.deeds:terms.requested.deeds;
                     if(std::find(receives.begin(),receives.end(),change.space)==receives.end()&&
-                        (property.owner!=account.player||std::find(gives.begin(),gives.end(),change.space)!=gives.end())) continue;
+                        (owner!=account.player||std::find(gives.begin(),gives.end(),change.space)!=gives.end())) continue;
                     lines.push_back(game.board().by_id(change.space).name+" improvements: "+
                         std::to_string(change.before.size())+" -> "+std::to_string(change.after.size()));
                 }
                 return lines;
             };
-            const float top=response?y:y+24;
+            const float top=(response||receipt)?y:y+24;
             retro::fit_text(ui,{x,top,half,17},game.player(terms.proposer).setup.name+" gives",colors.accent);
             retro::fit_text(ui,{right,top,half,17},game.player(terms.recipient).setup.name+" gives",colors.accent);
             const auto offered=offer_lines(terms.offered),requested=offer_lines(terms.requested);
@@ -1470,6 +1513,10 @@ struct Shell {
             };
             draw_side(x,trade_draft.proposer,trade_draft.offered,trade_offer_cash,trade_offered,trade_offer_offset,"offer");
             draw_side(right,trade_draft.recipient,trade_draft.requested,trade_request_cash,trade_requested,trade_request_offset,"request");
+        }
+        if(receipt) {
+            if(button("trade-receipt-continue",{x,footer,width,24},"Continue (Space)")) close();
+            return;
         }
         const float button_width=(width-15)/4;
         const auto status=trade_status.empty()?(preview?"Review both sides and transfer costs.":"Double-click or add/remove assets; then review."):trade_status;
@@ -2280,7 +2327,7 @@ struct Shell {
             if(setup.draw(ui,canvas)==retro::NewGameScreen::Result::cancel) close();
             return;
         }
-        if(modal==Modal::trade_response||(modal==Modal::transaction&&controller.open_transaction()==TransactionKind::trade)) {
+        if(modal==Modal::trade_response||modal==Modal::trade_receipt||(modal==Modal::transaction&&controller.open_transaction()==TransactionKind::trade)) {
             draw_trade();return;
         }
         if(modal==Modal::transaction&&finance_screen()&&controller.open_transaction()) {
@@ -2307,7 +2354,7 @@ struct Shell {
         case Modal::transaction:title="Transaction window";break;
         case Modal::profiles:return;
         case Modal::substitution:title="Controller substitution";break;
-        case Modal::trade_response:return;
+        case Modal::trade_response:case Modal::trade_receipt:return;
         case Modal::victory:case Modal::current_statistics:case Modal::historical_statistics:case Modal::game_history:return;
         case Modal::new_game:return;
         case Modal::startup:case Modal::save_browser:case Modal::save_confirm:case Modal::unsaved:case Modal::none:return;
@@ -3367,6 +3414,49 @@ void trade_smoke(Shell& shell) {
     shell.restart();
 }
 
+void ai_trade_receipt_smoke(Shell& shell) {
+    const auto a=static_cast<PlayerId>(1),b=static_cast<PlayerId>(2),c=static_cast<PlayerId>(3);
+    SetupRules rules;rules.auctions_enabled=false;
+    GameState game(make_us_board(),rules,{{"Alice",ControllerKind::human,{}},{"Bob",ControllerKind::human,{}},
+        {"Observer",ControllerKind::human,{}}},42);
+    game.enable_transaction_windows();
+    game.roll_for_order(a,DiceRoll{5,6});game.roll_for_order(b,DiceRoll{3,4});game.roll_for_order(c,DiceRoll{1,2});
+    game.roll_movement(a,DiceRoll{1,2});game.purchase_landing(a,game.preview_purchase(a));
+    while(game.phase()==TurnPhase::awaiting_turn_end||game.phase()==TurnPhase::between_turns)
+        game.continue_turn(*game.current_player());
+    game.substitute_controller(a,ControllerKind::random_ai,AiDifficulty::normal);
+    game.substitute_controller(b,ControllerKind::random_ai,AiDifficulty::normal);
+    const auto deed=game.board().at_position(3).id;
+    const TradeTerms terms{a,b,{100,{deed},{}},{1,{},{}},{}};
+    const auto quote=game.preview_trade(terms);
+    game.propose_trade(terms,quote);
+    shell.controller.set_preferences({Speed::very_fast,false,false,0});
+    shell.controller.set_fast_mode(false);
+    shell.controller.replace_game(game);shell.clear_presentation("AI trade receipt");
+    shell.tick(0);
+    check(shell.modal==Modal::trade_receipt&&shell.trade_receipt&&shell.trade_receipt->preview==quote,
+        "Completed AI trade receipt missing or incorrect");
+    check(!shell.controller.game().pending_trade()&&shell.controller.game().property(deed).owner==b,
+        "Receipt shown before trade settlement");
+    check(std::any_of(shell.game_log.begin(),shell.game_log.end(),[](const auto& line){
+        return line.find("Trade completed: Alice gives")!=std::string::npos;
+    }),"AI trade details missing from log");
+    const auto settled=serialize_game(shell.controller.game());
+    shell.draw();shell.tick(100000);
+    check(serialize_game(shell.controller.game())==settled,"Game advanced during AI trade receipt");
+    SDL_KeyboardEvent key{};key.key=SDLK_SPACE;
+    check(shell.keyboard(key)&&shell.modal==Modal::none&&!shell.trade_receipt&&
+        serialize_game(shell.controller.game())==settled,"Receipt acknowledgment advanced engine");
+    shell.controller.replace_game(game);shell.clear_presentation("Fast AI trade receipt");
+    shell.controller.set_fast_mode(true);shell.tick(0);
+    check(shell.modal==Modal::none&&!shell.trade_receipt&&shell.controller.game().property(deed).owner==b&&
+        std::any_of(shell.game_log.begin(),shell.game_log.end(),[](const auto& line){
+            return line.find("Trade completed: Alice gives")!=std::string::npos;
+        }),"Fast Mode interrupted or hid AI trade log");
+    shell.controller.set_fast_mode(false);
+    shell.restart();
+}
+
 void auction_debt_smoke(Shell& shell) {
     const auto a=static_cast<PlayerId>(1),b=static_cast<PlayerId>(2);
     SetupRules rules;rules.advanced_controls_enabled=true;rules.income_tax_mode=IncomeTaxMode::flat;
@@ -4280,6 +4370,7 @@ int run(bool smoke) {
         cheating_smoke(shell);
         financial_smoke(shell);
         trade_smoke(shell);
+        ai_trade_receipt_smoke(shell);
         auction_debt_smoke(shell);
         card_log_smoke(shell);
         setup_smoke(shell);

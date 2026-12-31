@@ -617,10 +617,17 @@ void Controller::update(std::uint64_t elapsed_ms,bool hold_pre_roll) {
         }
         return;
     }
+    std::optional<TradePreview> trade;
+    if(const auto& pending=game_.pending_trade();pending&&
+       game_.player(pending->preview.terms.proposer).setup.controller!=ControllerKind::human&&
+       game_.player(pending->preview.terms.recipient).setup.controller!=ControllerKind::human)
+        trade=pending->preview;
     AiStepPresentation details;
-    if (const auto action = step_ai(game_, &details))
+    if (const auto action = step_ai(game_, &details)) {
         record(before, context->actor, action->kind, details, auction_phase(context->phase),
             auction_phase(context->phase)?action->amount:std::nullopt);
+        if(action->kind==D::trade_accept) events_.back().ai_trade_completed=std::move(trade);
+    }
 }
 
 std::optional<Event> Controller::take_event() {
