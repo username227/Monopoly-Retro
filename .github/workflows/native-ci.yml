@@ -241,12 +241,27 @@ jobs:
           name: Monopoly-Retro-ubuntu-24.04-amd64
           path: artifacts/*.deb
           if-no-files-found: error
-      - name: Upload Windows Release
+      - name: Build and test Windows portable ZIP
+        if: runner.os == 'Windows' && matrix.configuration == 'Release'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = "$PWD/artifacts/Monopoly-Retro-Windows-Portable-x64.zip"
+          Compress-Archive -Path "$PWD/package-root/bin/*" -DestinationPath $zip -CompressionLevel Optimal
+          $extract = Join-Path $env:RUNNER_TEMP 'Monopoly Retro portable ZIP test'
+          Expand-Archive -Path $zip -DestinationPath $extract
+          & "$extract/monopoly.exe" --version
+          if ($LASTEXITCODE -ne 0) { throw 'Portable CLI smoke failed' }
+          $env:SDL_VIDEODRIVER = 'dummy'
+          $env:SDL_AUDIODRIVER = 'dummy'
+          $smoke = Start-Process "$extract/monopoly-gui.exe" -ArgumentList '--smoke-test' -Wait -PassThru
+          if ($smoke.ExitCode -ne 0) { throw 'Portable GUI smoke failed' }
+      - name: Upload Windows portable ZIP
         if: runner.os == 'Windows' && matrix.configuration == 'Release'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: Monopoly-Retro-windows-x64
-          path: package-root/bin/
+          name: Monopoly-Retro-windows-x64-portable
+          path: artifacts/Monopoly-Retro-Windows-Portable-x64.zip
           if-no-files-found: error
       - name: Upload Windows installer
         if: runner.os == 'Windows' && matrix.configuration == 'Release'
@@ -366,4 +381,24 @@ jobs:
         with:
           name: Monopoly-Retro-arch-linux-x86_64
           path: artifacts/*.pkg.tar.zst
+          if-no-files-found: error
+
+  release-artifacts:
+    needs: [build-and-test, ubuntu-additional, ubuntu-package-compatibility, debian-release, arch-linux]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: Monopoly-Retro-*
+          path: release-input
+          merge-multiple: false
+      - name: Collect and verify release files
+        run: bash ci/collect-release-artifacts.sh release-input release-files
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: Monopoly-Retro-release-artifacts
+          path: release-files/
           if-no-files-found: error

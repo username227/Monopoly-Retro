@@ -107,8 +107,9 @@ Visit the [Releases page](https://github.com/username227/Monopoly-Retro/releases
 
 | Platform | Installation |
 |---|---|
-| Windows | Graphical installer |
+| Windows | Graphical installer or portable ZIP |
 | Arch Linux | Native package or PKGBUILD |
+| Debian 12 / 13 | DEB package |
 | Ubuntu 22.04 LTS | DEB package |
 | Ubuntu 24.04 LTS | DEB package |
 | Ubuntu 26.04 LTS | DEB package |
@@ -117,7 +118,9 @@ Visit the [Releases page](https://github.com/username227/Monopoly-Retro/releases
 
 Download and run the Windows installer.
 
-The installer creates a Start Menu entry and optionally a desktop shortcut. The Windows version also includes an integrated update mechanism.
+The installer creates a Start Menu entry and optionally a desktop shortcut. The installed Windows version also includes an integrated update mechanism.
+
+Alternatively, extract `Monopoly-Retro-Windows-Portable-x64.zip` and launch `monopoly-gui.exe`. No installation is required. The ZIP build uses the normal Windows user-data directory for saves and settings and must be updated manually.
 
 ### Arch Linux
 
@@ -129,9 +132,9 @@ sudo pacman -U monopoly-retro-*.pkg.tar.zst
 
 Arch users can also build the application using the supplied PKGBUILD.
 
-### Ubuntu
+### Debian and Ubuntu
 
-Download the appropriate package for your Ubuntu version and install it:
+Download the appropriate package for your distribution and install it:
 
 ```bash
 sudo apt install ./monopoly-retro_*.deb
@@ -214,6 +217,7 @@ Continuous integration includes:
 
 - Arch Linux Debug and Release builds.
 - Ubuntu 22.04, 24.04 and 26.04.
+- Debian 12 builds and clean installation tests on Debian 12 and 13.
 - Windows Release builds.
 - Installer and package validation.
 - Cross-version Ubuntu package compatibility testing.
