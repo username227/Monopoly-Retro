@@ -55,7 +55,7 @@ Money group_value(const TradeGroupFacts& g,const AiPersonality& p,const Advanced
     Money base=percent(g.price,w);
     const auto tuning=detail::strategy(p.difficulty,s.stupid);
     Money premium=0;
-    if(complete(g)) premium=percent(base,tuning.trade_complete+(g.group==GroupId::railroad?tuning.trade_railroad:0U));
+    if(complete(g)) premium=percent(base,tuning.trade_complete);
     else if(g.owned>1) premium=percent(base,tuning.trade_partial);
     // Actual group-wide potential rent plus tracked capital basis. In
     // particular, do not conceal a redistribution rent loss behind a face cap.
@@ -125,6 +125,59 @@ Money bargaining_margin(const TradeQuote& q,const AiPersonality& p,const Advance
     const auto rate=tuning.counter_margin+reluctance;
     const auto initial=std::max(Money{1},percent(q.negotiation_value,rate));
     return q.negotiation_round>=3U?std::max(Money{1},initial/2):initial;
+}
+
+// A completed street group offers a different strategic opportunity from
+// passive railroad/utility rent: immediately fundable construction.
+bool productive_completion(const TradeSideFacts& side) {
+    for(std::size_t i=0;i<side.before.groups.size();++i) {
+        const auto& after=side.after.groups[i];
+        if(!complete(side.before.groups[i]) && complete(after) &&
+           after.group!=GroupId::railroad && after.group!=GroupId::utility &&
+           after.affordable_development_gain>0) return true;
+    }
+    return false;
+}
+
+// Initiative is more selective than responding to a genuine offer. Consider
+// what the player could acquire at face value by continuing ordinary play,
+// using only public unowned deeds and cash above the player's reserve.
+bool worth_initiating(const TradeQuote& q, const TradeEvaluation& own,
+                      const TradeEvaluation& peer, const TradeOpportunity& market) {
+    if(q.action.kind!=D::trade_propose || own.debt_funded) return true;
+    const auto& us=q.actor;
+    const auto& them=q.peer;
+    const bool completion=productive_completion(us);
+    bool blocked_progress=false;
+    const auto capital=std::max(Money{0},us.before.cash-us.before.reserve);
+    for(std::size_t i=0;i<us.before.groups.size();++i) {
+        const auto& before=us.before.groups[i];const auto& after=us.after.groups[i];
+        if(after.owned<=before.owned || (before.owned==0 && !complete(after))) continue;
+        // If buying an unowned deed can advance this same group while
+        // preserving reserves, retain that option rather than initiating a
+        // speculative exchange. A complete group cannot have this alternative.
+        const auto& bank_price=market.cheapest_bank_deed[i];
+        if(complete(after) || !bank_price || *bank_price>capital) blocked_progress=true;
+    }
+    const auto shortage=shortfall(us.before.cash,us.before.reserve);
+    const auto improvement=shortage-shortfall(us.after.cash,us.after.reserve);
+    try {
+        const auto relief=shortage>0 && improvement>=
+            std::min(shortage,std::max(Money{1},percent(q.negotiation_value,25)));
+        if(!completion && !blocked_progress && !relief) return false;
+        const bool reciprocal=completion && productive_completion(them);
+        // When many deeds remain, acquiring them without giving a rival
+        // assets is valuable. Only reciprocal fundable street completions
+        // bypass the market premium; passive rent sets do not.
+        const auto supply=static_cast<Money>(std::min(100U,market.bank_owned_deed_percent));
+        const auto availability=supply*supply;
+        const Money own_premium=reciprocal?0:((completion?12:relief?6:20)*availability)/10000;
+        const Money peer_premium=reciprocal?0:((relief?4:8)*availability)/10000;
+        const Money own_rate=(completion?3:relief?8:15)+own_premium;
+        const Money peer_rate=(reciprocal?2:completion?4:8)+peer_premium;
+        return own.margin>=std::max(Money{1},percent(q.negotiation_value,own_rate)) &&
+            peer.margin>=std::max(Money{1},percent(q.negotiation_value,peer_rate));
+    } catch(const std::overflow_error&) { return false; }
 }
 
 TradeEvaluation score(const TradeQuote& q,const AiPersonality& p,const AdvancedPlayerSettings& s,bool peer) {
@@ -472,6 +525,7 @@ struct Search {
         if(attempts>=limit() ||
             std::find(seen.begin(),seen.end(),terms)!=seen.end()) return std::nullopt;
         if(kind==D::trade_counter && same_economics(terms,game.pending_trade()->preview.terms)) return std::nullopt;
+        if(kind==D::trade_propose && game.repeats_rejected_ai_trade(terms)) return std::nullopt;
         seen.push_back(terms);++attempts;
         const auto q=TradeQuoteAdapter::quote(game,actor,std::move(terms),kind,before,peer_before);
         if(!q) return std::nullopt;
@@ -570,6 +624,20 @@ std::optional<TradeOpportunity> trade_opportunity(const GameState& g) {
     if(!transaction_boundary(phase) && phase!=P::awaiting_debt && phase!=P::awaiting_jail_fine &&
        phase!=P::awaiting_trade) return std::nullopt;
     TradeOpportunity result{*context,{}};
+    unsigned deeds=0, bank_owned=0;
+    for(const auto& space:g.board().spaces()) {
+        if(!space.deed) continue;
+        ++deeds;
+        if(!g.property(space.id).owner) {
+            ++bank_owned;
+            if(supported_group(space.deed->group)) {
+                auto& price=result.cheapest_bank_deed[index(space.deed->group)];
+                if(!price || space.deed->price<*price) price=space.deed->price;
+            }
+        }
+    }
+    if(deeds!=0U) result.bank_owned_deed_percent=static_cast<unsigned>(
+        100ULL*bank_owned/deeds);
     // The public quote schema has ten canonical group slots. Some custom
     // board definitions admit different numeric group IDs; conservatively
     // decline automated trades there instead of indexing outside that schema.
@@ -639,7 +707,7 @@ std::optional<DecisionAction> RuleBasedTradePolicy::choose_with_trade(const AiPe
         // Estimate counterpart from public assets/reserve, never their real
         // personality or settings. They remain free to reject or counter.
         const auto other=score(q,neutral,neutral_settings,true);
-        if(!other.acceptable) continue;
+        if(!other.acceptable || !worth_initiating(q,own,other,op)) continue;
         if(!best || own.debt_funded>best_score.debt_funded ||
             (own.debt_funded==best_score.debt_funded && own.margin>best_score.margin)) {
             best=&q;best_score=own;
@@ -649,12 +717,31 @@ std::optional<DecisionAction> RuleBasedTradePolicy::choose_with_trade(const AiPe
     if(context.phase==P::awaiting_trade) return DecisionAction{D::trade_reject};
     return std::nullopt;
 }
-std::optional<DecisionAction> step_ai_trade(GameState& g) {
+std::optional<DecisionAction> step_ai_trade(GameState& g,std::optional<TradeReason>* reason) {
+    if(reason) reason->reset();
     const auto context=decision_context(g);
     if(!context || g.player(context->actor).setup.controller==ControllerKind::human) return std::nullopt;
-    const auto action=choose_ai_action(g,RuleBasedTradePolicy{});
-    if(!action) return std::nullopt;
+    const auto opportunity=trade_opportunity(g);
+    if(!opportunity) return std::nullopt;
     const auto actor=context->actor;
+    const auto& seat=g.player(actor);
+    const auto actions=trade_actions(*opportunity);
+    const auto action=RuleBasedTradePolicy{}.choose_with_trade(*seat.personality,seat.advanced,*context,actions,*opportunity);
+    if(!action) return std::nullopt;
+    if(std::find(actions.begin(),actions.end(),*action)==actions.end())
+        throw std::logic_error("AI policy selected an unavailable trade action");
+    if(reason && context->phase==P::awaiting_trade) {
+        const auto incoming=std::find_if(opportunity->quotes.begin(),opportunity->quotes.end(),
+            [](const auto& quote){return quote.action.kind==D::trade_accept;});
+        *reason=TradeReason::unavailable;
+        if(incoming!=opportunity->quotes.end()) {
+            const auto evaluation=evaluate_trade(*incoming,*seat.personality,seat.advanced);
+            if(action->kind==D::trade_accept)
+                *reason=evaluation.debt_funded?TradeReason::funds_debt:
+                    newly_completed(incoming->actor)>0?TradeReason::completes_group:TradeReason::acceptable;
+            else *reason=evaluation.development_shortfall>0?TradeReason::development_capital:TradeReason::unacceptable;
+        }
+    }
     switch(action->kind) {
     case D::trade_propose:
         g.propose_ai_trade(*action->trade_terms,g.preview_trade(*action->trade_terms));break;

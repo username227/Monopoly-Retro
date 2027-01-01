@@ -219,6 +219,8 @@ TEST_CASE("Timed victory may finish early with a sole survivor and cannot enable
     auto g=fresh(r,false); order(g);
     CHECK_THROWS_AS(g.advanced_set_keep_going(true),std::logic_error);
     g.resign(a,true);
+    CHECK_FALSE(g.can_continue_solo());
+    CHECK_THROWS_AS(g.continue_solo(),std::logic_error);
     CHECK(g.phase()==TurnPhase::finished);
     CHECK(g.victory().winner==b);
     CHECK(g.victory().reason==VictoryReason::last_survivor);
@@ -258,4 +260,80 @@ TEST_CASE("Timer expiry waits for an anti-stalemate decision", "[victory][timer]
     CHECK(restored.victory().kind==VictoryKind::shared);
     CHECK(restored.victory().reason==VictoryReason::time_limit);
     (void)copy(restored);
+}
+
+TEST_CASE("Ordinary winner can continue alone without changing the competitive result","[victory][solo][save]") {
+    SetupRules r;
+    r.free_parking_fixed_reward=5000;
+    auto g=fresh(r,false);
+    g.enable_transaction_windows();
+    order(g);
+    g.resign(a,true);
+    REQUIRE(g.competitive_result());
+    CHECK(g.phase()==TurnPhase::finished);
+    CHECK(g.can_continue_solo());
+    CHECK_FALSE(g.solo_playing());
+    CHECK_FALSE(g.rules().advanced_controls_enabled);
+    const auto frozen=g.competitive_result()->seats[1];
+    auto restored=copy(g);
+    restored.continue_solo();
+    CHECK(restored.solo_playing());
+    CHECK(restored.current_player()==b);
+    park(restored,b);
+    CHECK(restored.current_player()==b);
+    CHECK(restored.player(b).cash==frozen.cash+5000);
+    CHECK(restored.competitive_result()->seats[1].cash==frozen.cash);
+    CHECK(restored.competitive_result()->seats[1].net_worth==frozen.net_worth);
+    CHECK(restored.competitive_result()->completed_moves==0);
+    CHECK_FALSE(restored.player(a).active);
+    if(restored.phase()==TurnPhase::between_turns) restored.continue_turn(b);
+    restored.substitute_controller(b,ControllerKind::random_ai,AiDifficulty::hard);
+    CHECK(restored.competitive_result()->seats[1].controller==ControllerKind::human);
+    restored=copy(restored);
+    restored.substitute_controller(b,ControllerKind::human,AiDifficulty::normal);
+    restored.end_solo();
+    CHECK(restored.phase()==TurnPhase::finished);
+    CHECK_FALSE(restored.solo_playing());
+    CHECK(restored.victory().winner==b);
+    CHECK(restored.competitive_result()->seats[1].cash==frozen.cash);
+    (void)copy(restored);
+}
+
+TEST_CASE("Solo elimination cannot erase the original competitive winner","[victory][solo][save]") {
+    auto g=fresh({},false);
+    order(g);
+    g.resign(a,true);
+    g.continue_solo();
+    g.resign(b,true);
+    CHECK(g.victory().kind==VictoryKind::draw);
+    CHECK(g.phase()==TurnPhase::finished);
+    CHECK_FALSE(g.can_continue_solo());
+    CHECK(g.competitive_result()->outcome.winner==b);
+    CHECK(g.competitive_result()->seats[1].active);
+    (void)copy(g);
+}
+
+TEST_CASE("Solo play retains the normal property economy and exceeds ten thousand moves","[victory][solo]") {
+    SetupRules r; r.free_parking_fixed_reward=5000;
+    auto g=fresh(r,false);order(g);g.resign(a,true);g.continue_solo();
+    g.roll_movement(b,DiceRoll{1,2});g.purchase_landing(b,g.preview_purchase(b));
+    g.mortgage(b,at(3));g.redeem(b,at(3));
+    g.roll_movement(b,DiceRoll{18,20});g.purchase_landing(b,g.preview_purchase(b));
+    g.build(b,at(3),g.preview_build(b,at(3)));
+    g.sell(b,at(3),g.preview_sell(b,at(3)));
+    CHECK(g.property(at(1)).owner==b);
+    CHECK(g.property(at(3)).owner==b);
+    g.roll_movement(b,DiceRoll{9,10});g.resolve_no_action_landing(b);
+    const auto cash=g.player(b).cash;
+    for(unsigned i=0;i<5001;++i) {
+        park(g,b); // parking to GO
+        park(g,b); // GO to parking
+    }
+    CHECK(g.completed_moves()>10000U);
+    CHECK(g.player(b).cash>=cash+25005000);
+    CHECK(g.current_player()==b);
+    CHECK(g.solo_playing());
+    CHECK(g.competitive_result()->seats[1].cash==1500);
+    CHECK(g.competitive_result()->completed_moves==0U);
+    (void)copy(g);
 }

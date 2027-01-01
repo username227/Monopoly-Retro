@@ -176,6 +176,7 @@ void GameState::advance_auction(PlayerId after) {
     }
     if (a.leader) {
         acquire_deed(*a.leader, a.space, a.high_bid);
+        increment_stat_counter(mutable_player(*a.leader).activity.auctions_won);
     }
     auction_.reset();
     if (bankruptcy_) {
@@ -200,6 +201,7 @@ void GameState::bid(PlayerId id, Money amount, std::optional<AcquisitionPreview>
         throw std::logic_error("Current acquisition preview must be confirmed");
     }
     auto next = *this;
+    increment_stat_counter(next.mutable_player(id).activity.auction_bids);
     next.auction_->leader = id;
     next.auction_->high_bid = amount;
     next.advance_auction(id);
@@ -251,50 +253,69 @@ Money GameState::calculate_rent(SpaceId space, std::uint32_t dice_total) const {
     return multiply_nonnegative(static_cast<Money>(dice_total), utility.dice_multiplier.at(owned_count - 1));
 }
 
+Money GameState::owned_landing_rent(PlayerId id,std::optional<DiceRoll> forced_utility) {
+    const auto& space=landed_deed(id);
+    const auto& deed=property(space.id);
+    if(!deed.owner) throw std::logic_error("Unowned deed requires purchase or decline");
+    const bool eligible=deed.owner!=id&&!deed.mortgage_principal&&
+        (rules_.jailed_receive_rent||!player(*deed.owner).jailed);
+    const bool fresh=eligible&&space.kind==SpaceKind::utility&&
+        (rules_.utility_roll_mode==UtilityRollMode::fresh||pending_landing_->card_rent_multiplier!=0);
+    if(forced_utility&&!fresh) throw std::logic_error("No supplementary utility roll required");
+    if(!eligible) return 0;
+    const auto multiplier=pending_landing_->card_rent_multiplier;
+    auto total=pending_landing_->dice.total()+speed_rent_bonus();
+    if(fresh) {
+        auto roll=take_roll(forced_utility);
+        if(!forced_utility) roll=select_lucky_utility(id,space.id,multiplier,roll);
+        total=roll.total();
+    }
+    auto amount=calculate_rent(space.id,total);
+    if(multiplier!=0)
+        amount=space.kind==SpaceKind::utility?multiply_nonnegative(static_cast<Money>(total),multiplier):
+            multiply_nonnegative(amount,multiplier);
+    return amount;
+}
+
+void GameState::begin_rent_decision(PlayerId id) {
+    if(pending_rent_decision_||!can_attempt_rent_cheat(id))
+        throw std::logic_error("Human rent decision unavailable");
+    auto next=*this;
+    const auto amount=next.owned_landing_rent(id,std::nullopt);
+    if(amount>0) {
+        const auto owner=next.property(next.pending_landing_->space).owner;
+        next.pending_rent_decision_=PendingRentChallenge{next.new_obligation(id,owner,amount,PaymentCause::rent),0};
+    } else next.finish_move(next.pending_landing_->extra_roll);
+    *this=std::move(next);
+}
+
 std::optional<CashObligation> GameState::resolve_owned_landing(PlayerId id,
                                                                 std::optional<DiceRoll> forced_utility, bool deliberate_human_cheat) {
-    if (deliberate_human_cheat && !can_attempt_rent_cheat(id))
+    if(deliberate_human_cheat&&!can_attempt_rent_cheat(id))
         throw std::logic_error("Human rent evasion is not available");
-    const auto& space = landed_deed(id);
-    const auto& deed = property(space.id);
-    if (!deed.owner) {
-        throw std::logic_error("Unowned deed requires purchase or decline");
+    const auto& space=landed_deed(id);
+    const auto& deed=property(space.id);
+    if(!deed.owner) throw std::logic_error("Unowned deed requires purchase or decline");
+    auto next=*this;
+    std::optional<CashObligation> prepared;
+    if(next.pending_rent_decision_) {
+        if(forced_utility) throw std::logic_error("Rent already calculated");
+        prepared=next.pending_rent_decision_->obligation;
+        next.pending_rent_decision_.reset();
     }
-    auto next = *this;
-    const bool rent_eligible = deed.owner != id && !deed.mortgage_principal &&
-                               (rules_.jailed_receive_rent || !player(*deed.owner).jailed);
-    const bool fresh = rent_eligible && space.kind == SpaceKind::utility &&
-                       (rules_.utility_roll_mode == UtilityRollMode::fresh || pending_landing_->card_rent_multiplier != 0);
-    if (forced_utility && !fresh) {
-        throw std::logic_error("No supplementary utility roll required");
-    }
+    const auto amount=prepared?prepared->amount:next.owned_landing_rent(id,forced_utility);
     std::optional<CashObligation> result;
-    if (rent_eligible) {
-        const auto multiplier = pending_landing_->card_rent_multiplier;
-        auto total = pending_landing_->dice.total() + next.speed_rent_bonus();
-        if (fresh) {
-            auto roll = next.take_roll(forced_utility);
-            if (!forced_utility) roll = next.select_lucky_utility(id, space.id, multiplier, roll);
-            total = roll.total();
-        }
-        auto amount = next.calculate_rent(space.id, total);
-        if (multiplier != 0) {
-            amount = space.kind == SpaceKind::utility ? multiply_nonnegative(static_cast<Money>(total), multiplier) :
-                     multiply_nonnegative(amount, multiplier);
-        }
-        if (amount > 0) {
-            if (auto attempted = next.try_rent_cheat(id, *deed.owner, amount, deliberate_human_cheat)) {
-                *this = std::move(next);
-                return attempted;
-            }
-            result = next.charge_landing(id, deed.owner, amount, PaymentCause::rent);
-        }
+    if(amount>0) {
+        if(auto attempted=next.try_rent_cheat(id,*deed.owner,amount,deliberate_human_cheat,prepared))
+            result=attempted;
+        else if(prepared) {
+            next.settle_landing_obligation(*prepared);
+            result=prepared;
+        } else result=next.charge_landing(id,deed.owner,amount,PaymentCause::rent);
     }
-    if (deliberate_human_cheat && !result) throw std::logic_error("No positive rent to evade");
-    if (!result) {
-        next.finish_move(next.pending_landing_->extra_roll);
-    }
-    *this = std::move(next);
+    if(deliberate_human_cheat&&!result) throw std::logic_error("No positive rent to evade");
+    if(!result) next.finish_move(next.pending_landing_->extra_roll);
+    *this=std::move(next);
     return result;
 }
 

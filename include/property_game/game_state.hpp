@@ -63,6 +63,8 @@ struct MovementResult {
     RewardPayment go_bonus{};
     RewardPayment snake_eyes_bonus{};
     std::optional<SpeedFace> speed_face{};
+    // Actual perimeter steps; absent for direct transfers and moves with no travel.
+    std::optional<std::size_t> forward_distance{};
 };
 struct ParkingPayout {
     RewardPayment fixed{};
@@ -84,7 +86,7 @@ struct CashObligation {
 };
 
 // Host-only pending challenge; do not announce its existence to the owner.
-inline constexpr std::uint64_t rent_notice_ms = 5000;
+inline constexpr std::uint64_t rent_decision_deadline_ms = 5000;
 inline constexpr std::uint64_t rent_challenge_deadline_ms = 10000;
 struct PendingRentChallenge {
     CashObligation obligation;
@@ -119,6 +121,7 @@ struct PlayerSetup {
     std::optional<std::string> personality_id;
     std::optional<AiProfile> profile{}; // explicit predefined/custom setup snapshot
     AiDifficulty random_difficulty{AiDifficulty::normal};
+    std::uint64_t human_profile_id{}; // zero means guest
 };
 
 struct PlayerState {
@@ -134,6 +137,9 @@ struct PlayerState {
     AdvancedPlayerSettings advanced{};
     std::optional<DiceRoll> next_throw{};
     std::optional<AiPersonality> personality{}; // persisted resolved identity
+    bool controller_type_changed{}; // competitive history eligibility
+    bool custom_ai{}; // sticky setup customization
+    PlayerActivityStatistics activity{};
 };
 
 struct DevelopmentUnit {
@@ -258,6 +264,16 @@ struct AiTradeWindow {
     std::vector<PlayerId> approached;
 };
 
+// Last rejected unsolicited asset offer for a directed pair and strategic objective. This records
+// public economic facts only, not elapsed moves or private opponent settings.
+struct AiTradeRebuff {
+    TradeTerms terms;
+    std::uint64_t group_signature{};
+    Money actor_cash{};
+    Money peer_cash{};
+    GroupId goal{};
+};
+
 struct DebtSettlement {
     CashObligation obligation;
     Money paid{};
@@ -294,6 +310,28 @@ struct VictoryState {
     std::optional<PlayerId> winner;
     VictoryReason reason{VictoryReason::last_survivor};
     std::vector<PlayerId> shared_winners{};
+};
+// Captured once, at the first settled competitive outcome. The live
+// victory state can later become a draw if the solo player goes bankrupt.
+struct CompetitiveSeatResult {
+    PlayerId player{};
+    std::string name;
+    std::uint64_t human_profile_id{};
+    ControllerKind controller{ControllerKind::human};
+    bool controller_type_changed{},active{};
+    Money cash{},net_worth{};
+    PlayerFinanceStatistics finance;
+    std::optional<std::string> personality_id;
+    std::optional<AiPersonality> personality;
+    bool custom_ai{};
+    PlayerActivityStatistics activity{};
+};
+struct CompetitiveResult {
+    VictoryState outcome;
+    std::uint64_t completed_moves{},elapsed_ms{},audit_entries{};
+    bool exact{true}; // legacy saves may already include solo activity
+    std::vector<CompetitiveSeatResult> seats;
+    std::vector<SquareStatistics> squares;
 };
 struct GameTimer {
     std::uint64_t elapsed_ms{};
@@ -365,6 +403,11 @@ public:
     // Close a fully resolved own-turn window or the between-turn window.
     // Between turns current_player() identifies the upcoming seat.
     void continue_turn(PlayerId id);
+    // Read-only legality of discretionary transaction windows. Individual
+    // asset/offer previews remain authoritative for the actual transaction.
+    [[nodiscard]] bool construction_window(PlayerId id) const;
+    [[nodiscard]] bool mortgage_window(PlayerId id) const;
+    [[nodiscard]] bool trade_window(PlayerId proposer, PlayerId recipient) const;
 
     // Every accepted command is atomic; forced rolls are a deterministic testing
     // hook. Player IDs and immutable state views are shared by all controllers.
@@ -407,6 +450,10 @@ public:
     // Human payer may explicitly attempt evasion instead of ordinary payment.
     // AI payers automatically sample their configured probability.
     [[nodiscard]] bool can_attempt_rent_cheat(PlayerId id) const;
+    // Start the human's timed choice after arrival presentation. The rent
+    // obligation (including any fresh utility roll) is calculated once.
+    void begin_rent_decision(PlayerId id);
+    [[nodiscard]] const std::optional<PendingRentChallenge>& pending_rent_decision() const noexcept { return pending_rent_decision_; }
     [[nodiscard]] const std::optional<PendingRentChallenge>& pending_rent_challenge() const noexcept { return pending_rent_challenge_; }
     [[nodiscard]] std::uint64_t luck_rng_state() const noexcept { return luck_rng_.state(); }
     [[nodiscard]] std::uint64_t cheating_rng_state() const noexcept { return cheating_rng_.state(); }
@@ -420,6 +467,11 @@ public:
     [[nodiscard]] const std::optional<BankruptcyContext>& bankruptcy_context() const noexcept { return bankruptcy_; }
     [[nodiscard]] const std::optional<BankruptcyPreview>& last_bankruptcy() const noexcept { return last_bankruptcy_; }
     [[nodiscard]] const VictoryState& victory() const noexcept { return victory_; }
+    [[nodiscard]] const std::optional<CompetitiveResult>& competitive_result() const noexcept { return competitive_result_; }
+    [[nodiscard]] bool can_continue_solo() const noexcept;
+    [[nodiscard]] bool solo_playing() const noexcept;
+    void continue_solo();
+    void end_solo();
     [[nodiscard]] const GameTimer& timer() const noexcept { return timer_; }
     // The host supplies monotonic elapsed milliseconds; no wall clock or RNG is
     // read by the engine. Paused, setup and finished time does not accrue.
@@ -453,6 +505,7 @@ public:
     [[nodiscard]] const std::optional<TradeOffer>& pending_trade() const noexcept { return pending_trade_; }
     void propose_trade(const TradeTerms& terms, const TradePreview& confirmed);
     [[nodiscard]] bool can_ai_propose_trade(PlayerId actor, PlayerId peer) const;
+    [[nodiscard]] bool repeats_rejected_ai_trade(const TradeTerms& terms) const;
     void propose_ai_trade(const TradeTerms& terms, const TradePreview& confirmed);
     void counter_trade(PlayerId id, std::uint64_t offer_id, const TradeTerms& terms,
                        const TradePreview& confirmed);
@@ -468,6 +521,7 @@ public:
     [[nodiscard]] std::uint64_t intervention_rng_state() const noexcept { return intervention_rng_.state(); }
     void advanced_set_cash(PlayerId id, Money cash);
     void advanced_relocate(PlayerId id, SpaceId space);
+    void substitute_controller(PlayerId id, ControllerKind kind, AiDifficulty difficulty = AiDifficulty::normal);
     void advanced_set_controller(PlayerId id, ControllerKind kind, std::optional<std::string> personality = {});
     // Change strategy sophistication only; preserve resolved identity and all
     // independent live player settings. Uses the normal audited safe boundary.
@@ -522,6 +576,7 @@ private:
     DiceGenerator luck_rng_;
     DiceGenerator cheating_rng_;
     std::optional<PendingRentChallenge> pending_rent_challenge_;
+    std::optional<PendingRentChallenge> pending_rent_decision_;
     std::optional<SpeedRollState> speed_roll_;
     std::vector<AuditEntry> audit_history_;
     std::vector<DiagnosticEvent> diagnostic_events_;
@@ -529,7 +584,7 @@ private:
     std::optional<StalemateNotice> pending_stalemate_;
     std::uint64_t last_stalemate_id_{};
     RuleChangePreview stage_rule_changes(const SetupRules& desired);
-    void require_advanced_boundary(bool allow_finished = false) const;
+    void require_advanced_boundary(bool allow_finished = false, bool allow_initial = false) const;
     void audit(AuditKind kind, std::optional<PlayerId> id, std::string field,
                std::string before, std::string after);
     void diagnose(std::string message);
@@ -570,6 +625,8 @@ private:
     std::optional<BankruptcyPreview> last_bankruptcy_;
     std::vector<JailReleaseCard> returned_jail_cards_;
     VictoryState victory_;
+    std::optional<CompetitiveResult> competitive_result_;
+    void capture_competitive_result(bool exact=true);
     GameTimer timer_;
     bool check_alternative_victory();
     [[nodiscard]] CashObligation new_obligation(PlayerId payer, std::optional<PlayerId> recipient,
@@ -588,6 +645,10 @@ private:
     std::optional<TradeOffer> pending_trade_;
     std::uint64_t last_trade_id_{};
     std::optional<AiTradeWindow> ai_trade_window_;
+    // Initiators already used in the current full turn, including debt rescue.
+    std::vector<PlayerId> ai_trade_initiators_;
+    std::vector<AiTradeRebuff> ai_trade_rebuffs_;
+    [[nodiscard]] GroupId ai_trade_goal(const TradeTerms&) const;
     [[nodiscard]] TradePreview stage_trade(const TradeTerms& terms);
     void redistribute_trade_groups(const std::vector<std::pair<PlayerId, SpaceId>>& groups,
                                    TradePreview& preview);
@@ -625,7 +686,8 @@ private:
     [[nodiscard]] Money calculate_rent(SpaceId space, std::uint32_t dice_total) const;
     [[nodiscard]] Money gross_tax(PlayerId id, std::uint32_t percent) const;
     void settle_landing_obligation(const CashObligation& obligation);
-    std::optional<CashObligation> try_rent_cheat(PlayerId payer, PlayerId owner, Money amount, bool deliberate);
+    std::optional<CashObligation> try_rent_cheat(PlayerId payer, PlayerId owner, Money amount, bool deliberate, std::optional<CashObligation> prepared = std::nullopt);
+    Money owned_landing_rent(PlayerId id, std::optional<DiceRoll> forced_utility);
     void finish_rent_cheat(const CashObligation& obligation, bool caught);
     void advance_rent_challenge(std::uint64_t elapsed_ms);
     CashObligation charge_landing(PlayerId id, std::optional<PlayerId> recipient,

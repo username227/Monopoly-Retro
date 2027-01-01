@@ -14,15 +14,432 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, windows-2022]
-        configuration: [Debug, Release]
+        configuration: [Release]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+      - name: Linux SDL development dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libwayland-dev libxkbcommon-dev libegl1-mesa-dev wayland-protocols
       - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=${{ matrix.configuration }} -DBUILD_TESTING=ON -DPROPERTY_GAME_WARNINGS_AS_ERRORS=ON
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=${{ matrix.configuration }} -DBUILD_TESTING=ON -DPROPERTY_GAME_BUILD_GUI=ON -DPROPERTY_GAME_WARNINGS_AS_ERRORS=ON
       - name: Build
         run: cmake --build build --config ${{ matrix.configuration }} --parallel 2
       - name: Test
         run: ctest --test-dir build -C ${{ matrix.configuration }} --output-on-failure --no-tests=error
+
+      - name: Package Ubuntu Release
+        if: runner.os == 'Linux' && matrix.configuration == 'Release'
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage="$PWD/package-root"
+          DESTDIR="$stage" cmake --install build --config Release --prefix /usr
+          version="$("$stage/usr/bin/monopoly" --version | awk '{print $2}' | sed 's/-beta/~beta/')+git${GITHUB_SHA:0:8}"
+          mkdir -p "$stage/DEBIAN" build/debian artifacts
+          printf 'Source: monopoly-retro\nSection: games\nPriority: optional\nMaintainer: Monopoly-Retro project\n\nPackage: monopoly-retro\nArchitecture: any\nDescription: Retro property trading game\n' > build/debian/control
+          depends="$(cd build && dpkg-shlibdeps -O -e"$stage/usr/bin/monopoly" -e"$stage/usr/bin/monopoly-gui" -e"$stage/usr/bin/monopoly-simulate" | sed -n 's/^shlibs:Depends=//p')"
+          test -n "$depends"
+          printf 'Package: monopoly-retro\nVersion: %s\nArchitecture: amd64\nMaintainer: Monopoly-Retro project\nSection: games\nPriority: optional\nDepends: %s\nRecommends: libx11-6, libxext6, libxrandr2, libxcursor1, libxi6, libxfixes3, libxss1, libwayland-client0, libwayland-cursor0, libxkbcommon0, libegl1, libasound2t64, libpulse0\nDescription: Retro property trading game with SDL3 GUI and command-line engine\n' "$version" "$depends" > "$stage/DEBIAN/control"
+          dpkg-deb --root-owner-group --build "$stage" "artifacts/monopoly-retro_${version}_ubuntu24.04_amd64.deb"
+          dpkg-deb --info artifacts/*.deb
+          "$stage/usr/bin/monopoly" --version
+          SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy "$stage/usr/bin/monopoly-gui" --smoke-test
+      - name: Package Windows Release
+        if: runner.os == 'Windows' && matrix.configuration == 'Release'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cmake --install build --config Release --prefix "$PWD/package-root"
+          if ($LASTEXITCODE -ne 0) { throw 'Install failed' }
+          $stage = "$PWD/package-root/bin"
+          # SDL is built statically by default. Bundle the MSVC runtime app-locally.
+          $vswhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'Visual Studio installation not found' }
+          $redist = Get-ChildItem "$vs/VC/Redist/MSVC" -Directory |
+            Where-Object { $_.Name -match '^\d+\.\d+\.\d+(\.\d+)?$' } |
+            Sort-Object { [version]$_.Name } -Descending |
+            ForEach-Object { Get-ChildItem "$($_.FullName)/x64/Microsoft.VC*.CRT" -Directory -ErrorAction SilentlyContinue } |
+            Select-Object -First 1
+          if (!$redist) { throw 'MSVC x64 redistributable not found' }
+          Copy-Item "$($redist.FullName)/*.dll" $stage
+          if (!(Test-Path "$stage/vcruntime140.dll")) { throw 'MSVC runtime missing' }
+          if (Test-Path build/Release/SDL3.dll) { Copy-Item build/Release/SDL3.dll $stage }
+          & "$stage/monopoly.exe" --version
+          if ($LASTEXITCODE -ne 0) { throw 'CLI package smoke failed' }
+          $env:SDL_VIDEODRIVER = 'dummy'
+          $env:SDL_AUDIODRIVER = 'dummy'
+          # Validate executable subsystem directly in the PE optional header.
+          function Get-Subsystem($file) {
+            $bytes = [IO.File]::ReadAllBytes($file)
+            $pe = [BitConverter]::ToInt32($bytes, 0x3c)
+            if ([BitConverter]::ToUInt32($bytes, $pe) -ne 0x4550) { throw "Invalid PE: $file" }
+            return [BitConverter]::ToUInt16($bytes, $pe + 24 + 68)
+          }
+          if ((Get-Subsystem "$stage/monopoly-gui.exe") -ne 2) { throw 'GUI must not allocate a console' }
+          if ((Get-Subsystem "$stage/monopoly.exe") -ne 3) { throw 'CLI must retain its console' }
+          $smoke = Start-Process "$stage/monopoly-gui.exe" -ArgumentList '--smoke-test' -Wait -PassThru
+          if ($smoke.ExitCode -ne 0) { throw 'GUI package smoke failed' }
+      - name: Build and test Windows installer
+        if: runner.os == 'Windows' && matrix.configuration == 'Release'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = "$PWD/package-root/bin"
+          $iscc = "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe"
+          if (!(Test-Path $iscc)) {
+            choco install innosetup --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'Inno Setup installation failed' }
+          }
+          if (!(Test-Path $iscc)) { throw 'Inno Setup compiler not found' }
+          # Reuse our existing original PNG icons in the Windows ICO container.
+          $sizes = @(16, 32, 48, 256)
+          $images = @($sizes | ForEach-Object { ,([IO.File]::ReadAllBytes("$PWD/assets/icons/monopoly-retro-$_.png")) })
+          $writer = [IO.BinaryWriter]::new([IO.File]::Create("$stage/monopoly-retro.ico"))
+          try {
+            $writer.Write([uint16]0)
+            $writer.Write([uint16]1)
+            $writer.Write([uint16]$sizes.Count)
+            $offset = 6 + 16 * $sizes.Count
+            for ($i = 0; $i -lt $sizes.Count; $i++) {
+              $dimension = [byte]($sizes[$i] % 256)
+              $writer.Write($dimension)
+              $writer.Write($dimension)
+              $writer.Write([byte]0)
+              $writer.Write([byte]0)
+              $writer.Write([uint16]1)
+              $writer.Write([uint16]32)
+              $writer.Write([uint32]$images[$i].Length)
+              $writer.Write([uint32]$offset)
+              $offset += $images[$i].Length
+            }
+            foreach ($image in $images) { $writer.Write([byte[]]$image) }
+          } finally { $writer.Dispose() }
+          $versionLine = & "$stage/monopoly.exe" --version
+          if ($LASTEXITCODE -ne 0 -or $versionLine -notmatch '^monopoly (\d+\.\d+\.\d+(?:-beta(?:\.[1-9]\d*)?)?)$') { throw 'Unable to read app version' }
+          $version = $Matches[1]
+          @"
+          [Setup]
+          AppId=io.github.username227.MonopolyRetro
+          AppName=Monopoly Retro
+          AppVersion=$version
+          AppPublisher=Monopoly-Retro project
+          AppPublisherURL=https://github.com/username227/Monopoly-Retro
+          DefaultDirName={localappdata}\Programs\Monopoly Retro
+          DefaultGroupName=Monopoly Retro
+          DisableProgramGroupPage=yes
+          PrivilegesRequired=lowest
+          ArchitecturesAllowed=x64
+          ArchitecturesInstallIn64BitMode=x64
+          UninstallDisplayIcon={app}\monopoly-retro.ico
+          SetupIconFile=package-root\bin\monopoly-retro.ico
+          OutputDir=artifacts
+          OutputBaseFilename=Monopoly-Retro-Setup-x64
+          Compression=lzma2
+          SolidCompression=yes
+          WizardStyle=modern
+
+          [Files]
+          Source: "package-root\bin\*"; DestDir: "{app}"; Flags: ignoreversion
+
+          [Tasks]
+          Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
+
+          [Icons]
+          Name: "{group}\Monopoly Retro"; Filename: "{app}\monopoly-gui.exe"; WorkingDir: "{app}"; IconFilename: "{app}\monopoly-retro.ico"
+          Name: "{userdesktop}\Monopoly Retro"; Filename: "{app}\monopoly-gui.exe"; WorkingDir: "{app}"; IconFilename: "{app}\monopoly-retro.ico"; Tasks: desktopicon
+
+          [Run]
+          Filename: "{app}\monopoly-gui.exe"; Description: "Launch Monopoly Retro"; Flags: nowait postinstall skipifsilent
+          Filename: "{app}\monopoly-gui.exe"; Flags: nowait skipifnotsilent; Check: IsAutoUpdate
+
+          [Code]
+          function OpenProcess(Access: LongWord; Inherit: Boolean; ProcessId: LongWord): THandle;
+            external 'OpenProcess@kernel32.dll stdcall';
+          function WaitForSingleObject(Handle: THandle; Milliseconds: LongWord): LongWord;
+            external 'WaitForSingleObject@kernel32.dll stdcall';
+          function CloseHandle(Handle: THandle): Boolean;
+            external 'CloseHandle@kernel32.dll stdcall';
+          function IsAutoUpdate(): Boolean;
+          begin
+            Result := ExpandConstant('{param:MONOPOLYUPDATE|0}') = '1';
+          end;
+          function InitializeSetup(): Boolean;
+          var
+            Existing, Requested: String;
+            ParentId: Integer;
+            Parent: THandle;
+          begin
+            Result := True;
+            if not IsAutoUpdate() then Exit;
+            Result := False;
+            Requested := ExpandConstant('{param:DIR|}');
+            if not RegQueryStringValue(HKCU64,
+              'Software\Microsoft\Windows\CurrentVersion\Uninstall\io.github.username227.MonopolyRetro_is1',
+              'InstallLocation', Existing) then Exit;
+            if (Requested = '') or (CompareText(RemoveBackslashUnlessRoot(Existing),
+              RemoveBackslashUnlessRoot(Requested)) <> 0) or
+              not FileExists(AddBackslash(Existing) + 'monopoly-gui.exe') then Exit;
+            ParentId := StrToIntDef(ExpandConstant('{param:PARENTPID|0}'), 0);
+            if ParentId <= 0 then Exit;
+            Parent := OpenProcess(1048576, False, ParentId);
+            if Parent <> 0 then begin
+              Result := WaitForSingleObject(Parent, 30000) = 0;
+              CloseHandle(Parent);
+            end else Result := True;
+          end;
+          "@ | Set-Content -Encoding utf8 monopoly-retro.iss
+          & $iscc monopoly-retro.iss
+          if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed' }
+          $setup = "$PWD/artifacts/Monopoly-Retro-Setup-x64.exe"
+          if (!(Test-Path $setup)) { throw 'Installer missing' }
+          $installDir = Join-Path $env:RUNNER_TEMP 'Monopoly Retro installer test'
+          $install = Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$installDir`"", '/TASKS=""' -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw 'Silent install failed' }
+          if (!(Test-Path "$installDir/monopoly-gui.exe") -or !(Test-Path "$installDir/monopoly.exe") -or !(Test-Path "$installDir/vcruntime140.dll")) { throw 'Installed files missing' }
+          $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Monopoly Retro/Monopoly Retro.lnk'
+          if (!(Test-Path $shortcut)) { throw 'Start menu shortcut missing' }
+          $env:SDL_VIDEODRIVER = 'dummy'
+          $env:SDL_AUDIODRIVER = 'dummy'
+          $smoke = Start-Process "$installDir/monopoly-gui.exe" -ArgumentList '--smoke-test' -Wait -PassThru
+          if ($smoke.ExitCode -ne 0) { throw 'Installed GUI smoke failed' }
+          & "$installDir/monopoly.exe" --version
+          if ($LASTEXITCODE -ne 0) { throw 'Installed CLI smoke failed' }
+          # Reject a mismatched update directory before decompressing files.
+          $exited = Start-Process cmd.exe -ArgumentList '/c','exit' -Wait -PassThru
+          $bad = Start-Process $setup -ArgumentList '/VERYSILENT','/NORESTART','/MONOPOLYUPDATE=1',"/PARENTPID=$($exited.Id)",'/DIR=C:\NonexistentRetroUpdate' -Wait -PassThru
+          if ($bad.ExitCode -eq 0) { throw 'Installer accepted wrong update directory' }
+          # Exercise the upgrade and restart against the actual installed copy.
+          $profileDir = Join-Path $env:APPDATA 'Monopoly/Monopoly'
+          New-Item -ItemType Directory -Force $profileDir | Out-Null
+          $sentinel = Join-Path $profileDir 'monopoly-update-user-data.txt'
+          Set-Content $sentinel 'preserved'
+          $args = @('/SILENT','/NORESTART','/NOCLOSEAPPLICATIONS','/MONOPOLYUPDATE=1',"/PARENTPID=$($exited.Id)",("/DIR="+[char]34+$installDir+[char]34))
+          $upgrade = Start-Process $setup -ArgumentList $args -PassThru
+          if (!$upgrade.WaitForExit(90000) -or $upgrade.ExitCode -ne 0) { throw 'Integrated update failed' }
+          $restarted = $null
+          for ($i = 0; $i -lt 30 -and !$restarted; $i++) {
+            $restarted = Get-Process monopoly-gui -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq "$installDir\monopoly-gui.exe" } | Select-Object -First 1
+            if (!$restarted) { Start-Sleep -Milliseconds 200 }
+          }
+          if (!$restarted) { throw 'Updated GUI was not restarted' }
+          Stop-Process -Id $restarted.Id -Force
+          $restarted.WaitForExit()
+          if ((Get-Content $sentinel) -ne 'preserved') { throw 'Update changed user data' }
+          Get-FileHash -Algorithm SHA256 $setup | ForEach-Object { "$($_.Hash.ToLowerInvariant())  Monopoly-Retro-Setup-x64.exe" } | Set-Content -Encoding ascii "$PWD/artifacts/SHA256SUMS"
+          $uninstall = Start-Process "$installDir/unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
+          if ($uninstall.ExitCode -ne 0 -or (Test-Path "$installDir/monopoly-gui.exe") -or (Test-Path $shortcut)) { throw 'Uninstall verification failed' }
+      - name: Upload Ubuntu Release
+        if: runner.os == 'Linux' && matrix.configuration == 'Release'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: Monopoly-Retro-ubuntu-24.04-amd64
+          path: artifacts/*.deb
+          if-no-files-found: error
+      - name: Build and test Windows portable ZIP
+        if: runner.os == 'Windows' && matrix.configuration == 'Release'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = "$PWD/artifacts/Monopoly-Retro-Windows-Portable-x64.zip"
+          Compress-Archive -Path "$PWD/package-root/bin/*" -DestinationPath $zip -CompressionLevel Optimal
+          $extract = Join-Path $env:RUNNER_TEMP 'Monopoly Retro portable ZIP test'
+          Expand-Archive -Path $zip -DestinationPath $extract
+          & "$extract/monopoly.exe" --version
+          if ($LASTEXITCODE -ne 0) { throw 'Portable CLI smoke failed' }
+          $env:SDL_VIDEODRIVER = 'dummy'
+          $env:SDL_AUDIODRIVER = 'dummy'
+          $smoke = Start-Process "$extract/monopoly-gui.exe" -ArgumentList '--smoke-test' -Wait -PassThru
+          if ($smoke.ExitCode -ne 0) { throw 'Portable GUI smoke failed' }
+      - name: Upload Windows portable ZIP
+        if: runner.os == 'Windows' && matrix.configuration == 'Release'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: Monopoly-Retro-windows-x64-portable
+          path: artifacts/Monopoly-Retro-Windows-Portable-x64.zip
+          if-no-files-found: error
+      - name: Upload Windows installer
+        if: runner.os == 'Windows' && matrix.configuration == 'Release'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: Monopoly-Retro-windows-x64-installer
+          path: |
+            artifacts/Monopoly-Retro-Setup-x64.exe
+            artifacts/SHA256SUMS
+          if-no-files-found: error
+
+  ubuntu-additional:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        ubuntu: ['22.04', '26.04']
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Build, test and package on native Ubuntu userspace
+        run: |
+          docker run --rm -e GITHUB_SHA -v "$PWD:/src" -w /src ubuntu:${{ matrix.ubuntu }} bash ci/build-deb.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: Monopoly-Retro-ubuntu-${{ matrix.ubuntu }}-amd64
+          path: artifacts/*.deb
+          if-no-files-found: error
+
+  ubuntu-package-compatibility:
+    needs: [build-and-test, ubuntu-additional]
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        ubuntu: ['22.04', '24.04', '26.04']
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: Monopoly-Retro-ubuntu-*-amd64
+          path: ubuntu-candidates
+          merge-multiple: true
+      - name: Verify each candidate in a clean runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          target='${{ matrix.ubuntu }}'
+          echo "### Ubuntu $target package compatibility" >> "$GITHUB_STEP_SUMMARY"
+          echo '| Build origin | Installation + CLI + GUI smoke |' >> "$GITHUB_STEP_SUMMARY"
+          echo '| --- | --- |' >> "$GITHUB_STEP_SUMMARY"
+          failures=0
+          for source in 22.04 24.04 26.04; do
+            shopt -s nullglob
+            candidates=(ubuntu-candidates/*_ubuntu"$source"_amd64.deb)
+            test "${#candidates[@]}" -eq 1
+            if docker run --rm -v "$PWD:/src:ro" -w /src ubuntu:"$target" bash ci/test-deb-package.sh "${candidates[0]}"; then
+              echo "| $source | PASS |" | tee -a "$GITHUB_STEP_SUMMARY"
+            else
+              echo "| $source | FAIL |" | tee -a "$GITHUB_STEP_SUMMARY"
+              if [[ "$target" == "$source" ]]; then failures=1; fi
+            fi
+          done
+          exit "$failures"
+
+  debian-release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Build, test and package on native Debian 12 userspace
+        run: |
+          docker run --rm -e GITHUB_SHA -v "$PWD:/src" -w /src debian:12 bash ci/build-deb.sh
+      - name: Verify package installation on clean Debian 12 and 13
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          packages=(artifacts/*_debian12_amd64.deb)
+          test "${#packages[@]}" -eq 1
+          for target in 12 13; do
+            docker run --rm -v "$PWD:/src:ro" -w /src debian:"$target" bash ci/test-deb-package.sh "${packages[0]}"
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: Monopoly-Retro-debian-12-amd64
+          path: artifacts/*_debian12_amd64.deb
+          if-no-files-found: error
+
+  arch-linux:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        configuration: [Debug, Release]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Prepare exact commit source snapshot
+        if: matrix.configuration == 'Release'
+        run: |
+          mkdir -p arch-input artifacts
+          git archive --format=tar.gz --prefix=Monopoly-Retro/ HEAD > arch-input/Monopoly-Retro.tar.gz
+          cp packaging/arch/PKGBUILD arch-input/PKGBUILD
+          digest=$(sha256sum arch-input/Monopoly-Retro.tar.gz | cut -d' ' -f1)
+          sed -i "s/@SOURCE_SHA256@/$digest/" arch-input/PKGBUILD
+      - name: Build and test Arch ${{ matrix.configuration }}
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src archlinux:base-devel bash ci/build-arch.sh ${{ matrix.configuration }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: matrix.configuration == 'Release'
+        with:
+          name: Monopoly-Retro-arch-linux-x86_64
+          path: artifacts/*.pkg.tar.zst
+          if-no-files-found: error
+
+  release-artifacts:
+    needs: [build-and-test, ubuntu-additional, ubuntu-package-compatibility, debian-release, arch-linux]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: Monopoly-Retro-*
+          path: release-input
+          merge-multiple: false
+      - name: Collect and verify release files
+        run: bash ci/collect-release-artifacts.sh release-input release-files
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: Monopoly-Retro-release-artifacts
+          path: release-files/
+          if-no-files-found: error
+
+  publish-tagged-release:
+    if: startsWith(github.ref, 'refs/tags/v') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    needs: [release-artifacts]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: monopoly-release-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: Monopoly-Retro-release-artifacts
+          path: release-files
+      - name: Validate the release tag and packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          version=$(sed -n 's/^project(.* VERSION \([0-9.]*\) LANGUAGES.*)$/\1/p' CMakeLists.txt)
+          suffix=$(sed -n 's/^set(PROPERTY_GAME_VERSION_SUFFIX "\([^"]*\)".*/\1/p' CMakeLists.txt)
+          test "$tag" = "v$version$suffix"
+          test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/$tag^{commit}")"
+          git merge-base --is-ancestor HEAD refs/remotes/origin/main
+          (cd release-files && test "$(find . -maxdepth 1 -type f | wc -l)" -eq 8 && sha256sum --check --strict SHA256SUMS)
+      - name: Publish verified packages as a normal GitHub release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          printf '# Monopoly Retro %s\n\nMonopoly Retro is beta software. This release includes the Windows installer and portable ZIP, native Arch Linux and Debian packages, Ubuntu packages, and SHA-256 checksums.\n\nSee the README for gameplay features, installation instructions and the project history.\n' "${tag#v}" > release-notes.md
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --latest \
+            --title "Monopoly Retro ${tag#v}" --notes-file release-notes.md release-files/*

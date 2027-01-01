@@ -8,7 +8,7 @@ namespace property_game {
 
 std::vector<GroupId> default_ai_preferences() {
     using G=GroupId;
-    return {G::railroad,G::orange,G::light_blue,G::brown,G::pink,G::utility,
+    return {G::orange,G::light_blue,G::railroad,G::brown,G::pink,G::utility,
             G::dark_blue,G::red,G::yellow,G::green};
 }
 
@@ -80,6 +80,7 @@ AiProfile make_predefined_ai_profile(std::string_view id) {
     if(id=="easy") {p.personality.name="Easy";p.personality.difficulty=AiDifficulty::easy;}
     else if(id=="normal") p.personality.name="Normal";
     else if(id=="hard") {p.personality.name="Hard";p.personality.difficulty=AiDifficulty::hard;}
+    else if(id=="custom") {p.personality.name="Custom";}
     else if(id=="stupid") {
         p.personality.name="Stupid";
         p.personality.preferences.clear();

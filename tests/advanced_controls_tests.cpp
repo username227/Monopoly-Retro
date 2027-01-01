@@ -1,4 +1,5 @@
 #include "property_game/game_state.hpp"
+#include "property_game/save_game.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 #include <filesystem>
@@ -408,4 +409,45 @@ TEST_CASE("Elimination returns held release cards to their originating decks", "
     CHECK(g.player(a).jail_cards.empty());
     CHECK(g.deck(DeckKind::chance).order == std::vector<std::uint64_t>{1});
     CHECK(g.returned_jail_cards() == std::vector<JailReleaseCard>{{DeckKind::chance,1}});
+}
+
+TEST_CASE("Authorized initial overrides preserve bank totals, order and save state", "[advanced][save]") {
+    SetupRules rules;rules.advanced_controls_enabled=true;rules.bank_budget=3500;
+    GameState g(make_us_board(),rules,{{"A",ControllerKind::human,{}},{"B",ControllerKind::human,{}}},42);
+    g.advanced_set_cash(a,1000);
+    g.advanced_set_cash(b,2200);
+    CHECK(g.bank().cash_reserve==300);
+    CHECK(g.rules().bank_budget==3500);
+    g.advanced_relocate(a,at(5));
+    g.advanced_set_luck(a,-45);
+    g.advanced_set_next_throw(a,DiceRoll{2,3});
+    auto policy=g.player(b).advanced;policy.never_sell=true;
+    g.advanced_set_player_settings(b,policy);
+    const auto saved=serialize_game(g);
+    CHECK(serialize_game(deserialize_game(saved))==saved);
+    CHECK_THROWS(g.advanced_set_cash(a,2000));
+    CHECK(serialize_game(g)==saved);
+    g.roll_for_order(a,DiceRoll{6,6});
+    CHECK_THROWS(g.advanced_set_luck(b,50));
+    CHECK(serialize_game(deserialize_game(serialize_game(g)))==serialize_game(g));
+    g.roll_for_order(b,DiceRoll{1,2});
+    CHECK(g.current_player()==a);
+    CHECK(g.player(a).next_throw==DiceRoll{2,3});
+    CHECK(g.player(a).location==at(5));
+    CHECK(signed_luck(g.player(a).advanced)==-45);
+    CHECK(g.player(b).advanced.never_sell);
+}
+
+TEST_CASE("Optional diagnostic capture is bounded without losing any audit records","[advanced][save]") {
+    auto g=start(enabled());
+    g.advanced_set_diagnostic_log(true);
+    for(std::size_t i=0;i<diagnostic_capture_limit+10;++i)
+        g.advanced_set_cash(a,(i%2==0)?100:101);
+    REQUIRE(g.diagnostic_events().size()==diagnostic_capture_limit);
+    CHECK(g.diagnostic_events().back().message==diagnostic_limit_notice);
+    CHECK(g.audit_history().size()==diagnostic_capture_limit+11);
+    const auto bytes=serialize_game(g);
+    const auto restored=deserialize_game(bytes);
+    CHECK(serialize_game(restored)==bytes);
+    CHECK(restored.audit_history()==g.audit_history());
 }

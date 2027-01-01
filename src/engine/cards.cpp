@@ -85,6 +85,20 @@ DeckState make_deck(const BoardDefinition& board, DeckKind kind, const DeckSetup
                        make_us_cards(kind, setup.edition);
     if (setup.edition != CardEdition::custom) {
         for (auto& card : definitions) {
+            if(board.profile_id()=="uk-classic") {
+                if(card.target) {
+                    const auto& destination=board.at_position(static_cast<std::size_t>(*card.target));
+                    card.description="Advance to "+destination.name+". Collect GO salary if applicable.";
+                } else {
+                    const auto replace=[&](std::string_view from,std::string_view to) {
+                        std::size_t pos=0;
+                        while((pos=card.description.find(from,pos))!=std::string::npos) {
+                            card.description.replace(pos,from.size(),to);pos+=to.size();
+                        }
+                    };
+                    replace("$","GBP ");replace("Railroad","Station");replace("railroad","station");
+                }
+            }
             if (card.target) card.target = board.at_position(static_cast<std::size_t>(*card.target)).id;
         }
     }

@@ -237,12 +237,20 @@ TEST_CASE("Group facts count title ownership and distinguish completion from blo
     CHECK(completion->own_group_count==2U);
     CHECK(completion->largest_opponent_group_count==0U);
     auto h=start(r);
-    park(h,a);buy_at(h,b,6);park(h,a);buy_at(h,b,8);land_at(h,a,9);
+    park(h,a);buy_at(h,b,6);park(h,a);buy_at(h,b,8);
+    auto poor_game=h;poor_game.advanced_set_cash(b,0);land_at(poor_game,a,9);
+    land_at(h,a,9);
     const auto block=acquisition_opportunity(h);
     REQUIRE(block);
     CHECK(block->own_group_count==0U);
     CHECK(block->largest_opponent_group_count==2U);
-    CHECK(evaluate(*completion).strategic_value>evaluate(*block).strategic_value);
+    CHECK(block->blocking_base_rent>0);
+    CHECK(block->blocking_development_rent>0);
+    const auto poor=acquisition_opportunity(poor_game);
+    REQUIRE(poor);
+    CHECK(poor->blocking_development_rent==0);
+    CHECK(evaluate(*completion).strategic_value>evaluate(*poor).strategic_value);
+    CHECK(evaluate(*block).strategic_value>evaluate(*poor).strategic_value);
 }
 
 TEST_CASE("Opponent developed rent affects AI risk and mortgage removes exposure","[ai][acquisition]") {
@@ -357,4 +365,140 @@ TEST_CASE("Acquisition utility risk uses the configured utility rent dice","[ai]
     CHECK(f->expected_next_roll_rent==(r.utility_roll_mode==UtilityRollMode::fresh?3:4));
     CHECK(g.quote_ordinary_rent(at(12),9)==36);
     CHECK(serialize_game(g)==before);
+}
+
+TEST_CASE("Contested auction AI uses a funded strategic raise above the minimum","[ai][acquisition][auction]") {
+    SetupRules rules;rules.auction_opening=10;rules.auction_increment=1;
+    auto g=start(rules);g.roll_movement(a,DiceRoll{1,2});g.decline_landing(a);
+    REQUIRE(step_ai_acquisition(g));g.bid(b,15);
+    const auto minimum=*g.minimum_bid();const auto f=*acquisition_opportunity(g);
+    const auto ceiling=evaluate(f).maximum_price;
+    auto restored=deserialize_game(serialize_game(g));
+    const auto action=step_ai_acquisition(g);REQUIRE(action);REQUIRE(action->amount);
+    CHECK(*action->amount>minimum);CHECK(*action->amount<=ceiling);
+    CHECK(step_ai_acquisition(restored)==action);
+    CHECK(serialize_game(g)==serialize_game(restored));
+}
+
+TEST_CASE("AI mortgages low-cost collateral to buy ordinary unowned property","[ai][acquisition][mortgage]") {
+    SetupRules r;r.advanced_controls_enabled=true;r.bank_budget=5000;r.auctions_enabled=false;
+    auto g=start(r);
+    buy_at(g,a,1);park(g,b);buy_at(g,a,6);park(g,b);
+    g.advanced_set_cash(a,140);
+    land_at(g,a,16);
+    REQUIRE_FALSE(g.can_purchase_landing(a));
+    auto restored=deserialize_game(serialize_game(g));
+    const auto action=step_ai_acquisition(g);
+    REQUIRE(action);CHECK(action->kind==DecisionKind::purchase);
+    CHECK(g.property(at(16)).owner==a);
+    CHECK(g.property(at(1)).mortgage_principal==30);
+    CHECK(g.property(at(6)).mortgage_principal==50);
+    CHECK(g.player(a).cash==40);
+    CHECK(step_ai_acquisition(restored)==action);
+    CHECK(serialize_game(g)==serialize_game(restored));
+    conserved(g);
+}
+
+TEST_CASE("AI prefers to mortgage an isolated deed rather than its established monopoly","[ai][acquisition][mortgage]") {
+    SetupRules r;r.advanced_controls_enabled=true;r.auctions_enabled=false;
+    auto g=start(r,"hard");
+    buy_at(g,a,1);park(g,b);buy_at(g,a,3);park(g,b);
+    buy_at(g,a,6);park(g,b);buy_at(g,a,16);park(g,b);buy_at(g,a,18);park(g,b);
+    g.advanced_set_cash(a,185);land_at(g,a,19);
+    REQUIRE_FALSE(g.can_purchase_landing(a));
+    REQUIRE(step_ai_acquisition(g));
+    CHECK(g.property(at(19)).owner==a);
+    CHECK(g.property(at(6)).mortgage_principal==50);
+    for(const auto pos:{1U,3U,16U,18U}) CHECK_FALSE(g.property(at(pos)).mortgage_principal);
+}
+
+TEST_CASE("AI leaves collateral untouched when mortgages cannot fund a safe acquisition","[ai][acquisition][mortgage]") {
+    SetupRules r;r.advanced_controls_enabled=true;r.auctions_enabled=false;r.bank_budget=5000;
+    auto g=start(r);
+    buy_at(g,a,1);park(g,b);
+    g.advanced_set_cash(a,80);land_at(g,a,16);
+    const auto chosen=step_ai_acquisition(g);REQUIRE(chosen);
+    CHECK(chosen->kind==DecisionKind::decline_purchase);
+    CHECK_FALSE(g.property(at(16)).owner);
+    CHECK_FALSE(g.property(at(1)).mortgage_principal);
+    CHECK(g.player(a).cash==80);
+    conserved(g);
+}
+
+TEST_CASE("AI may fund an actual property auction bid with a mortgage","[ai][acquisition][auction][mortgage]") {
+    SetupRules r;r.advanced_controls_enabled=true;r.auction_opening=100;r.bank_budget=5000;
+    auto g=start(r);
+    buy_at(g,a,6);park(g,b);
+    g.advanced_set_cash(a,95);land_at(g,a,16);g.decline_landing(a);
+    const auto action=step_ai_acquisition(g);REQUIRE(action);
+    CHECK(action->kind==DecisionKind::auction_minimum_bid);
+    CHECK(action->amount==100);
+    CHECK(g.property(at(6)).mortgage_principal==50);
+    g.pass_auction(b);
+    CHECK(g.property(at(16)).owner==a);
+    CHECK(g.player(a).cash==45);
+    conserved(g);
+}
+
+TEST_CASE("AI declines rather than sacrificing high-value rent for a marginal purchase","[ai][acquisition][mortgage]") {
+    SetupRules r;r.advanced_controls_enabled=true;r.auctions_enabled=false;
+    auto g=start(r);
+    buy_at(g,a,5);park(g,b);buy_at(g,a,15);park(g,b);buy_at(g,a,25);park(g,b);
+    g.advanced_set_cash(a,100);land_at(g,a,6);
+    // One railroad could fund the purchase, but the portfolio rent loss
+    // outweighs the value of this isolated street.
+    const auto action=step_ai_acquisition(g);REQUIRE(action);
+    CHECK(action->kind==DecisionKind::decline_purchase);
+    for(const auto pos:{5U,15U,25U}) CHECK_FALSE(g.property(at(pos)).mortgage_principal);
+    CHECK(g.player(a).cash==100);
+}
+
+TEST_CASE("AI never mortgages collateral when an ordinary purchase is already acceptable","[ai][acquisition][mortgage]") {
+    SetupRules r;r.advanced_controls_enabled=true;r.auctions_enabled=false;
+    auto g=start(r);
+    buy_at(g,a,1);park(g,b);land_at(g,a,16);
+    REQUIRE(step_ai_acquisition(g));
+    CHECK(g.property(at(16)).owner==a);
+    CHECK_FALSE(g.property(at(1)).mortgage_principal);
+}
+
+TEST_CASE("A wealthy opponent's imminent street monopoly justifies defensive mortgage funding","[ai][acquisition][mortgage][blocking]") {
+    SetupRules r;r.advanced_controls_enabled=true;r.auctions_enabled=false;
+    auto g=start(r);
+    buy_at(g,a,5);buy_at(g,b,16);park(g,a);buy_at(g,b,18);
+    g.advanced_set_cash(a,120);g.advanced_set_cash(b,2000);
+    auto poor=g;poor.advanced_set_cash(b,0);land_at(poor,a,19);
+    land_at(g,a,19);
+    const auto threat=acquisition_opportunity(g);REQUIRE(threat);
+    CHECK(threat->largest_opponent_group_count==2);
+    CHECK(threat->blocking_base_rent>0);
+    CHECK(threat->blocking_development_rent>0);
+    const auto less=acquisition_opportunity(poor);REQUIRE(less);
+    CHECK(less->blocking_development_rent==0);
+    CHECK(evaluate(*threat).strategic_value>evaluate(*less).strategic_value);
+    const auto defended=step_ai_acquisition(g);REQUIRE(defended);
+    CHECK(defended->kind==DecisionKind::purchase);
+    CHECK(g.property(at(19)).owner==a);
+    CHECK(g.property(at(5)).mortgage_principal==100);
+    CHECK(g.player(a).cash==20);
+    const auto declined=step_ai_acquisition(poor);REQUIRE(declined);
+    CHECK(declined->kind==DecisionKind::decline_purchase);
+    CHECK_FALSE(poor.property(at(5)).mortgage_principal);
+}
+
+TEST_CASE("Defensive spending cannot remove immediate rent safety or invent construction threats","[ai][acquisition][blocking]") {
+    auto f=example();f.largest_opponent_group_count=2;
+    f.blocking_base_rent=10;f.blocking_development_rent=200;
+    f.cash=140;f.cash_after=20;f.expected_next_roll_rent=300;f.reachable_peak_rent=500;
+    CHECK_FALSE(evaluate(f,"hard").acceptable);
+    f.expected_next_roll_rent=0;f.reachable_peak_rent=0;
+    CHECK(evaluate(f,"hard").acceptable);
+    f.wealth_horizon=true;
+    CHECK_FALSE(evaluate(f,"hard").acceptable); // no long-term defensive reserve concession
+    SetupRules r;r.advanced_controls_enabled=true;r.require_complete_group=false;
+    auto g=start(r);
+    park(g,a);buy_at(g,b,16);park(g,a);buy_at(g,b,18);land_at(g,a,19);
+    const auto relaxed=acquisition_opportunity(g);REQUIRE(relaxed);
+    CHECK(relaxed->blocking_base_rent>0);
+    CHECK(relaxed->blocking_development_rent==0);
 }

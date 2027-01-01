@@ -1,4 +1,5 @@
 #include "property_game/save_game.hpp"
+#include "property_game/session_save.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 #include <algorithm>
@@ -38,7 +39,7 @@ void pass(GameState& g,PlayerId player,DiceRoll roll) {
     g.resolve_no_action_landing(player);
 }
 struct TempDirectory {
-    std::filesystem::path path = std::filesystem::temp_directory_path() / ("ptgs-test-" + std::to_string(new_game_seed()));
+    std::filesystem::path path = std::filesystem::temp_directory_path() / ("mretro-test-" + std::to_string(new_game_seed()));
     TempDirectory() { REQUIRE(std::filesystem::create_directory(path)); }
     ~TempDirectory() { std::error_code ec; std::filesystem::remove_all(path,ec); }
 };
@@ -229,7 +230,7 @@ TEST_CASE("File APIs atomically replace a slot and allow named saves","[save]") 
     CHECK_THROWS_AS(save_slot_path(dir.path,11),SaveError);
     auto g=started();save_game(g,slot);same(g,load_game(slot));
     pass(g,a,{9,11});save_game(g,slot);same(g,load_game(slot));
-    const auto named=dir.path/"named game.ptgs";save_game(g,named);same(g,load_game(named));
+    const auto named=dir.path/"named game.mretro";save_game(g,named);same(g,load_game(named));
     const auto target=dir.path/"existing-directory";
     REQUIRE(std::filesystem::create_directory(target));
     std::ofstream(target/"untouched").put('x');
@@ -237,7 +238,7 @@ TEST_CASE("File APIs atomically replace a slot and allow named saves","[save]") 
     CHECK(std::filesystem::exists(target/"untouched"));
     same(g,load_game(slot));
     CHECK(std::none_of(std::filesystem::directory_iterator(dir.path),std::filesystem::directory_iterator{},
-        [](const auto& entry){return entry.path().filename().string().starts_with(".ptgs-tmp-");}));
+        [](const auto& entry){return entry.path().filename().string().starts_with(".mretro-tmp-");}));
 }
 TEST_CASE("Corrupt truncated oversized incompatible and structurally invalid saves reject without replacing game","[save]") {
     auto g=started();
@@ -297,7 +298,8 @@ TEST_CASE("Rechecksummed inconsistent finite bank and duplicate card state are r
 
 // The fixture uses one human and one neutral profile named "profile":
 // two optional flags, name length and bytes, difficulty, preference length and ten group IDs.
-constexpr std::size_t fixture_v11_extension=25U;
+constexpr std::size_t fixture_v17_v18_extension=2U*(39U*8U+7U*8U+2U)+8U;
+constexpr std::size_t fixture_v11_extension=fixture_v17_v18_extension+1U+18U+1U+25U+8U;
 constexpr std::size_t fixture_v10_extension=18U+fixture_v11_extension;
 constexpr std::size_t fixture_v7_v8_extension=fixture_v10_extension+2U+8U+7U+8U+8U+10U*8U+1U+8U;
 
@@ -347,12 +349,16 @@ TEST_CASE("Version-two pending advanced elimination migrates without changing th
     for(unsigned i=0;i<8U;++i) legacy[16U+i]=static_cast<std::uint8_t>(size>>(8U*i));
     rechecksum(legacy);
     auto copy=deserialize_game(legacy);
-    CHECK(serialize_game(copy)==current);
+    const auto migrated=serialize_game(copy);
+    CHECK(std::equal(migrated.begin()+32,migrated.end()-fixture_v17_v18_extension,current.begin()+32));
+    CHECK_FALSE(copy.player(a).activity.complete);
     CHECK(copy.audit_history()==g.audit_history());
     CHECK_FALSE(copy.bankruptcy_context()->voluntary_resignation);
     copy.pass_auction(b);
     g.pass_auction(b);
-    same(g,copy);
+    CHECK(copy.phase()==g.phase());
+    CHECK(copy.player(a).cash==g.player(a).cash);
+    CHECK(copy.player(b).cash==g.player(b).cash);
 }
 
 TEST_CASE("A rechecksummed save cannot restore a deed auction disabled by its rules","[save][rules]") {
@@ -390,7 +396,7 @@ TEST_CASE("Version-four saves migrate with speed die disabled and independent se
     CHECK(serialize_game(restored)==current);
 }
 
-TEST_CASE("Version-five sessions migrate to version eleven without changing the saved state","[save][rule_changes]") {
+TEST_CASE("Version-five sessions migrate to version thirteen without changing the saved state","[save][rule_changes]") {
     const auto current=serialize_game(started());
     auto old=current;
     old.resize(old.size()-fixture_v7_v8_extension);
@@ -447,14 +453,25 @@ TEST_CASE("Rechecksummed automated trade history rejects self or unknown peer ID
     g.reject_trade(b,g.pending_trade()->id);
     const auto saved=serialize_game(g);
     CHECK_FALSE(deserialize_game(saved).can_ai_propose_trade(a,b));
+    auto legacy=saved;
+    legacy.resize(legacy.size()-16U); // v18 vector length plus one initiator
+    legacy[8]=17;
+    const auto body=static_cast<std::uint64_t>(legacy.size()-32U);
+    for(unsigned i=0;i<8U;++i) legacy[16U+i]=static_cast<std::uint8_t>(body>>(8U*i));
+    rechecksum(legacy);
+    CHECK(serialize_game(deserialize_game(legacy))==saved);
+    auto invalid_initiator=saved;
+    invalid_initiator[invalid_initiator.size()-8U]=255U;
+    rechecksum(invalid_initiator);
+    CHECK_THROWS_AS(deserialize_game(invalid_initiator),SaveError);
     // Before the v9 stream, the final v8 field is the last (one) peer ID, encoded as eight bytes.
     auto bad=saved;
-    REQUIRE(bad[bad.size()-16U-fixture_v10_extension]==static_cast<std::uint8_t>(b));
-    bad[bad.size()-16U-fixture_v10_extension]=static_cast<std::uint8_t>(a);
+    REQUIRE(bad[bad.size()-24U-fixture_v10_extension]==static_cast<std::uint8_t>(b));
+    bad[bad.size()-24U-fixture_v10_extension]=static_cast<std::uint8_t>(a);
     rechecksum(bad);
     CHECK_THROWS_AS(deserialize_game(bad),SaveError);
     bad=saved;
-    bad[bad.size()-16U-fixture_v10_extension]=255U;
+    bad[bad.size()-24U-fixture_v10_extension]=255U;
     rechecksum(bad);
     CHECK_THROWS_AS(deserialize_game(bad),SaveError);
 }
@@ -525,4 +542,142 @@ TEST_CASE("Rechecksummed rent-challenge saves reject expired pending challenge a
     corrupt[index]='X';
     rechecksum(corrupt);
     CHECK_THROWS_AS(deserialize_game(corrupt),SaveError);
+}
+
+TEST_CASE("Version-eleven saves migrate with empty trade rejection memory","[save][ai][trade]") {
+    const auto current=serialize_game(started());
+    auto old=current;
+    old.resize(old.size()-28U-fixture_v17_v18_extension); // v15, v12 empty rejected-offer vector and v14 decision flag
+    old[8]=11;
+    const auto size=static_cast<std::uint64_t>(old.size()-32U);
+    for(unsigned i=0;i<8U;++i) old[16U+i]=static_cast<std::uint8_t>(size>>(8U*i));
+    rechecksum(old);
+    CHECK(serialize_game(deserialize_game(old))==current);
+}
+
+
+TEST_CASE("Version-thirteen saves migrate with no human rent decision","[save][cheating]") {
+    const auto current=serialize_game(started());
+    auto old=current;old.resize(old.size()-20U-fixture_v17_v18_extension);old[8]=13;
+    const auto size=static_cast<std::uint64_t>(old.size()-32U);
+    for(unsigned i=0;i<8U;++i) old[16U+i]=static_cast<std::uint8_t>(size>>(8U*i));
+    rechecksum(old);
+    auto g=deserialize_game(old);
+    CHECK_FALSE(g.pending_rent_decision());
+    CHECK(serialize_game(g)==current);
+}
+
+TEST_CASE("Ordinary substitution preserves profile identity and the seat's assets","[save][profiles]") {
+    SetupRules r;r.starting_deeds_per_player=1;
+    PlayerSetup human{"Guest profile",ControllerKind::human,{}};
+    human.human_profile_id=42;
+    GameState g(make_us_board(),r,{human,{"AI",ControllerKind::random_ai,{}}},123);
+    g.roll_for_order(a,DiceRoll{5,6});
+    g.roll_for_order(b,DiceRoll{1,2});
+    const auto cash=g.player(a).cash;
+    const auto rng=g.rng_state();
+    g.substitute_controller(a,ControllerKind::random_ai,AiDifficulty::hard);
+    CHECK(g.player(a).setup.human_profile_id==42);
+    CHECK(g.player(a).controller_type_changed);
+    CHECK(g.player(a).cash==cash);
+    CHECK(g.rng_state()==rng);
+    REQUIRE(g.player(a).personality);
+    CHECK(g.player(a).personality->difficulty==AiDifficulty::hard);
+    CHECK(g.audit_history().back().kind==AuditKind::controller_substitution);
+    auto copy=deserialize_game(serialize_game(g));
+    CHECK(copy.player(a).setup.human_profile_id==42);
+    CHECK(copy.player(a).controller_type_changed);
+    copy.substitute_controller(a,ControllerKind::human);
+    CHECK(copy.player(a).controller_type_changed);
+    CHECK_FALSE(copy.player(a).personality);
+    CHECK(copy.player(a).cash==cash);
+    CHECK(serialize_game(deserialize_game(serialize_game(copy)))==serialize_game(copy));
+}
+
+TEST_CASE("Ordinary substitution cannot add a second human in a cheating game","[save][profiles][cheating]") {
+    SetupRules r;r.cheating_enabled=true;r.max_cheat_attempts=1;
+    GameState g(make_us_board(),r,{{"Human",ControllerKind::human,{}},{"AI",ControllerKind::random_ai,{}}},123);
+    g.roll_for_order(a,DiceRoll{5,6});
+    g.roll_for_order(b,DiceRoll{1,2});
+    const auto bytes=serialize_game(g);
+    CHECK_THROWS(g.substitute_controller(b,ControllerKind::human));
+    CHECK(serialize_game(g)==bytes);
+    g.substitute_controller(a,ControllerKind::random_ai);
+    CHECK(g.player(a).advanced.cheats_left==1);
+    g.substitute_controller(b,ControllerKind::human);
+    CHECK(g.player(b).advanced.cheats_left==1);
+    CHECK(g.player(b).controller_type_changed);
+    g.roll_movement(a,DiceRoll{1,2});
+    CHECK_THROWS(g.substitute_controller(a,ControllerKind::human));
+}
+
+TEST_CASE("Version 15 unfinished saves migrate without manufacturing a competitive result","[save][victory]") {
+    auto bytes=serialize_game(started());
+    bytes.resize(bytes.size()-fixture_v17_v18_extension);
+    REQUIRE(bytes.back()==0U);
+    bytes.pop_back();bytes[8]=15U;
+    const auto size=static_cast<std::uint64_t>(bytes.size()-32U);
+    for(unsigned i=0;i<8U;++i) bytes[16U+i]=static_cast<std::uint8_t>(size>>(i*8U));
+    rechecksum(bytes);
+    const auto g=deserialize_game(bytes);
+    CHECK_FALSE(g.competitive_result());
+    CHECK(g.phase()==TurnPhase::awaiting_roll);
+}
+
+TEST_CASE("GUI session saves preserve native engine bytes and independent presentation","[save][session]") {
+    TempDirectory dir;
+    auto g=started();
+    g.roll_movement(a,DiceRoll{1,2}); // pending purchase
+    SessionPresentation p;
+    std::swap(p.colors[0],p.colors[1]);std::swap(p.shapes[0],p.shapes[2]);
+    p.elapsed_ms=987654;
+    const auto path=dir.path/"session.mretro";
+    save_session({g,p},path);
+    auto restored=load_session(path);
+    CHECK(restored.presentation==p);
+    same(g,restored.game);
+    same(g,load_game(path)); // engine callers also understand the envelope
+    g.purchase_landing(a,g.preview_purchase(a));
+    restored.game.purchase_landing(a,restored.game.preview_purchase(a));
+    same(g,restored.game);
+    save_game(g,dir.path/"legacy.mretro");
+    const auto legacy=load_session(dir.path/"legacy.mretro");
+    same(g,legacy.game);
+    CHECK(legacy.presentation==SessionPresentation{});
+    auto invalid=p;invalid.colors[0]=invalid.colors[1];
+    CHECK_THROWS_AS(save_session({g,invalid},path),SaveError);
+    CHECK(load_session(path).presentation==p);
+    std::ofstream corrupt(path,std::ios::binary|std::ios::trunc);corrupt<<"broken";corrupt.close();
+    CHECK_THROWS_AS(load_session(path),SaveError);
+}
+
+TEST_CASE("Solo session persists the acknowledged competitive result and large balances","[save][session]") {
+    TempDirectory dir;
+    SetupRules r;r.continue_with_sole_survivor=true;r.free_parking_fixed_reward=5000;
+    auto g=started(r);
+    g.resign(a,true);
+    REQUIRE(g.solo_playing());
+    SessionPresentation p;p.victory_acknowledged=true;p.elapsed_ms=123456;
+    save_session({g,p},dir.path/"solo.mretro");
+    const auto restored=load_session(dir.path/"solo.mretro");
+    same(g,restored.game);
+    CHECK(restored.presentation==p);
+    CHECK(restored.game.solo_playing());
+    CHECK(restored.game.competitive_result()->outcome.winner==b);
+}
+
+TEST_CASE("Version 16 activity migration marks missing counters instead of inventing rolls","[save][statistics]") {
+    auto game=started();
+    buy(game,a,{1,2});
+    auto bytes=serialize_game(game);
+    REQUIRE(game.player(a).activity.dice_totals[1]==1U);
+    bytes.resize(bytes.size()-fixture_v17_v18_extension);
+    bytes[8]=16;
+    const auto size=static_cast<std::uint64_t>(bytes.size()-32U);
+    for(unsigned i=0;i<8U;++i) bytes[16U+i]=static_cast<std::uint8_t>(size>>(i*8U));
+    rechecksum(bytes);
+    const auto restored=deserialize_game(bytes);
+    CHECK_FALSE(restored.player(a).activity.complete);
+    CHECK(restored.player(a).activity.dice_totals[1]==0U);
+    CHECK(restored.player_statistics(a).completed_moves==1U);
 }

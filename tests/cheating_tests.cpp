@@ -48,7 +48,7 @@ TEST_CASE("Rent cheating is opt-in and rejects multiple human seats","[cheating]
     CHECK_FALSE(g.pending_rent_challenge());
 }
 
-TEST_CASE("A human property owner has a silent two-stage challenge window, with exact restore","[cheating][save]") {
+TEST_CASE("A human property owner has a silent immediate challenge window, with exact restore","[cheating][save]") {
     auto g=rent_game(enabled(),human("A"),bot("B",100));
     const auto dice=g.rng_state(),luck=g.luck_rng_state();
     const auto cash_a=g.player(a).cash,cash_b=g.player(b).cash;
@@ -62,10 +62,11 @@ TEST_CASE("A human property owner has a silent two-stage challenge window, with 
     CHECK(g.rng_state()==dice);
     CHECK(g.luck_rng_state()==luck);
     CHECK(decision_context(g)->actor==a);
-    CHECK_FALSE(offers(g,DecisionKind::challenge_rent_cheat));
-    CHECK_THROWS(g.challenge_rent_cheat(a,debt->id));
+    CHECK(offers(g,DecisionKind::challenge_rent_cheat));
+    auto immediate=g;immediate.challenge_rent_cheat(a,debt->id);
+    CHECK_FALSE(immediate.pending_rent_challenge());
     g.advance_clock(4999);
-    CHECK_FALSE(g.can_challenge_rent_cheat(a));
+    CHECK(g.can_challenge_rent_cheat(a));
     g.advance_clock(1);
     CHECK(offers(g,DecisionKind::challenge_rent_cheat));
     CHECK_FALSE(g.can_challenge_rent_cheat(b));
@@ -277,4 +278,42 @@ TEST_CASE("Cheating configuration is locked and a timed pause preserves the chal
     desired=copy.rules();
     ++desired.max_cheat_attempts;
     CHECK_THROWS(copy.preview_rule_changes(desired));
+}
+
+
+TEST_CASE("Human rent decision preserves exact amount and deadline through restore","[cheating][save]") {
+    auto g=rent_game(enabled(),bot("A"),human("B"));
+    const auto cash=g.player(b).cash;
+    g.begin_rent_decision(b);
+    REQUIRE(g.pending_rent_decision());
+    const auto amount=g.pending_rent_decision()->obligation.amount;
+    CHECK(amount>0);CHECK(g.player(b).cash==cash);
+    CHECK_THROWS(g.begin_rent_decision(b));
+    g.advance_clock(4999);
+    auto copy=deserialize_game(serialize_game(g));
+    REQUIRE(copy.pending_rent_decision());
+    CHECK(copy.pending_rent_decision()->elapsed_ms==4999);
+    g.advance_clock(1);copy.advance_clock(1);
+    CHECK(serialize_game(g)==serialize_game(copy));
+    CHECK_FALSE(g.pending_rent_decision());
+    CHECK(g.player(b).cash==cash-amount);
+    CHECK(g.player(b).advanced.cheats_left==5);
+    CHECK_FALSE(g.can_attempt_rent_cheat(b));
+}
+
+TEST_CASE("Prepared utility rent is calculated once for the human choice","[cheating][utility][save]") {
+    auto r=enabled();r.utility_roll_mode=UtilityRollMode::fresh;r.dice_sides=20;
+    auto g=rent_game(r,bot("A"),human("B"),42,{5,7});
+    g.begin_rent_decision(b);
+    REQUIRE(g.pending_rent_decision());
+    auto copy=deserialize_game(serialize_game(g));
+    const auto prepared=*g.pending_rent_decision();
+    const auto rng=g.rng_state();
+    const auto result=g.resolve_owned_landing(b);
+    REQUIRE(result);CHECK(*result==prepared.obligation);
+    CHECK(g.rng_state()==rng);
+    (void)copy.resolve_owned_landing(b,std::nullopt,true);
+    CHECK(copy.rng_state()==rng);
+    CHECK(copy.player(b).advanced.cheats_left==4);
+    CHECK_FALSE(copy.pending_rent_decision());
 }

@@ -31,7 +31,7 @@ struct AdvancedPlayerSettings {
     bool operator==(const AdvancedPlayerSettings&) const = default;
 };
 
-enum class AuditKind { advanced_edit, manual_intervention, automatic_intervention, rule_change, luck_intervention, cheating };
+enum class AuditKind { advanced_edit, manual_intervention, automatic_intervention, rule_change, luck_intervention, cheating, controller_substitution };
 struct AuditEntry {
     std::uint64_t sequence{};
     std::uint64_t completed_moves{};
@@ -58,6 +58,10 @@ struct StalemateCounters {
     std::uint64_t second_moves{};
     bool second_due{}; // evaluate after first decision at shared boundary
 };
+
+inline constexpr std::size_t diagnostic_capture_limit=4096;
+inline constexpr std::size_t diagnostic_message_limit=1024;
+inline constexpr char diagnostic_limit_notice[]="Diagnostic capture limit reached; further events are not retained.";
 
 struct DiagnosticEvent {
     std::uint64_t completed_moves{};

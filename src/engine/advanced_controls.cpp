@@ -63,10 +63,11 @@ bool blank(const std::string& s) {
 }
 }
 
-void GameState::require_advanced_boundary(bool allow_finished) const {
+void GameState::require_advanced_boundary(bool allow_finished, bool allow_initial) const {
     if (!rules_.advanced_controls_enabled)
         throw std::logic_error("Advanced Game Controls were not enabled at setup");
-    if (phase_ != TurnPhase::awaiting_roll && !(allow_finished && phase_ == TurnPhase::finished))
+    if (phase_ != TurnPhase::awaiting_roll && !(allow_finished && phase_ == TurnPhase::finished) &&
+        !(allow_initial && phase_ == TurnPhase::awaiting_start_order && order_rolls_.empty() && order_candidates_.size()==players_.size()))
         throw std::logic_error("Advanced controls require a safe pre-roll boundary");
 }
 
@@ -79,8 +80,17 @@ void GameState::audit(AuditKind kind, std::optional<PlayerId> id, std::string fi
         completed_moves_, kind, current_player_, id, std::move(field), std::move(before), std::move(after)});
 }
 void GameState::diagnose(std::string message) {
-    if (rules_.diagnostic_log_enabled)
-        diagnostic_events_.push_back({completed_moves_, std::move(message)});
+    if (!rules_.diagnostic_log_enabled) return;
+    // Keep a bounded, append-only capture so export cursors stay valid and
+    // optional diagnostics cannot consume the entire native save budget.
+    if(diagnostic_events_.size()>=diagnostic_capture_limit) return;
+    if(diagnostic_events_.size()==diagnostic_capture_limit-1)
+        message=diagnostic_limit_notice;
+    else if(message.size()>diagnostic_message_limit) {
+        message.resize(diagnostic_message_limit-3);
+        message+="...";
+    }
+    diagnostic_events_.push_back({completed_moves_, std::move(message)});
 }
 DiagnosticWriteResult GameState::append_diagnostics(const std::filesystem::path& file, std::size_t cursor) const {
     if (cursor > diagnostic_events_.size()) return {cursor, "Invalid diagnostic cursor"};
@@ -100,12 +110,17 @@ DiagnosticWriteResult GameState::append_diagnostics(const std::filesystem::path&
 }
 
 void GameState::advanced_set_cash(PlayerId id, Money cash) {
-    require_advanced_boundary();
+    require_advanced_boundary(false,true);
     if (cash < 0 || !player(id).active) throw std::invalid_argument("Invalid cash adjustment");
     auto next = *this;
     auto& p = next.mutable_player(id);
     if (p.cash == cash) return;
-    if (next.rules_.bank_budget) {
+    if (next.phase_==TurnPhase::awaiting_start_order && next.bank_.cash_reserve) {
+        // Initial cash overrides redistribute the configured finite supply.
+        const auto reserve=checked_subtract(*next.bank_.cash_reserve,checked_subtract(cash,p.cash));
+        if(reserve<0) throw std::logic_error("Insufficient bank supply for starting cash");
+        next.bank_.cash_reserve=reserve;
+    } else if (next.rules_.bank_budget) {
         // An explicit cash edit is a budget adjustment, not an ordinary bank payout.
         const auto old = *next.rules_.bank_budget;
         const auto budget = checked_add(old, checked_subtract(cash, p.cash));
@@ -117,7 +132,7 @@ void GameState::advanced_set_cash(PlayerId id, Money cash) {
     *this = std::move(next);
 }
 void GameState::advanced_relocate(PlayerId id, SpaceId space) {
-    require_advanced_boundary();
+    require_advanced_boundary(false,true);
     (void)board_.by_id(space);
     auto next = *this;
     auto& p = next.mutable_player(id);
@@ -133,6 +148,35 @@ void GameState::advanced_relocate(PlayerId id, SpaceId space) {
     p.failed_jail_rolls = 0;
     *this = std::move(next);
 }
+void GameState::substitute_controller(PlayerId id, ControllerKind kind, AiDifficulty difficulty) {
+    if (phase_ != TurnPhase::awaiting_roll) throw std::logic_error("Controller substitution requires a safe pre-roll boundary");
+    const auto& seat=player(id);
+    if (!seat.active || (kind!=ControllerKind::human && kind!=ControllerKind::random_ai) ||
+        (seat.setup.controller==ControllerKind::human)==(kind==ControllerKind::human) ||
+        static_cast<unsigned>(difficulty)>static_cast<unsigned>(AiDifficulty::hard))
+        throw std::invalid_argument("Invalid controller substitution");
+    auto next=*this;
+    auto& p=next.mutable_player(id);
+    const auto before=controller_value(p.setup);
+    const auto old=p.advanced;
+    p.setup.controller=kind;p.setup.personality_id.reset();p.setup.profile.reset();
+    p.setup.random_difficulty=difficulty;
+    next.initialize_personality(p);
+    if (kind==ControllerKind::human) p.advanced={};
+    p.advanced.cheats_left=old.cheats_left;
+    if (rules_.advanced_controls_enabled) {
+        p.advanced.luck_direction=old.luck_direction;
+        p.advanced.luck_probability=old.luck_probability;
+        p.advanced.luck_candidates=old.luck_candidates;
+        p.advanced.luck_activations_remaining=old.luck_activations_remaining;
+    }
+    if (rules_.cheating_enabled && std::count_if(next.players_.begin(),next.players_.end(),
+        [](const auto& s){return s.active && s.setup.controller==ControllerKind::human;})>1)
+        throw std::logic_error("Cheating requires at most one human seat");
+    if (victory_.kind==VictoryKind::none) p.controller_type_changed=true;
+    next.audit(AuditKind::controller_substitution,id,"controller",before,controller_value(p.setup));
+    *this=std::move(next);
+}
 void GameState::advanced_set_controller(PlayerId id, ControllerKind kind, std::optional<std::string> personality) {
     require_advanced_boundary();
     if (!player(id).active ||
@@ -147,12 +191,13 @@ void GameState::advanced_set_controller(PlayerId id, ControllerKind kind, std::o
     setup.personality_id = std::move(personality);
     const auto after = controller_value(setup);
     if (before == after) return;
+    if ((before=="human")!=(after=="human") && victory_.kind==VictoryKind::none) p.controller_type_changed=true;
     const auto old_settings=p.advanced;
     next.initialize_personality(p);
     auto desired=kind==ControllerKind::human ? AdvancedPlayerSettings{} : p.advanced;
     if (rules_.cheating_enabled) {
         if (std::count_if(next.players_.begin(), next.players_.end(),
-            [](const auto& seat){ return seat.setup.controller == ControllerKind::human; }) > 1)
+            [](const auto& seat){ return seat.active && seat.setup.controller == ControllerKind::human; }) > 1)
             throw std::logic_error("Cheating requires at most one human seat");
         desired.cheats_left=old_settings.cheats_left; // never replenish on controller switches
     }
@@ -177,7 +222,7 @@ void GameState::advanced_set_ai_difficulty(PlayerId id,AiDifficulty difficulty) 
     *this=std::move(next);
 }
 void GameState::advanced_set_next_throw(PlayerId id, std::optional<DiceRoll> roll) {
-    require_advanced_boundary();
+    require_advanced_boundary(false,true);
     if (!player(id).active) throw std::invalid_argument("Inactive player");
     if (roll) validate_roll(*roll, rules_.dice_sides);
     auto next = *this;
@@ -188,7 +233,7 @@ void GameState::advanced_set_next_throw(PlayerId id, std::optional<DiceRoll> rol
     *this = std::move(next);
 }
 void GameState::advanced_set_luck(PlayerId id, int luck) {
-    require_advanced_boundary();
+    require_advanced_boundary(false,true);
     if (luck < -100 || luck > 100 || !player(id).active)
         throw std::invalid_argument("Luck must be between -100 and 100 for an active player");
     auto next = *this;
@@ -201,7 +246,7 @@ void GameState::advanced_set_luck(PlayerId id, int luck) {
     *this = std::move(next);
 }
 void GameState::advanced_set_player_settings(PlayerId id, const AdvancedPlayerSettings& settings) {
-    require_advanced_boundary();
+    require_advanced_boundary(false,true);
     if (!player(id).active || settings.sell_willingness > 100 || settings.luck_probability > 100 ||
         settings.observant > 99 ||
         (rules_.cheating_enabled && settings.cheats_left > player(id).advanced.cheats_left) || settings.cheat_probability > 100 || settings.colour > 0xffffffU ||
@@ -341,6 +386,7 @@ void GameState::finish_boundary_elimination() {
         const auto active = std::count_if(players_.begin(), players_.end(), [](const auto& p) { return p.active; });
         if (active == 1) {
             victory_ = {VictoryKind::winner, current_player_};
+            capture_competitive_result();
             if (!rules_.continue_with_sole_survivor) {
                 timer_.paused = false;
                 current_player_.reset(); consecutive_doubles_ = 0; phase_ = TurnPhase::finished; return;

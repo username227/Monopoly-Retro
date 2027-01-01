@@ -6,6 +6,19 @@
 #include <vector>
 
 namespace property_game::detail {
+// Exact fraction comparison, without multiplying wide monetary values or
+// depending on floating-point rounding across compiler/platform combinations.
+inline bool greater_ratio(Money a,Money b,Money c,Money d) {
+    bool reverse=false;
+    for(;;) {
+        const auto q1=a/b,q2=c/d;
+        if(q1!=q2) return reverse?q1<q2:q1>q2;
+        const auto r1=a%b,r2=c%d;
+        if(r1==0 || r2==0) return reverse?r1<r2:r1>r2;
+        a=b;b=r1;c=d;d=r2;reverse=!reverse;
+    }
+}
+
 // Exact subset feasibility for up to 28 mortgage advances with a finite
 // reserve, via two bounded half-lists. Unlimited bank uses a capped sum.
 inline bool mortgage_subset_can_cover(const std::vector<Money>& amounts, Money need,

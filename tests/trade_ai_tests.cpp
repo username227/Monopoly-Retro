@@ -16,7 +16,7 @@ constexpr auto at(unsigned n){return static_cast<SpaceId>(n);}
 using D=DecisionKind;
 using P=TurnPhase;
 GameState start(SetupRules r={},bool ai_a=true,bool ai_b=true,bool third=false,
-                BoardDefinition board=make_us_board()) {
+                BoardDefinition board=make_us_board(),bool transaction_windows=false) {
     r.advanced_controls_enabled=true;r.go_salary=0;
     std::vector<PlayerSetup> setup{{"A",ai_a?ControllerKind::predefined_ai:ControllerKind::human,
         ai_a?std::optional<std::string>{"normal"}:std::nullopt},
@@ -24,6 +24,7 @@ GameState start(SetupRules r={},bool ai_a=true,bool ai_b=true,bool third=false,
         ai_b?std::optional<std::string>{"normal"}:std::nullopt}};
     if(third) setup.push_back({"C",ControllerKind::human,{}});
     GameState g(std::move(board),r,std::move(setup),913);
+    if(transaction_windows) g.enable_transaction_windows();
     g.roll_for_order(a,DiceRoll{5,6});g.roll_for_order(b,DiceRoll{3,4});
     if(third) g.roll_for_order(c,DiceRoll{1,2});
     REQUIRE(g.current_player()==a);
@@ -157,8 +158,12 @@ TEST_CASE("Lowball offer receives a revised cash counter and expired automated n
     const auto offer=g.pending_trade()->id;
     auto saved=serialize_game(g);
     auto copy=deserialize_game(saved);
-    const auto move=step(g);REQUIRE(move.kind==D::trade_counter);
+    std::optional<TradeReason> reason;
+    const auto actual=step_ai_trade(g,&reason);REQUIRE(actual);
+    const auto move=*actual;REQUIRE(move.kind==D::trade_counter);
+    CHECK(reason==TradeReason::unacceptable);
     CHECK(step(copy)==move);
+    CHECK(serialize_game(g)==serialize_game(copy));
     REQUIRE(g.pending_trade());
     CHECK(g.pending_trade()->id>offer);CHECK(g.pending_trade()->round==2U);
     CHECK(g.pending_trade()->preview.terms.proposer==b);
@@ -185,7 +190,7 @@ TEST_CASE("Lowball offer receives a revised cash counter and expired automated n
     CHECK_FALSE(capped.pending_trade());
 }
 
-TEST_CASE("AI proposal window persists through reject restore and new movement, independently for each peer","[ai][trade][save]") {
+TEST_CASE("AI initiation limit persists through rejection and restore, across all peers","[ai][trade][save]") {
     auto g=start({},true,false,true);
     buy(g,a,16);park(g,b);park(g,c);
     CHECK(g.can_ai_propose_trade(a,b));CHECK(g.can_ai_propose_trade(a,c));
@@ -195,15 +200,51 @@ TEST_CASE("AI proposal window persists through reject restore and new movement, 
     pending.reject_trade(b,pending.pending_trade()->id);
     g.reject_trade(b,g.pending_trade()->id);
     CHECK(serialize_game(pending)==serialize_game(g));
-    CHECK_FALSE(g.can_ai_propose_trade(a,b));CHECK(g.can_ai_propose_trade(a,c));
+    CHECK_FALSE(g.can_ai_propose_trade(a,b));CHECK_FALSE(g.can_ai_propose_trade(a,c));
     CHECK_THROWS_AS(g.propose_ai_trade(first,g.preview_trade(first)),std::logic_error);
     auto second=first;second.recipient=c;
-    g.propose_ai_trade(second,g.preview_trade(second));g.reject_trade(c,g.pending_trade()->id);
+    CHECK_THROWS_AS(g.propose_ai_trade(second,g.preview_trade(second)),std::logic_error);
     auto restored=deserialize_game(serialize_game(g));
     CHECK_FALSE(restored.can_ai_propose_trade(a,b));CHECK_FALSE(restored.can_ai_propose_trade(a,c));
     CHECK_FALSE(step_ai_trade(restored));
     park(restored,a);park(restored,b);park(restored,c);
     CHECK(restored.can_ai_propose_trade(a,b));CHECK(restored.can_ai_propose_trade(a,c));
+}
+
+TEST_CASE("AI initiation limit spans pre-roll, doubles and end-turn windows","[ai][trade][save]") {
+    SetupRules r;
+    r.trade_timing=TransactionTiming::between_and_own_turn;
+    auto g=start(r,true,false,true,make_us_board(),true);
+    const auto first=deal({20,{},{}},{0,{},{}});
+    g.propose_ai_trade(first,g.preview_trade(first));
+    g.reject_trade(b,g.pending_trade()->id);
+    g.advanced_relocate(a,at(18));
+    REQUIRE(g.roll_movement(a,DiceRoll{1,1}).outcome==MoveOutcome::landed);
+    g.resolve_no_action_landing(a);
+    REQUIRE(g.phase()==P::awaiting_roll);
+    g=deserialize_game(serialize_game(g));
+    CHECK_FALSE(g.can_ai_propose_trade(a,b));
+    CHECK_FALSE(g.can_ai_propose_trade(a,c));
+    park(g,a);
+    REQUIRE(g.phase()==P::awaiting_turn_end);
+    g=deserialize_game(serialize_game(g));
+    CHECK_FALSE(g.can_ai_propose_trade(a,b));
+    CHECK_FALSE(g.can_ai_propose_trade(a,c));
+    for(const auto actor:{b,c}) {
+        g.continue_turn(*g.current_player());
+        REQUIRE(g.current_player()==actor);
+        REQUIRE(g.phase()==P::between_turns);
+        g.continue_turn(actor);
+        park(g,actor);
+    }
+    g.continue_turn(c);
+    REQUIRE(g.phase()==P::between_turns);
+    CHECK(g.can_ai_propose_trade(a,b));
+    g.propose_ai_trade(first,g.preview_trade(first));
+    g.accept_trade(b,g.pending_trade()->id,g.pending_trade()->preview);
+    CHECK_FALSE(g.can_ai_propose_trade(a,c));
+    g.continue_turn(a);
+    CHECK_FALSE(g.can_ai_propose_trade(a,b));
 }
 
 TEST_CASE("Trade-assisted debt recovery precedes bankruptcy and uses actual net cash","[ai][trade][debt]") {
@@ -406,7 +447,16 @@ TEST_CASE("Trade valuation increases willingness under liquidity pressure and re
     const auto third=evaluate_trade(rail,personality,settings).gain;
     rail.actor.before.groups[8]=rail.actor.after.groups[8];
     rail.actor.after.groups[8]={GroupId::railroad,4,4,800,0,0,800};
-    CHECK(evaluate_trade(rail,personality,settings).gain>third);
+    const auto fourth=evaluate_trade(rail,personality,settings).gain;
+    CHECK(fourth>third);
+    // Identical public rent and asset facts at the same preference rank:
+    // no railroad-only bonus beyond ordinary completion and actual rent.
+    auto street=rail;
+    street.actor.before.groups[8].group=GroupId::brown;
+    street.actor.after.groups[8].group=GroupId::brown;
+    auto equivalent=personality;
+    equivalent.preferences[1]=GroupId::brown;
+    CHECK(evaluate_trade(street,equivalent,settings).gain==fourth);
 }
 
 TEST_CASE("Omitted groups are not actively sought but a favorable unsolicited acquisition can be accepted","[ai][trade]") {
@@ -548,4 +598,81 @@ TEST_CASE("Trade policy distinguishes development funding, difficulty and negoti
     CHECK(evaluate_trade(q,normal.personality,reluctant).margin<initial.margin);
     q.negotiation_round=3;
     CHECK(evaluate_trade(q,normal.personality,normal.settings).margin>initial.margin);
+}
+
+TEST_CASE("Early isolated deeds do not trigger speculative unsolicited trades","[ai][trade][initiative]") {
+    auto g=start({},true,false);
+    buy(g,a,16);buy(g,b,31);
+    const auto bytes=serialize_game(g);
+    const auto op=trade_opportunity(g);REQUIRE(op);
+    REQUIRE_FALSE(op->quotes.empty());
+    CHECK_FALSE(step_ai_trade(g));
+    CHECK_FALSE(g.pending_trade());
+    CHECK(serialize_game(g)==bytes);
+    // A genuine reciprocal completion remains actionable immediately.
+    auto strong=reciprocal();
+    REQUIRE(step_ai_trade(strong));
+    CHECK(strong.pending_trade());
+}
+
+TEST_CASE("Abundant bank deeds discourage marginal trades until the market tightens","[ai][trade][initiative]") {
+    auto g=start({},true,false);
+    buy(g,a,8);buy(g,b,6);
+    buy(g,a,1);buy(g,b,37);
+    buy(g,a,12);park(g,b);
+    auto op=trade_opportunity(g);REQUIRE(op);
+    REQUIRE_FALSE(op->quotes.empty());
+    CHECK(op->bank_owned_deed_percent==82U); // five of 28 deeds purchased
+    const auto bytes=serialize_game(g);
+    CHECK_FALSE(step_ai_trade(g));
+    CHECK(serialize_game(g)==bytes);
+
+    // Hold the proposed transaction and both portfolios constant to isolate
+    // the value of alternative acquisitions from the public bank supply.
+    const auto choose=[&](const TradeOpportunity& market) {
+        return RuleBasedTradePolicy{}.choose_with_trade(*g.player(a).personality,
+            g.player(a).advanced,market.context,{},market);
+    };
+    CHECK_FALSE(choose(*op));
+    CHECK(op->cheapest_bank_deed[1]==120);
+    op->bank_owned_deed_percent=40;
+    CHECK_FALSE(choose(*op));
+    // An unaffordable bank deed cannot substitute for an exchange.
+    op->cheapest_bank_deed[1]=g.player(a).cash+1;
+    CHECK(choose(*op));
+    // The same partial group is now blocked by rival ownership; the bank
+    // no longer offers a route to it, making negotiation worthwhile.
+    op->cheapest_bank_deed[1].reset();
+    CHECK(choose(*op));
+    op->bank_owned_deed_percent=0;
+    op->cheapest_bank_deed={};
+    CHECK(choose(*op));
+}
+
+TEST_CASE("Rejected AI offer is reconsidered for economic changes not elapsed moves","[ai][trade][initiative][save]") {
+    auto g=reciprocal();
+    const auto t=deal({0,{at(13)},{}},{0,{at(19)},{}});
+    g.propose_ai_trade(t,g.preview_trade(t));
+    g.reject_trade(b,g.pending_trade()->id);
+    CHECK(g.repeats_rejected_ai_trade(t));
+    auto restored=deserialize_game(serialize_game(g));
+    CHECK(restored.repeats_rejected_ai_trade(t));
+    // No salary, property or other relevant change occurs on these moves.
+    park(restored,a);park(restored,b);
+    CHECK(restored.can_ai_propose_trade(a,b));
+    CHECK(restored.repeats_rejected_ai_trade(t));
+    auto better=t;better.offered.cash=50;
+    CHECK_FALSE(restored.repeats_rejected_ai_trade(better));
+    const auto op=trade_opportunity(restored);REQUIRE(op);
+    CHECK(std::none_of(op->quotes.begin(),op->quotes.end(),[&](const auto& q) {
+        return q.action.trade_terms==t;
+    }));
+    // Changing the cash balance while still solvent is not a reason to
+    // bombard the same recipient with alternate compensation bundles.
+    restored.advanced_set_cash(b,restored.player(b).cash+100);
+    CHECK(restored.repeats_rejected_ai_trade(t));
+    auto alternative=t;alternative.offered.deeds={at(16)};
+    CHECK(restored.repeats_rejected_ai_trade(alternative));
+    restored.mortgage(a,at(16)); // affected orange group changes
+    CHECK_FALSE(restored.repeats_rejected_ai_trade(t));
 }

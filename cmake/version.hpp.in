@@ -3,5 +3,5 @@
 #include <string_view>
 
 namespace property_game::detail {
-inline constexpr std::string_view build_version = "@PROJECT_VERSION@";
+inline constexpr std::string_view build_version = "@PROJECT_VERSION@@PROPERTY_GAME_VERSION_SUFFIX@";
 }

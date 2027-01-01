@@ -106,6 +106,36 @@ bool GameState::timing_allows(TransactionTiming timing, PlayerId id, TurnPhase p
     return phase == TurnPhase::between_turns && timing == TransactionTiming::between_and_own_turn;
 }
 
+bool GameState::construction_window(PlayerId id) const {
+    const auto& p=player(id);
+    return p.active && (!p.jailed || rules_.jailed_can_build_sell) &&
+        timing_allows(rules_.construction_timing,id,phase_);
+}
+
+bool GameState::mortgage_window(PlayerId id) const {
+    const auto& p=player(id);
+    return p.active && (!p.jailed || rules_.jailed_can_mortgage_redeem) &&
+        timing_allows(TransactionTiming::before_roll,id,phase_);
+}
+
+bool GameState::trade_window(PlayerId proposer,PlayerId recipient) const {
+    if(proposer==recipient) return false;
+    const auto& a=player(proposer);const auto& b=player(recipient);
+    if(!a.active||!b.active) return false;
+    const bool debt=phase_==TurnPhase::awaiting_debt||phase_==TurnPhase::awaiting_jail_fine;
+    const bool auction=phase_==TurnPhase::awaiting_auction;
+    if(debt||auction) {
+        if(financing_player()!=proposer||(auction&&auction_->leader==recipient)) return false;
+        return rules_.jailed_can_trade||((debt||!a.jailed)&&!b.jailed);
+    }
+    if(!transaction_boundary(phase_)||(!rules_.jailed_can_trade&&(a.jailed||b.jailed))) return false;
+    if(phase_==TurnPhase::between_turns)
+        return timing_allows(rules_.trade_timing,proposer,phase_);
+    if(!current_player_||!timing_allows(rules_.trade_timing,*current_player_,phase_)) return false;
+    return proposer==*current_player_ ||
+        (recipient==*current_player_&&transaction_windows_enabled_&&rules_.trade_timing!=TransactionTiming::before_roll);
+}
+
 void GameState::finish_transaction_window() {
     advance_after_move(false);
     if (phase_ == TurnPhase::awaiting_roll && transaction_windows_enabled_ &&
@@ -132,7 +162,10 @@ void GameState::finish_move(bool extra_roll) {
     if (continue_speed_move(extra_roll)) return;
     speed_roll_.reset();
     increment(completed_moves_);
-    if (current_player_) increment_stat_counter(mutable_player_statistics(*current_player_).completed_moves);
+    if (current_player_) {
+        increment_stat_counter(mutable_player_statistics(*current_player_).completed_moves);
+        if(!extra_roll) increment_stat_counter(mutable_player(*current_player_).activity.turns);
+    }
     card_chain_count_ = 0;
     pending_landing_.reset();
     pending_jail_fine_.reset();
@@ -163,6 +196,7 @@ void GameState::advance_after_move(bool extra_roll) {
     const auto active = std::count_if(players_.begin(), players_.end(), [](const auto& p) { return p.active; });
     if (active == 0) {
         victory_ = {VictoryKind::draw, std::nullopt};
+        capture_competitive_result();
         timer_.paused = false;
         current_player_.reset();
         phase_ = TurnPhase::finished;
@@ -173,6 +207,7 @@ void GameState::advance_after_move(bool extra_roll) {
         const auto survivor = std::find_if(players_.begin(), players_.end(), [](const auto& p) { return p.active; });
         if (victory_.kind == VictoryKind::none) {
             victory_ = {VictoryKind::winner, survivor->id};
+            capture_competitive_result();
         }
         if (!rules_.continue_with_sole_survivor) {
             timer_.paused = false;
@@ -186,6 +221,8 @@ void GameState::advance_after_move(bool extra_roll) {
         phase_ = TurnPhase::awaiting_roll;
         return;
     }
+    ai_trade_initiators_.clear();
+    ai_trade_window_.reset();
     consecutive_doubles_ = 0;
     const auto it = std::find_if(players_.begin(), players_.end(), [this](const auto& p) {
         return current_player_ == p.id;
@@ -210,6 +247,7 @@ void GameState::send_to_jail(PlayerState& player_state) {
     speed_roll_.reset();
     player_state.location = jail_space();
     record_arrival(player_state.id, player_state.location);
+    increment_stat_counter(player_state.activity.jail_entries);
     player_state.jailed = true;
     player_state.failed_jail_rolls = 0;
     finish_move(false);
@@ -251,7 +289,8 @@ RewardPayment GameState::pay_bank_reward(PlayerId id, Money amount, Money Player
 MovementResult GameState::move_forward(PlayerState& p, DiceRoll roll, bool extra_roll, bool ordinary_movement,
                                        std::optional<std::size_t> distance) {
     const auto from = p.location;
-    const auto total_position = board_.position_of(from) + distance.value_or(roll.total());
+    const auto steps = distance.value_or(roll.total());
+    const auto total_position = board_.position_of(from) + steps;
     const auto& destination = board_.at_position(total_position % board_.spaces().size());
     Money salary_paid = 0;
     Money shortfall = 0;
@@ -286,12 +325,12 @@ MovementResult GameState::move_forward(PlayerState& p, DiceRoll roll, bool extra
     }
     if (destination.kind == SpaceKind::go_to_jail) {
         send_to_jail(p);
-        return {p.id, roll, from, p.location, MoveOutcome::sent_to_jail, salary_paid, shortfall, go_bonus, snake_eyes};
+        return {p.id, roll, from, p.location, MoveOutcome::sent_to_jail, salary_paid, shortfall, go_bonus, snake_eyes, {}, steps};
     }
     p.location = destination.id;
     pending_landing_ = PendingLanding{p.id, p.location, roll, extra_roll};
     phase_ = TurnPhase::awaiting_landing;
-    return {p.id, roll, from, p.location, MoveOutcome::landed, salary_paid, shortfall, go_bonus, snake_eyes};
+    return {p.id, roll, from, p.location, MoveOutcome::landed, salary_paid, shortfall, go_bonus, snake_eyes, {}, steps};
 }
 
 MovementResult GameState::roll_movement(PlayerId id, std::optional<DiceRoll> forced,
@@ -319,6 +358,9 @@ MovementResult GameState::roll_movement(PlayerId id, std::optional<DiceRoll> for
         }
     }
     if (!overridden) next.select_lucky_movement(id, roll, speed);
+    increment_stat_counter(p.activity.dice_totals.at(roll.total()-2U));
+    if(roll.doubles()) increment_stat_counter(p.activity.doubles);
+    if(p.jailed) increment_stat_counter(p.activity.jail_rolls);
     next.diagnose("Movement roll player=" + std::to_string(static_cast<unsigned>(id)) +
                   " dice=" + std::to_string(roll.first) + "+" + std::to_string(roll.second));
     MovementResult result{id, roll, p.location, p.location, MoveOutcome::stayed_in_jail, 0, 0};

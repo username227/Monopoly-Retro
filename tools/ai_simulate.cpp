@@ -1,4 +1,6 @@
 #include "property_game/ai_controller.hpp"
+#include "property_game/application.hpp"
+#include <algorithm>
 #include "property_game/rule_configuration.hpp"
 
 #include <array>
@@ -16,6 +18,57 @@ std::uint64_t number(std::string_view s) {
     if(r.ec!=std::errc{} || r.ptr!=s.data()+s.size()) throw std::invalid_argument("Invalid numeric argument");
     return n;
 }
+// Deterministic proxy for a human who purchases available properties and
+// rejects every unsolicited trade. No private AI decisions are made for them.
+int mixed_human(std::uint64_t count,std::uint64_t start,std::uint64_t limit) {
+    using D=DecisionKind;
+    std::uint64_t proposals=0,moves=0,early_total=0,early_max=0,capped=0;
+    for(std::uint64_t i=0;i<count;++i) {
+        const auto seed=start+i;
+        GameState game(make_us_board(),{},{{"Human",ControllerKind::human,{}},
+            {"AI",ControllerKind::predefined_ai,"normal"}},seed);
+        game.enable_transaction_windows();
+        app::Controller controller(std::move(game),{app::Speed::very_fast,false});
+        std::uint64_t offered=0,early=0;
+        for(std::uint64_t n=0;n<limit && controller.game().completed_moves()<30U &&
+            controller.game().phase()!=TurnPhase::finished;++n) {
+            controller.update(1000);
+            while(const auto e=controller.take_event()) {
+                if(e->action==D::trade_propose) {
+                    ++offered;
+                    if(e->before.completed_moves<4U) ++early;
+                }
+            }
+            controller.skip_delay();
+            const auto actions=controller.human_actions();
+            if(actions.empty()) continue;
+            constexpr std::array preferred{D::trade_reject,D::roll_order,D::roll_movement,
+                D::purchase,D::decline_purchase,D::resolve_owned,D::resolve_space,D::resolve_tax,
+                D::tax_flat,D::draw_card,D::card_pay,D::auction_pass,D::continue_turn,D::debt_pay,
+                D::debt_mortgage,D::debt_sell,D::debt_liquidate,D::bankruptcy};
+            auto choice=actions.begin();
+            for(const auto kind:preferred) {
+                const auto found=std::find_if(actions.begin(),actions.end(),[&](const auto& candidate) {
+                    return candidate.kind==kind;
+                });
+                if(found!=actions.end()) { choice=found;break; }
+            }
+            if(!controller.submit(*decision_context(controller.game()),*choice))
+                throw std::logic_error("Scripted human could not dispatch decision");
+            while(controller.take_event()) {}
+            controller.skip_delay();
+        }
+        const auto game_moves=controller.game().completed_moves();
+        if(game_moves<30U && controller.game().phase()!=TurnPhase::finished) ++capped;
+        proposals+=offered;moves+=game_moves;early_total+=early;early_max=std::max(early_max,early);
+        std::cout<<"seed="<<seed<<" moves="<<game_moves<<" unsolicited="<<offered
+            <<" first_four="<<early<<'\n';
+    }
+    std::cout<<"mixed-human moves="<<moves<<" unsolicited="<<proposals
+        <<" first_four_total="<<early_total<<" first_four_max_per_game="<<early_max
+        <<" capped="<<capped<<'\n';
+    return capped==0?0:2;
+}
 constexpr std::array<std::string_view,4> profiles{"easy","normal","hard","stupid"};
 }
 int main(int argc,char** argv) {
@@ -24,8 +77,9 @@ int main(int argc,char** argv) {
         const auto start=argc>2?number(argv[2]):1;
         const auto limit=argc>3?number(argv[3]):30000;
         const std::string_view mode=argc>4?argv[4]:"mixed";
-        if(argc>5 || count==0 || limit==0 || (mode!="mixed" && mode!="natural" && mode!="timed" && mode!="marathon"))
-            throw std::invalid_argument("Usage: property-game-simulate [games] [start-seed] [action-limit] [mixed|natural|timed|marathon]");
+        if(argc>5 || count==0 || limit==0 || (mode!="mixed" && mode!="natural" && mode!="timed" && mode!="marathon" && mode!="mixed-human"))
+            throw std::invalid_argument("Usage: monopoly-simulate [games] [start-seed] [action-limit] [mixed|natural|timed|marathon|mixed-human]");
+        if(mode=="mixed-human") return mixed_human(count,start,limit);
         std::array<std::uint64_t,4> wins{},shared_wins{},seats{};
         std::array<std::uint64_t,static_cast<std::size_t>(DecisionKind::continue_turn)+1> actions{};
         std::uint64_t completed=0,capped=0,moves=0,steps=0,attempts=0,caught=0,luck=0,draws=0,shared=0;

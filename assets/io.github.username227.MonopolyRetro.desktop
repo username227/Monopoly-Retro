@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Monopoly Retro
+Comment=Retro property trading game
+Exec=monopoly-gui
+Icon=io.github.username227.MonopolyRetro
+Terminal=false
+Categories=Game;BoardGame;
+StartupWMClass=io.github.username227.MonopolyRetro

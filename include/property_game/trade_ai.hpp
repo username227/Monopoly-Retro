@@ -44,6 +44,8 @@ struct TradeQuote {
 struct TradeOpportunity {
     DecisionContext context;
     std::vector<TradeQuote> quotes;
+    unsigned bank_owned_deed_percent{}; // public supply of unpurchased deeds
+    std::array<std::optional<Money>,10> cheapest_bank_deed{}; // public asking price by canonical group
 };
 
 inline constexpr std::uint32_t ai_trade_round_limit=4;
@@ -76,6 +78,8 @@ public:
 // Executes one offer, response or counter, never advancing movement and never
 // acting on behalf of a human. A null result at a safe boundary means continue
 // with other decisions; a pending AI response always terminates or negotiates.
-[[nodiscard]] std::optional<DecisionAction> step_ai_trade(GameState&);
+// Coarse actual policy outcomes only; no scores or private thresholds.
+enum class TradeReason { acceptable, completes_group, funds_debt, development_capital, unacceptable, unavailable };
+[[nodiscard]] std::optional<DecisionAction> step_ai_trade(GameState&,std::optional<TradeReason>* reason=nullptr);
 
 } // namespace property_game

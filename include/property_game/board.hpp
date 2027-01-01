@@ -86,5 +86,6 @@ private:
 
 // Initial US geographic/economic profile; no UI or original assets.
 [[nodiscard]] BoardDefinition make_us_board();
+[[nodiscard]] BoardDefinition make_uk_board();
 
 } // namespace property_game
