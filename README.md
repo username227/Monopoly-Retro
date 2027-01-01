@@ -240,6 +240,10 @@ Feedback is particularly welcome regarding:
 
 Please report issues through the [GitHub issue tracker](https://github.com/username227/Monopoly-Retro/issues).
 
+## License
+
+The project's original source code is licensed under the GNU General Public License, version 3 only (`GPL-3.0-only`). See [LICENSE](LICENSE) for the complete license text.
+
 ## Disclaimer
 
 Monopoly Retro is an independent, unofficial project. It is not affiliated with, endorsed by or sponsored by Hasbro.
