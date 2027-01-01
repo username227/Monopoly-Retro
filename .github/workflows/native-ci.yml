@@ -403,7 +403,7 @@ jobs:
           path: release-files/
           if-no-files-found: error
 
-  publish-tagged-release:
+  draft-tagged-release:
     if: startsWith(github.ref, 'refs/tags/v') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     needs: [release-artifacts]
     runs-on: ubuntu-24.04
@@ -433,7 +433,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/$tag^{commit}")"
           git merge-base --is-ancestor HEAD refs/remotes/origin/main
           (cd release-files && test "$(find . -maxdepth 1 -type f | wc -l)" -eq 8 && sha256sum --check --strict SHA256SUMS)
-      - name: Publish verified packages as a normal GitHub release
+      - name: Create draft release with verified packages
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -441,5 +441,10 @@ jobs:
           set -euo pipefail
           tag="$GITHUB_REF_NAME"
           printf '# Monopoly Retro %s\n\nMonopoly Retro is beta software. This release includes the Windows installer and portable ZIP, native Arch Linux and Debian packages, Ubuntu packages, and SHA-256 checksums.\n\nSee the README for gameplay features, installation instructions and the project history.\n' "${tag#v}" > release-notes.md
-          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --latest \
-            --title "Monopoly Retro ${tag#v}" --notes-file release-notes.md release-files/*
+          if [[ -f "docs/release-notes/$tag.md" ]]; then
+            cp "docs/release-notes/$tag.md" release-notes.md
+          fi
+          title="Monopoly Retro ${tag#v}"
+          if [[ "$tag" == v0.9.1 ]]; then title="$title — Initial Public Release"; fi
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+            --title "$title" --notes-file release-notes.md release-files/*
