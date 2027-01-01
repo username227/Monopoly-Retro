@@ -120,7 +120,7 @@ Download and run the Windows installer.
 
 The installer creates a Start Menu entry and optionally a desktop shortcut. The installed Windows version also includes an integrated update mechanism.
 
-Alternatively, extract `Monopoly-Retro-Windows-Portable-x64.zip` and launch `monopoly-gui.exe`. No installation is required. The ZIP build uses the normal Windows user-data directory for saves and settings and must be updated manually.
+Alternatively, extract `Monopoly-Retro-<version>-Windows-Portable-x64.zip` and launch `monopoly-gui.exe`. No installation is required. The ZIP build uses the normal Windows user-data directory for saves and settings and must be updated manually.
 
 ### Arch Linux
 

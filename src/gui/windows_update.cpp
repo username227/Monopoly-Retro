@@ -95,18 +95,22 @@ std::optional<Offer> select(const Json& releases,Version current) {
                release.at("prerelease").get<bool>()==candidate->stable) continue;
             const auto& assets=release.at("assets");
             if(!assets.is_array()) continue;
-            std::optional<Offer> match;
-            unsigned count=0;
-            for(const auto& asset:assets) {
-                if(!asset.is_object()||asset.value("name",std::string{})!=installer_name) continue;
-                ++count;
-                const auto url=asset.at("browser_download_url").get<std::string>();
-                const auto digest=asset.at("digest").get<std::string>();
-                if(!asset.at("size").is_number_unsigned()) continue;
-                const auto size=asset.at("size").get<std::uint64_t>();
-                if(valid_asset(tag,installer_name,url,digest,size)) match=Offer{tag,url,digest,size};
+            // Prefer the versioned asset, retaining compatibility with older releases.
+            for(const auto& name:{versioned_installer_name(tag),std::string(installer_name)}) {
+                std::optional<Offer> match;
+                unsigned count=0;
+                for(const auto& asset:assets) {
+                    if(!asset.is_object()||asset.value("name",std::string{})!=name) continue;
+                    ++count;
+                    const auto url=asset.at("browser_download_url").get<std::string>();
+                    const auto digest=asset.at("digest").get<std::string>();
+                    if(!asset.at("size").is_number_unsigned()) continue;
+                    const auto size=asset.at("size").get<std::uint64_t>();
+                    if(valid_asset(tag,name,url,digest,size)) match=Offer{tag,url,digest,size};
+                }
+                if(count==1&&match) {best=std::move(match);version=*candidate;break;}
+                if(count!=0) break; // Do not conceal malformed or duplicate preferred assets.
             }
-            if(count==1&&match) {best=std::move(match);version=*candidate;}
         } catch(const Json::exception&) {continue;}
     }
     return best;
@@ -162,7 +166,7 @@ Result check(std::string_view current) {
 Result download(const Offer& offer) {
     std::filesystem::path directory;
     try {
-        if(!valid_asset(offer.tag,installer_name,offer.url,offer.digest,offer.size))
+        if(!valid_installer_url(offer.tag,offer.url,offer.digest,offer.size))
             throw std::runtime_error("Invalid installer metadata");
         const auto bytes=get(std::wstring(offer.url.begin(),offer.url.end()),static_cast<std::size_t>(offer.size));
         if(!matches(bytes,offer)) throw std::runtime_error("Installer size or SHA-256 verification failed");
@@ -182,7 +186,7 @@ bool launch(const std::filesystem::path& installer,const Offer& offer,std::strin
     try {
         const auto dir=installed_directory();
         if(!dir) throw std::runtime_error("The current executable is not an installed copy");
-        if(!valid_asset(offer.tag,installer_name,offer.url,offer.digest,offer.size)||
+        if(!valid_installer_url(offer.tag,offer.url,offer.digest,offer.size)||
            !matches(read_installer(installer,offer.size),offer))
             throw std::runtime_error("Installer verification failed before launch");
         auto command=L"\""+installer.wstring()+L"\" /SILENT /NORESTART /NOCLOSEAPPLICATIONS /MONOPOLYUPDATE=1 /PARENTPID="+
@@ -217,5 +221,17 @@ void test_policy() {
     list[0]["assets"][0]["browser_download_url"]="https://example.org/evil.exe";
     test(!select(list,*beta));
     test(!select(Json::array({release("v0.2.0-beta.1",false,true)}),*stable));
+    auto next=release("v0.9.2",false,false);
+    const auto name=versioned_installer_name("v0.9.2");
+    const auto url=std::string(release_base)+"v0.9.2/"+name;
+    auto asset=next["assets"][0];
+    asset["name"]=name;
+    asset["browser_download_url"]=url;
+    next["assets"].push_back(asset);
+    const auto offer=select(Json::array({next}),*stable);
+    test(offer&&offer->url==url&&valid_installer_url(offer->tag,offer->url,offer->digest,offer->size));
+    test(!valid_installer_url("v0.9.3",url,digest,3));
+    next["assets"].push_back(asset);
+    test(!select(Json::array({next}),*stable));
 }
 }

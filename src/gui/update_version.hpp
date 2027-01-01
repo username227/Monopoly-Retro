@@ -48,12 +48,21 @@ inline bool valid_digest(std::string_view s) {
     return s.substr(7).find_first_not_of("0123456789abcdef")==std::string_view::npos;
 }
 inline constexpr std::string_view installer_name="Monopoly-Retro-Setup-x64.exe";
+inline std::string versioned_installer_name(std::string_view tag) {
+    if(tag.starts_with('v')) tag.remove_prefix(1);
+    return "Monopoly-Retro-"+std::string(tag)+"-Setup-x64.exe";
+}
 inline constexpr std::string_view release_base="https://github.com/username227/Monopoly-Retro/releases/download/";
 inline constexpr std::uint64_t max_installer_bytes=128U*1024U*1024U;
 inline bool valid_asset(std::string_view tag,std::string_view name,std::string_view url,
                         std::string_view digest,std::uint64_t size) {
-    return parse_version(tag).has_value()&&name==installer_name&&
-        url==std::string(release_base)+std::string(tag)+"/"+std::string(installer_name)&&
+    return parse_version(tag).has_value()&&(name==installer_name||name==versioned_installer_name(tag))&&
+        url==std::string(release_base)+std::string(tag)+"/"+std::string(name)&&
         valid_digest(digest)&&size>0&&size<=max_installer_bytes;
+}
+inline bool valid_installer_url(std::string_view tag,std::string_view url,
+                                std::string_view digest,std::uint64_t size) {
+    return valid_asset(tag,installer_name,url,digest,size)||
+           valid_asset(tag,versioned_installer_name(tag),url,digest,size);
 }
 } // namespace retro::update
