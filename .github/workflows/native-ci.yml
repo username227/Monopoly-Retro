@@ -393,11 +393,25 @@ jobs:
       - name: Build and test Arch ${{ matrix.configuration }}
         run: |
           docker run --rm -v "$PWD:/src" -w /src archlinux:base-devel bash ci/build-arch.sh ${{ matrix.configuration }}
+      - name: Stage the tested source archive for release
+        if: matrix.configuration == 'Release'
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^project(.* VERSION \([0-9.]*\) LANGUAGES.*)$/\1/p' CMakeLists.txt)
+          suffix=$(sed -n 's/^set(PROPERTY_GAME_VERSION_SUFFIX "\([^"]*\)".*/\1/p' CMakeLists.txt)
+          version="$version$suffix"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-beta(\.[1-9][0-9]*)?)?$ ]]
+          cp -- arch-input/Monopoly-Retro.tar.gz "artifacts/monopoly-retro-$version.tar.gz"
+          gzip -t "artifacts/monopoly-retro-$version.tar.gz"
+          cmp arch-input/Monopoly-Retro.tar.gz "artifacts/monopoly-retro-$version.tar.gz"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: matrix.configuration == 'Release'
         with:
           name: Monopoly-Retro-arch-linux-x86_64
-          path: artifacts/*.pkg.tar.zst
+          path: |
+            artifacts/*.pkg.tar.zst
+            artifacts/monopoly-retro-*.tar.gz
           if-no-files-found: error
 
   release-artifacts:
@@ -449,9 +463,10 @@ jobs:
           test "$tag" = "v$version$suffix"
           test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/$tag^{commit}")"
           git merge-base --is-ancestor HEAD refs/remotes/origin/main
-          (cd release-files && test "$(find . -maxdepth 1 -type f | wc -l)" -eq 9 &&
+          (cd release-files && test "$(find . -maxdepth 1 -type f | wc -l)" -eq 10 &&
             test -f "Monopoly-Retro-${tag#v}-Setup-x64.exe" &&
             test -f "Monopoly-Retro-${tag#v}-Windows-Portable-x64.zip" &&
+            test -f "monopoly-retro-${tag#v}.tar.gz" &&
             cmp "Monopoly-Retro-${tag#v}-Setup-x64.exe" Monopoly-Retro-Setup-x64.exe &&
             sha256sum --check --strict SHA256SUMS)
       - name: Create draft release with verified packages
@@ -461,7 +476,7 @@ jobs:
         run: |
           set -euo pipefail
           tag="$GITHUB_REF_NAME"
-          printf '# Monopoly Retro %s\n\nMonopoly Retro is beta software. This release includes the Windows installer and portable ZIP, native Arch Linux and Debian packages, Ubuntu packages, and SHA-256 checksums.\n\nSee the README for gameplay features, installation instructions and the project history.\n' "${tag#v}" > release-notes.md
+          printf '# Monopoly Retro %s\n\nMonopoly Retro is beta software. This release includes the Windows installer and portable ZIP, native Arch Linux and Debian packages, Ubuntu packages, a versioned source tarball, and SHA-256 checksums.\n\nSee the README for gameplay features, installation instructions and the project history.\n' "${tag#v}" > release-notes.md
           if [[ -f "docs/release-notes/$tag.md" ]]; then
             cp "docs/release-notes/$tag.md" release-notes.md
           fi
